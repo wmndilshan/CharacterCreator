@@ -281,7 +281,7 @@
             } else if (m == "studio.gpu") {
                 cc::rendering::GpuInfo g = cc::rendering::current();
                 cc::rendering::refreshMemory(g);
-                ok(cc::rendering::toJson(g), "read");
+                ok({{"gpu", cc::rendering::toJson(g)}}, "read");   // nested: ok() adds its own "version"
             } else if (m == "studio.hello") {
                 ok({{"protocol", fb::AutomationBridge::kProtocol}, {"app", "Character Creator"}, {"pid", cc::platform::processId()}, {"platform", cc::platform::kPlatformName}, {"gpu", cc::rendering::toJson(cc::rendering::current())},
                     {"ui", useLegacyUiGlobal ? "legacy" : "studio"}, {"framebuffer", {lastFbW, lastFbH}},
