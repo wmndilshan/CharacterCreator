@@ -1,0 +1,7 @@
+# Photo pipeline on Windows: the same packages as pipeline/requirements.txt, with the CPU build of PyTorch.
+# The GTX 950M (Maxwell, sm_50) is not supported by current CUDA builds of PyTorch, and BiSeNet face parsing runs
+# fast enough on the CPU; the editor's OpenGL renderer is independent of it.
+# Verified versions: requirements/windows-lock.txt
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+-r ../pipeline/requirements.txt

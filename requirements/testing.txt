@@ -1,0 +1,3 @@
+# GUI end-to-end suites and asset tooling (tests/*.py, tools/cc_assets.py)
+numpy>=1.26,<3
+Pillow>=10.0

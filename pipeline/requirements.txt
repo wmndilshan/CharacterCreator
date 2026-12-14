@@ -1,5 +1,5 @@
 # Photo -> character pipeline, scan-detail bake, video -> motion import, GUI tests.
-# Tested with Python 3.10.
+# Tested with Python 3.10 (Linux) and 3.12 (Windows: use requirements/windows-pipeline.txt for the CPU PyTorch build).
 numpy>=1.26,<3
 scipy>=1.11
 opencv-python>=4.9
