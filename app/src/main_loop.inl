@@ -1504,6 +1504,14 @@
                     if (gBody) { std::string bj; gBody->toJson(bj); app["body"] = nlohmann::json::parse(bj); }
                     if (gGarmentEngine) app["garment_document"] = gGarmentEngine->documentJson();   // Phase 19 (clo3d schema v4)
                     app["timeline"] = nlohmann::json::parse(timeline.toJson());
+                    {   // Face Mesh editor layer: sparse rest-frame offsets (metres) by OBJ vertex index
+                        nlohmann::json idx = nlohmann::json::array(), delta = nlohmann::json::array();
+                        for (size_t k = 0; k < sc.meshIdx.size() && k < sc.meshDelta.size(); ++k) {
+                            idx.push_back(sc.meshIdx[k]);
+                            delta.push_back({sc.meshDelta[k].x, sc.meshDelta[k].y, sc.meshDelta[k].z});
+                        }
+                        app["mesh_sculpt"] = {{"vertex_count", meshData.restPositions.size()}, {"idx", idx}, {"delta_m", delta}};
+                    }
                     {   // facial expression state (FACS, smile, brows, blink, gaze, jaw, visemes)
                         nlohmann::json fx = nlohmann::json::array();
                         for (float v : exprParams.facs) fx.push_back(v);
@@ -1630,6 +1638,25 @@
                         if (bj.contains("tintColor") && bj["tintColor"].size() == 3)
                             br.tintColor = glm::vec3(bj["tintColor"][0], bj["tintColor"][1], bj["tintColor"][2]);
                         br.tintMix = bj.value("tintMix", br.tintMix);
+                    }
+                    {   // Face Mesh editor layer; a project without one clears any sculpt of the current session
+                        auto& sc = exprParams.sculpt;
+                        sc.meshIdx.clear();
+                        sc.meshDelta.clear();
+                        const auto& ms = app.value("mesh_sculpt", nlohmann::json::object());
+                        const size_t nV = meshData.restPositions.size();
+                        if (ms.value("vertex_count", size_t(0)) != nV && ms.contains("idx")) {
+                            gFBH->status = "Mesh sculpt skipped: it was made on a head with a different vertex count";
+                        } else if (ms.contains("idx") && ms.contains("delta_m") && ms["idx"].size() == ms["delta_m"].size()) {
+                            for (size_t k = 0; k < ms["idx"].size(); ++k) {
+                                const uint32_t vi = ms["idx"][k].get<uint32_t>();
+                                const auto& d = ms["delta_m"][k];
+                                if (vi >= nV || !d.is_array() || d.size() != 3) continue;
+                                sc.meshIdx.push_back(vi);
+                                sc.meshDelta.push_back(glm::vec3(d[0].get<float>(), d[1].get<float>(), d[2].get<float>()));
+                            }
+                        }
+                        if (gMeshEd) gMeshEd->loadLayer(sc);
                     }
                     if (app.contains("sculpt")) {
                         const auto& scj = app["sculpt"];
