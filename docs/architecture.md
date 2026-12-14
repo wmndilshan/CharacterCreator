@@ -34,13 +34,19 @@ Character Creator has three parts. They talk through files and one local socket:
 | Export | `src/GltfExporter.cpp`, `src/ExportManager.cpp` |
 | Shaders (loaded at run time) | `shaders/` (`face_pbr_fast.frag` is the default head shader) |
 
-The editor finds its data relative to its own binary: `app/build/bin/character-creator` → the repository root. It
-writes to `artifacts/` (outputs) and `cache/` (previews, SDFs), and both are git-ignored.
+The editor finds the repository root by walking up from its own binary (any build directory: `app/build/bin`,
+`build/<preset>/bin`) and resolves character data through `cc::assets` (sibling `..\CharacterCreatorAssets`,
+`FB_ASSET_ROOT`, `--assets`; see [windows/ASSETS.md](windows/ASSETS.md)). It writes to `artifacts/` (outputs) and
+`cache/` (previews, SDFs), and both are git-ignored. OS-specific code lives only in `cc::platform`
+(`app/src/platform/{windows,posix}`); see [architecture/overview.md](architecture/overview.md) and
+[architecture/module_boundaries.md](architecture/module_boundaries.md).
 
 ## Automation bridge
 
-Start the editor with `--bridge` to open a private Unix socket at `$XDG_RUNTIME_DIR/character-creator/<pid>.sock`. The
-**Start Assistant** button in the AI panel also opens it on demand. Requests are newline-delimited JSON-RPC 2.0. The
+Start the editor with `--bridge` to open a private local endpoint: a Unix socket at
+`$XDG_RUNTIME_DIR/character-creator/<pid>.sock` on Linux, a named pipe `\\.\pipe\character-creator-<user>-<pid>`
+restricted to the current user on Windows ([windows/AI_BRIDGE.md](windows/AI_BRIDGE.md)). The **Start Assistant**
+button in the AI panel also opens it on demand. Requests are newline-delimited JSON-RPC 2.0. The
 method groups are:
 - `studio.*`: state, UI tree, capture, wait;
 - `cmd.*`: typed edits, camera, timeline, export;

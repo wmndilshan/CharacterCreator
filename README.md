@@ -4,7 +4,8 @@ A desktop character creator for realistic digital humans: build a head from phot
 hundreds of sliders, groom strand hair, dress it with simulated garments, pose and animate the full body, and export to
 glTF. An optional AI assistant edits the character from plain-language requests through the editor's typed commands.
 
-Native C++20 / OpenGL 3.3 editor with a Python photo pipeline and a TypeScript (LangGraph) agent. Linux (X11).
+Native C++20 / OpenGL 3.3 editor with a Python photo pipeline and a TypeScript (LangGraph) agent. Runs natively on
+**Windows 10/11** (MinGW-w64 GCC, no WSL) and **Linux** (X11).
 
 ## Features
 
@@ -37,19 +38,21 @@ CharacterCreator/
 ├── pipeline/            Python: photo → character, scan-detail bake, video → motion, look-dev renderer
 ├── agent/               TypeScript AI agent (LangGraph) that drives the editor through the bridge
 ├── tests/               GUI end-to-end suites (Python), native unit tests (tests/native)
-├── scripts/             install_deps.sh, build.sh, run.sh, maintenance scripts
+├── scripts/             Linux: install_deps.sh, build.sh, run.sh, maintenance scripts
+├── tools/               cc_assets.py (asset verify/restore), bench/gpu_bench.py, windows/*.ps1 (setup, build, run)
+├── cmake/               shared CMake modules (compiler options, fetched dependencies)
 ├── assets/              runtime assets: fonts tracked, everything else fetched (see assets/README.md)
-└── docs/                architecture, photo pipeline, testing
+└── docs/                architecture/, development/, windows/, photo pipeline, testing
 ```
 
 ## Requirements
 
 | Component | Version |
 |---|---|
-| OS | Ubuntu 22.04+ / Debian (X11) |
-| Compiler | GCC 11+ or Clang 14+ (C++20) |
-| CMake | 3.16+ |
-| Libraries | GLFW 3.3, GLEW 2.x, GLM 0.9.9, X11, OpenGL 3.3 |
+| OS | Windows 10/11, or Ubuntu 22.04+ / Debian (X11) |
+| Compiler | Windows: MinGW-w64 GCC 12+ (UCRT). Linux: GCC 11+ or Clang 14+ (C++20) |
+| CMake | 3.25+ for the presets (Ninja) |
+| Libraries | Windows: none to install (GLFW, GLEW, GLM are fetched by CMake). Linux: GLFW 3.3, GLEW 2.x, GLM 0.9.9, X11 |
 | Python | 3.10+ (photo pipeline) |
 | Node.js | 20+ (AI assistant) |
 | GPU | OpenGL 3.3 core |
@@ -58,6 +61,22 @@ CharacterCreator/
 Bundled in `app/third_party`: Dear ImGui, nlohmann/json and stb (see `app/third_party/README.md`).
 
 ## Quick start
+
+### Windows
+
+```powershell
+cd CharacterCreator      # with the runtime assets checked out next to it as ..\CharacterCreatorAssets
+.\tools\windows\setup.ps1     # .venv, pipeline + agent packages, asset verification
+.\tools\windows\build.ps1     # cmake --preset windows-mingw-release + build
+.\tools\windows\run_editor.ps1 -RequireGpu NVIDIA   # full body; -Bridge for the AI assistant
+```
+
+Details: [docs/windows/BUILD.md](docs/windows/BUILD.md), [ASSETS](docs/windows/ASSETS.md),
+[GPU rendering](docs/windows/GPU_RENDERING.md), [AI bridge](docs/windows/AI_BRIDGE.md),
+[testing](docs/windows/TESTING.md), [performance](docs/windows/PERFORMANCE.md),
+[known limitations](docs/windows/KNOWN_LIMITATIONS.md).
+
+### Linux
 
 ```bash
 git clone <repository-url> CharacterCreator && cd CharacterCreator
@@ -81,7 +100,10 @@ scripts/run.sh --body
 | `--obj <head.obj>` | load a head; the rig next to it (`rig.json` or `<name>_rig.json`) is found automatically |
 | `--rig <rig.json>` | explicit rig |
 | `--body` | full body (SMPL) with wardrobe and motion |
-| `--bridge` | open the automation bridge socket for scripts, tests and the agent |
+| `--bridge` | open the automation bridge (Linux: Unix socket; Windows: per-user named pipe) for scripts, tests and the agent |
+| `--assets <dir>` | runtime asset folder; default order `FB_ASSET_ROOT`, `../CharacterCreatorAssets`, `assets/` |
+| `--require-gpu <text>` | exit with code 3 unless the OpenGL renderer contains `<text>` (e.g. `NVIDIA`) |
+| `--gpu-report <file.json>` | write the OpenGL device record |
 | `--fbh-style <style>` | initial hairstyle, e.g. `ponytail_low`, `french_bob` |
 
 `FBH_SKIN_ATLAS=<png>` overrides the skin atlas, which helps when comparing bakes.
@@ -123,7 +145,8 @@ The last one asks for your approval first. See [agent/README.md](agent/README.md
 | `CC_SCAN_HEAD_DIR` | scanned base head for skin micro-detail |
 | `CC_EAR_RESEARCH_SRC`, `CC_EAR_FIT` | optional real-scan ear code and fit |
 | `FB_MEM_MAX` | memory cap for heavy pipeline steps (default `2600M`) |
-| `FB_BRIDGE_SOCKET` | bridge socket path |
+| `FB_ASSET_ROOT` | runtime asset folder(s) (`;`-separated on Windows, `:` on Linux), searched before `../CharacterCreatorAssets` |
+| `FB_BRIDGE_SOCKET` | bridge endpoint (socket path or `\\.\pipe\...` name) |
 | `FBH_SKIN_ATLAS` | skin atlas override |
 
 ## Testing
@@ -131,6 +154,7 @@ The last one asks for your approval first. See [agent/README.md](agent/README.md
 ```bash
 scripts/build.sh timeline_math_test && app/build/bin/timeline_math_test
 tests/run_all.sh                     # GUI suites (needs a display and the assets)
+python tests/run_all.py              # the same, on Windows and Linux
 cd agent && npm test
 ```
 
