@@ -46,3 +46,24 @@ export function normalizeForCompare(p: string): string {
   const r = path.resolve(p);
   return IS_WINDOWS ? r.toLowerCase() : r;
 }
+
+/** Runtime asset layers, in the editor's order (cc::assets): FB_ASSET_ROOT (path list), the sibling
+ *  CharacterCreatorAssets checkout, then the project's own assets/. A root may be given as the assets/ directory
+ *  itself or as its parent. */
+export function assetLayers(repoRoot: string): string[] {
+  const roots: string[] = [];
+  for (const r of (process.env.FB_ASSET_ROOT ?? "").split(PATH_LIST_SEP).filter(Boolean))
+    roots.push(fs.existsSync(path.join(r, "assets")) ? path.join(r, "assets") : r);
+  roots.push(path.join(path.dirname(repoRoot), "CharacterCreatorAssets", "assets"));
+  roots.push(path.join(repoRoot, "assets"));
+  return roots.filter((r) => fs.existsSync(r));
+}
+
+/** First layer that has the asset (relative to assets/); the project path if none does, so errors name it. */
+export function assetPath(repoRoot: string, rel: string): string {
+  for (const layer of assetLayers(repoRoot)) {
+    const p = path.join(layer, rel);
+    if (fs.existsSync(p)) return p;
+  }
+  return path.join(repoRoot, "assets", rel);
+}

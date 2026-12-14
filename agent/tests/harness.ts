@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BridgeClient, connectWithRetry } from "../src/bridge/client.js";
 import { REPO_ROOT } from "../src/api/runner.js";
-import { editorExecutable, IS_WINDOWS, testEndpoint } from "../src/platform.js";
+import { assetPath, editorExecutable, IS_WINDOWS, testEndpoint } from "../src/platform.js";
 
 export interface Editor { proc: ChildProcess; bridge: BridgeClient; out: string; socket: string; close: () => Promise<void> }
 
@@ -15,7 +15,7 @@ export async function launchEditor(name: string, opts: { head?: "girl" | "face5"
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
   const socket = testEndpoint(name);
-  const head = path.join(REPO_ROOT, "assets/heads", `${opts.head ?? "girl"}_ohp_head.obj`);
+  const head = assetPath(REPO_ROOT, `heads/${opts.head ?? "girl"}_ohp_head.obj`);
   const proc = spawn(editorExecutable(REPO_ROOT),
     ["--obj", head, "--fbh-style", opts.style ?? "ponytail_low", "--body", "--body-cam", "0", "--bundle-dir", path.join(out, "bundle"),
      "--bridge-socket", socket, "--bridge-out", path.join(out, "bridge"), ...(opts.extraArgs ?? [])],
