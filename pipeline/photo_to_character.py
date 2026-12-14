@@ -1301,10 +1301,10 @@ def bake_scan_detail(out_dir: Path) -> None:
         meta["scan_detail"] = {"skipped": "no registered scan base (run scan_wrap.py prepare)"}
         meta_p.write_text(json.dumps(meta, indent=2)); return
     work = Path(tempfile.mkdtemp(prefix="scan_", dir=str(out_dir)))
-    # Both steps run memory-capped (pipeline/safe_run.sh: own cgroup, no swap): with the editor open, an uncapped
-    # wrap / bake pushed this 8 GB machine into swap thrash and froze the desktop. Over the cap only the step dies.
-    safe = tools / "safe_run.sh"
-    cap = [str(safe)] if safe.exists() and shutil.which("systemd-run") else []
+    # Both steps run memory-capped (pipeline/safe_run.py: a cgroup scope on Linux, a Job Object on Windows): with the
+    # editor open, an uncapped wrap / bake pushed an 8 GB machine into swap thrash and froze the desktop. Over the
+    # cap only the step dies.
+    cap = [sys.executable, str(tools / "safe_run.py")]
     why = {75: "not enough free memory (close other heavy apps)", 137: "stopped at its memory cap"}
     rc = subprocess.run(cap + [sys.executable, str(tools / "scan_wrap.py"), "wrap", str(out_dir), str(work / "wrap")],
                         check=False).returncode
