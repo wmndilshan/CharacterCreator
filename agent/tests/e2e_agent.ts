@@ -1,0 +1,233 @@
+// Phase 18 agent end-to-end tests A-J against the REAL editor. The planner here is a ScriptedModel (deterministic, NOT an
+// AI; provider "scripted", live=false); tool execution, bridge, UI events, rendering and state are real. Live-model runs
+// are separate (tests/live_deepseek.ts) and only count when an authenticated provider is configured.
+//   node dist/tests/e2e_agent.js [A B C ...]      -> artifacts/agent_tests/<X>/..., artifacts/agent_tests/report.json
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import { spawnSync } from "node:child_process";
+import { launchEditor, Editor } from "./harness.js";
+import { AgentRunner, REPO_ROOT } from "../src/api/runner.js";
+import { ScriptedModel, Script, sequence } from "../src/models/scripted.js";
+import { BridgeError } from "../src/bridge/client.js";
+import { ImageProvider } from "../src/image/generate.js";
+import { State } from "../src/graph/agentGraph.js";
+
+type Check = { name: string; pass: boolean; detail?: unknown };
+type Outcome = { test: string; pass: boolean; checks: Check[]; seconds: number; trace?: unknown; artifacts?: string[]; notes?: string[]; error?: string };
+const REPORT = path.join(REPO_ROOT, "artifacts/agent_tests/report.json");
+
+function check(checks: Check[], name: string, pass: boolean, detail?: unknown) { checks.push({ name, pass: !!pass, detail }); }
+function trace(st: State | null) {
+  return st?.toolLog.map((e) => ({ tool: e.name, ok: e.ok, code: e.code, path: e.path, ms: e.ms, summary: e.summary, approved: e.approved }));
+}
+const planTurn = (steps: string[]) => ({ text: steps.map((s, i) => `${i + 1}. ${s}`).join("\n") });
+// plan first (plan node, no tools), then the tool turns, then a final text
+function scripted(name: string, steps: string[], turns: Parameters<typeof sequence>[0], final: string) {
+  return new ScriptedModel(`scripted-${name}`, sequence([planTurn(steps), ...turns], final));
+}
+async function runAgent(ed: Editor, model: ScriptedModel, text: string, approve: (r: any) => Promise<boolean> = async () => true, extra: any = {}) {
+  const runner = new AgentRunner(ed.bridge, path.join(ed.out, "agent"));
+  return runner.run(text, { model, approve, emit: (e) => fs.appendFileSync(path.join(ed.out, "events.jsonl"), JSON.stringify(e) + "\n"), ...extra });
+}
+function pngDiff(a: string, b: string): number {
+  // mean absolute RGB difference (0-255) via Python/PIL (independent of the editor)
+  const p = spawnSync("python3", ["-c", `import sys;from PIL import Image,ImageChops,ImageStat;a=Image.open(sys.argv[1]).convert('RGB');b=Image.open(sys.argv[2]).convert('RGB').resize(a.size);print(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3)`, a, b], { encoding: "utf8" });
+  return Number(p.stdout.trim());
+}
+async function st(ed: Editor) { return (await ed.bridge.call("studio.get_state")).state; }
+
+// ------------------------------------------------------------------------------------------------------------- tests
+const tests: Record<string, () => Promise<Outcome>> = {
+  async A() {   // UI discovery, duplicates, scrolling
+    const checks: Check[] = [];
+    const ed = await launchEditor("A");
+    try {
+      const tree = await ed.bridge.call("studio.get_ui_tree", { limit: 2000 });
+      fs.writeFileSync(path.join(ed.out, "ui_tree.json"), JSON.stringify(tree, null, 1));
+      check(checks, "ui tree has >100 controls with roles/rects", tree.matched > 100 && tree.controls.every((c: any) => c.role && c.rect.length === 4), tree.matched);
+      let amb: BridgeError | null = null;
+      try { await ed.bridge.call("studio.click_control", { selector: "Hair" }); } catch (e) { amb = e as BridgeError; }
+      check(checks, "duplicate label 'Hair' -> AMBIGUOUS_CONTROL with candidates", amb?.code === "AMBIGUOUS_CONTROL" && ((amb?.detail as any)?.candidates?.length ?? 0) >= 2,
+            (amb?.detail as any)?.candidates?.map((c: any) => `${c.panel}/${c.role}`));
+      const runner = new AgentRunner(ed.bridge, path.join(ed.out, "agent"));
+      const model = scripted("A", ["Read the catalog", "Select Twin Braids through the internal command"], [
+        { calls: [{ name: "studio__catalog", args: { section: "hair" } }] },
+        { calls: [{ name: "hair__select_style", args: { style: "Twin Braids" } }] },
+      ], "Selected Twin Braids.");
+      const s = await runner.run("Select the Twin Braids hairstyle", { model, approve: async () => true });
+      const insp = s.toolLog.find((e) => e.name === "studio.catalog");
+      const state = await st(ed);
+      check(checks, "hairstyle applied through the internal command (no UI events)", state.hair.spec.name === "double_dutch_braids" &&
+            s.toolLog.every((e) => (e as any).evidence?.path !== "ui_event"), state.hair.spec.name);
+      check(checks, "catalog read", s.toolLog[0]?.ok === true);
+      const cap = await ed.bridge.call("studio.capture_screenshot", { name: "A_final" });
+      return { test: "A", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [cap.file], notes: [`catalog: ${insp?.summary}`] };
+    } finally { await ed.close(); }
+  },
+
+  async B() {   // hair: natural-language request -> tool calls -> internal commands -> groom -> verify
+    const checks: Check[] = [];
+    const ed = await launchEditor("B");
+    try {
+      // test-side face close-ups before/after (hair fills the frame); the agent's own captures stay in the full view
+      const closeup = async (name: string) => {
+        const cam = (await st(ed)).camera;
+        await ed.bridge.call("cmd.camera", { view: "face" });
+        await ed.bridge.call("studio.wait_for_idle", {});
+        const f = (await ed.bridge.call("studio.capture_viewport", { name })).file;
+        await ed.bridge.call("cmd.camera", { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist });
+        await ed.bridge.call("cmd.camera", { view: "full" });
+        return f as string;
+      };
+      const before = await closeup("B_before_face");
+      const model = scripted("B", ["Select the shoulder-length Wavy Lob", "Increase wave/curl", "Dark brown pigment", "Raise the hairline slightly", "Capture the result"], [
+        { calls: [{ name: "hair__select_style", args: { style: "Wavy Lob" } }, { name: "render__capture", args: { name: "B_lob_default" } }] },
+        { calls: [{ name: "hair__set_groom", args: { values: [{ param: "Wave / Curl", value: 3.0 }, { param: "Hairline Height (mm)", value: 3 }] } }] },
+        { calls: [{ name: "hair__set_colour", args: { values: [{ param: "Darkness (Eumelanin)", value: 8.5 }, { param: "Warmth / Auburn", value: 0.35 }] } }] },
+        { calls: [{ name: "render__capture", args: { name: "B_after" } }] },
+      ], "Shoulder-length curly dark-brown hair applied with a slightly raised hairline.");
+      const s = await runAgent(ed, model, "Give this character a shoulder-length curly hairstyle, dark brown colour, and softer hairline.");
+      const state = await st(ed);
+      check(checks, "groom is wavy_shoulder", state.hair.spec.name === "wavy_shoulder", state.hair.spec.name);
+      check(checks, "curl pattern 3 (curly)", Math.abs(state.hair.spec.curlPattern - 3.0) < 0.02, state.hair.spec.curlPattern);
+      check(checks, "eumelanin set to 8.5", Math.abs(state.hair.spec.eumelanin - 8.5) < 0.05, state.hair.spec.eumelanin);
+      check(checks, "all tool calls ok", s.toolLog.every((e) => e.ok), trace(s));
+      check(checks, "every edit used an internal command (no UI events)", s.toolLog.filter((e) => e.name !== "render.capture").every((e) => e.path === "command"), s.toolLog.map((e) => `${e.name}:${e.path}`));
+      const caps = s.toolLog.filter((e) => e.name === "render.capture").map((e) => e.artifacts?.[0] ?? "");
+      const after = caps[caps.length - 1];
+      const afterFace = await closeup("B_after_face");
+      const d = pngDiff(before, afterFace);
+      // hair pixels darker and less red after the pigment change (tools/hair_tone.py: non-backdrop pixels of the top band)
+      const tone = (f: string) => spawnSync("python3", [path.join(REPO_ROOT, "tools/hair_tone.py"), f], { encoding: "utf8" }).stdout.trim().split(" ").map(Number);
+      const [l0, r0] = tone(caps[0]), [l1, r1] = tone(after);
+      check(checks, "hair pigment shifts away from auburn after 'dark brown' (hair-pixel redness drops > 40%)", r1 < r0 * 0.6, { default_lob: { lum: l0, red: r0 }, after: { lum: l1, red: r1 } });
+      check(checks, "rendered face close-up changed (mean |dRGB| > 1)", d > 1, d);
+      return { test: "B", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [before, after ?? ""] };
+    } finally { await ed.close(); }
+  },
+
+  async C() {   // face: smile, blink, gaze -> visible facial motion
+    const checks: Check[] = [];
+    const ed = await launchEditor("C");
+    try {
+      await ed.bridge.call("cmd.camera", { view: "face" });
+      await ed.bridge.call("studio.wait_for_idle", {});
+      const before = (await ed.bridge.call("studio.capture_viewport", { name: "C_before" })).file;
+      const model = scripted("C", ["Apply a warm smile", "Close both eyelids partly", "Look to the side", "Capture a close-up"], [
+        { calls: [{ name: "face__set_expression", args: { name: "Warm Smile" } }] },
+        { calls: [{ name: "face__set_facs", args: { values: [{ au: "Blink Both (AU43)", value: 0.6 }] } }] },
+        { calls: [{ name: "face__set_gaze", args: { yaw: 16, pitch: -4 } }] },
+        { calls: [{ name: "face__capture_closeup", args: { name: "C_after" } }] },
+      ], "Smile, half-closed lids and side gaze applied.");
+      const s = await runAgent(ed, model, "Make a gentle smile, slightly lower the upper eyelids, and look to the left.");
+      const e = (await st(ed)).expr;
+      check(checks, "smile channels active", (e.smile ?? 0) > 0.05 || (e.facs ?? []).some((v: number) => v > 0.05), { smile: e.smile, facs: e.facs });
+      check(checks, "blink 0.6", Math.abs(e.blink - 0.6) < 0.02, e.blink);
+      check(checks, "gaze yaw 16 / pitch -4", Math.abs(e.eyeYaw - 16) < 0.2 && Math.abs(e.eyePitch + 4) < 0.2, [e.eyeYaw, e.eyePitch]);
+      const after = s.toolLog.find((x) => x.name === "face.capture_closeup")?.artifacts?.[0];
+      const d = after ? pngDiff(before, after) : 0;
+      check(checks, "face close-up changed (mean |dRGB| > 0.5)", d > 0.5, d);
+      check(checks, "all tool calls ok", s.toolLog.every((x) => x.ok), trace(s));
+      return { test: "C", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [before, after ?? ""] };
+    } finally { await ed.close(); }
+  },
+
+  async D() {   // Phase 19 garment engine: fabrics, a blouse + skirt designed with clo3d, fit, report, views, save
+    const checks: Check[] = [];
+    const ed = await launchEditor("D");
+    try {
+      const model = scripted("D", ["Fabric library", "Blouse + skirt", "Fit", "Report + front view", "Side view + save"], [
+        { calls: [{ name: "garment__fabric", args: { action: "create", name: "Blue poplin", preset: "woven_blouse", rgb: [0.16, 0.35, 0.75] } },
+                  { name: "garment__fabric", args: { action: "create", name: "Charcoal", preset: "cotton_jersey", rgb: [0.12, 0.13, 0.19] } }] },
+        { calls: [{ name: "garment__add", args: { style: "revised_skirt", fabric: "fabric_3", layer: 0, parameters: { length: 0.55 } } },
+                  { name: "garment__add", args: { style: "blouse", fabric: "fabric_2", layer: 1, parameters: { sleeveEase: 0.45 } } }] },
+        { calls: [{ name: "garment__fit", args: { quality: "preview" } }] },
+        { calls: [{ name: "garment__state", args: {} }, { name: "render__camera_view", args: { view: "Full" } }, { name: "render__capture", args: { name: "D_front" } }] },
+        { calls: [{ name: "render__camera_view", args: { view: "3/4" } }, { name: "render__capture", args: { name: "D_side" } }, { name: "project__save", args: {} }] },
+      ], "Blue blouse over a charcoal skirt, sewn and fitted by the garment engine; project saved.");
+      const s = await runAgent(ed, model, "Design a blue blouse with roomier sleeves over a charcoal knee-length skirt, fit them, show front and side views, and save.");
+      const gs = (await st(ed)).garments;
+      const disp = gs?.displayed ?? [];
+      const blouse = disp.find((g: any) => /blouse/i.test(g.name)), skirt = disp.find((g: any) => /skirt/i.test(g.name));
+      check(checks, "blouse and skirt built and displayed by the garment engine", !!blouse && !!skirt && blouse.verts > 500 && skirt.verts > 300, disp);
+      const near = (c: number[], rgb: number[]) => c.every((v, i) => Math.abs(v - rgb[i]) < 0.01);
+      check(checks, "blouse fabric colour (0.16, 0.35, 0.75)", blouse && near(blouse.color, [0.16, 0.35, 0.75]), blouse?.color);
+      check(checks, "skirt fabric colour (0.12, 0.13, 0.19)", skirt && near(skirt.color, [0.12, 0.13, 0.19]), skirt?.color);
+      const v = (await ed.bridge.call("garment.state")).outfit.garments.find((g: any) => g.garmentKind === "blouse");
+      const se = (await ed.bridge.call("garment.view", { instance: v?.instanceId })).garment.parameters.find((p: any) => p.name === "sleeveEase");
+      check(checks, "style parameter set through the engine (sleeveEase 0.45)", Math.abs((se?.value ?? 0) - 0.45) < 1e-4, se);
+      const h = (await ed.bridge.call("studio.get_scene_hierarchy")).scene.objects[0].children.find((k: any) => k.type === "garments").items;
+      const sk = h.find((g: any) => /skirt/i.test(g.name)), bl = h.find((g: any) => /blouse/i.test(g.name));
+      check(checks, "loose skirt is dynamic cloth, blouse skin-following", sk?.mode === "dynamic_pbd" && bl?.mode === "skin_following", [bl?.mode, sk?.mode]);
+      const bundle = path.join(ed.out, "bundle");
+      const saved = fs.existsSync(path.join(bundle, "character.json")) ? JSON.parse(fs.readFileSync(path.join(bundle, "character.json"), "utf8")) : {};
+      check(checks, "project saved with the clo3d garment document", (saved.app?.garment_document?.outfit?.garments ?? saved.garment_document?.outfit?.garments ?? []).length === 2 ||
+            JSON.stringify(saved).includes('"garmentKind":"outfit"'), Object.keys(saved));
+      check(checks, "all tool calls ok", s.toolLog.every((x) => x.ok), trace(s));
+      return { test: "D", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: s.toolLog.flatMap((e) => e.artifacts ?? []) };
+    } finally { await ed.close(); }
+  },
+
+  async J() {   // complete project: save, reload in a NEW editor process, export permitted assets, validate independently
+    const checks: Check[] = [];
+    const ed = await launchEditor("J");
+    let ed2: Editor | null = null;
+    try {
+      const proj = path.join(ed.out, "project_J");
+      const model = scripted("J", ["Hair", "Outfit", "Expression", "Animation keys", "Save", "Export redistributable", "Export research (approval)"], [
+        { calls: [{ name: "hair__select_style", args: { style: "French Bob" } }] },
+        { calls: [{ name: "garment__add", args: { style: "jeans", layer: 0 } }, { name: "garment__add", args: { style: "setin_tee", layer: 1 } },
+                  { name: "garment__fit", args: { quality: "preview" } }] },
+        { calls: [{ name: "face__set_facs", args: { values: [{ au: "Smile Left (AU12L)", value: 0.5 }, { au: "Smile Right (AU12R)", value: 0.4 }] } }] },
+        { calls: [{ name: "animation__insert_keys", args: { keys: [{ channel: "face.smile", time_s: 0, value: 0 }, { channel: "face.smile", time_s: 1, value: 0.8 }] } }] },
+        { calls: [{ name: "project__save", args: { dir: proj } }] },
+        { calls: [{ name: "project__export_glb", args: { mode: "redistributable" } }] },
+        { calls: [{ name: "project__export_glb", args: { mode: "research" } }] },
+      ], "Saved and exported.");
+      const s = await runAgent(ed, model, "Build a character with a bob, t-shirt and jeans, a smile and a smile animation; save and export.");
+      const saved = await st(ed);
+      check(checks, "all tool calls ok", s.toolLog.every((e) => e.ok), trace(s));
+      check(checks, "research export went through approval", s.toolLog.some((e) => e.name === "project.export_glb" && (e.args as any).mode === "research" && e.approved === true));
+      await ed.close();
+      // reload in a fresh editor process
+      ed2 = await launchEditor("J_reload");
+      const runner2 = new AgentRunner(ed2.bridge, path.join(ed2.out, "agent"));
+      const l = await runner2.run("Load project", { model: scripted("J2", ["load"], [{ calls: [{ name: "project__load", args: { dir: proj } }] }], "loaded"), approve: async () => true });
+      const re = await st(ed2);
+      check(checks, "project load ok", l.toolLog[0]?.ok === true, trace(l));
+      check(checks, "hair restored (bob_bangs)", re.hair.spec.name === "bob_bangs", re.hair.spec.name);
+      check(checks, "facs restored", JSON.stringify(re.expr.facs) === JSON.stringify(saved.expr.facs), [re.expr.facs, saved.expr.facs]);
+      // the loaded garment document is refitted (final quality) on the worker
+      await ed2.bridge.call("studio.wait_for_condition", { pointer: "/garments/state", op: "eq", value: "idle", timeout_ms: 600000 });
+      const names = (x: any) => JSON.stringify((x.garments?.displayed ?? []).map((g: any) => g.name).sort());
+      const re2 = await st(ed2);
+      check(checks, "garments restored (document reloaded and refitted)", names(re2) === names(saved) && (re2.garments?.displayed ?? []).length === 2, [names(re2), names(saved)]);
+      check(checks, "timeline restored", JSON.stringify(re.timeline.tracks) === JSON.stringify(saved.timeline.tracks));
+      // exports land in the bundle/exports dir of the first editor; validate independently
+      const glbs = s.toolLog.filter((e) => e.name === "project.export_glb").flatMap((e) => e.artifacts ?? []);
+      const val = glbs.map((g) => { const p = spawnSync("python3", [path.join(REPO_ROOT, "pipeline/validate_glb.py"), g], { encoding: "utf8" }); return { file: g, ok: p.status === 0, tail: (p.stdout + p.stderr).slice(-300) }; });
+      check(checks, "two GLBs exported and valid", val.length >= 2 && val.every((v) => v.ok), val);
+      return { test: "J", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: glbs };
+    } finally { if (ed2) await ed2.close(); else await ed.close().catch(() => {}); }
+  },
+};
+
+async function main() {
+  const want = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(tests);
+  const prev: Record<string, Outcome> = fs.existsSync(REPORT) ? JSON.parse(fs.readFileSync(REPORT, "utf8")).results ?? {} : {};
+  for (const k of want) {
+    const t0 = Date.now();
+    let o: Outcome;
+    try { o = await tests[k](); }
+    catch (e) { o = { test: k, pass: false, checks: [], seconds: 0, error: String((e as Error).stack ?? e) }; }
+    o.seconds = Math.round((Date.now() - t0) / 100) / 10;
+    prev[k] = o;
+    console.log(`${k}: ${o.pass ? "PASS" : "FAIL"} (${o.seconds}s)`);
+    for (const c of o.checks) console.log(`   ${c.pass ? "ok  " : "FAIL"} ${c.name}${c.pass ? "" : "  " + String(JSON.stringify(c.detail ?? null)).slice(0, 300)}`);
+    if (o.error) console.log("   error:", o.error.slice(0, 800));
+    fs.mkdirSync(path.dirname(REPORT), { recursive: true });
+    fs.writeFileSync(REPORT, JSON.stringify({ planner: "ScriptedModel (deterministic, not an AI)", generated: new Date().toISOString(), results: prev }, null, 1));
+  }
+}
+main();

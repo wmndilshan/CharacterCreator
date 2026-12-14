@@ -1,0 +1,1137 @@
+// FaceBuilder tool catalogue. Labels come from the live UI inventory of the Phase 18 editor
+// (artifacts/bridge_inventory/ui_inventory*.json). Path per tool: UI events wherever the editor has a labelled control;
+// explicit editor commands (bridge cmd.*) for per-joint posing, timeline keys and NLA strips (the joint sliders are
+// unlabelled duplicates, keys have no per-channel UI widget); read-only inspection otherwise.
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { z } from "zod";
+import { BridgeError } from "../bridge/client.js";
+import { defineTool, ToolContext, ToolDef, ToolResult, ExecPath } from "./registry.js";
+import { insideRoots, pathExistsNonEmpty, untrusted } from "../policies/safety.js";
+import { visionAllowed } from "../image/vision.js";
+
+export const HAIR_STYLES: Record<string, string> = {
+  "Natural Afro": "short_afro", "Tapered Pixie": "pixie_short", "French Bob": "bob_bangs", "Wavy Lob": "wavy_shoulder",
+  "Half-Up Waves": "half_up_waves", "Layered Long": "long_straight_layered", "Long Curls": "long_curly", "Low Ponytail": "ponytail_low",
+  "Twin Tails": "twin_pigtails", "Classic Chignon": "chignon_bun", "French Braid": "french_braid", "High Ponytail": "ponytail_high",
+  "Twin Braids": "double_dutch_braids",
+};
+const HAIR_PARAMS = ["Back Length (cm)", "Side Length (cm)", "Crown Length (cm)", "Tail Length (cm)", "Fringe Length (cm)", "Wave / Curl", "Curl Irregularity",
+  "Frizz", "Root Volume", "Body Bulk", "Layering", "Lock Clumping", "Natural Flyaways", "Hairline Height (mm)", "Fringe Width", "Fringe Softness", "Stiffness",
+  "Tie Elevation (deg)"] as const;
+const HAIR_COLOUR = ["Darkness (Eumelanin)", "Warmth / Auburn", "Silver / Gray Blend", "Ombre Tip Lighten", "Specular Sheen", "Strand Variation"] as const;
+const EXPRESSIONS = ["Soft Smile", "Warm Smile", "Broad Grin", "Cheeky Smirk", "Open Laugh", "Joyful Gleam", "Neutral"] as const;
+const FACS = ["Jaw Drop (AU26)", "Mouth Wide (AU20)", "Smile Left (AU12L)", "Smile Right (AU12R)", "Mouth Frown (AU15)", "Lip Pucker (AU18)", "Lip Funnel (AU22)",
+  "Upper Lip Up (AU10)", "Lower Lip Down (AU16)", "Mouth Stretch (AU27)", "Inner Brow Up (AU1)", "Outer Brow Up (AU2)", "Brow Lowerer (AU4)", "Eye Widen (AU5)",
+  "Lid Squint (AU7)", "Nose Wrinkle (AU9)", "Cheek Puff (AU34)", "Lip Press (AU24)", "Chin Raise (AU17)", "Upper Lip Sneer", "Closed Smile", "Open Smile", "Lip Purse",
+  "Brow Raise (AU1+2)", "Brow Asymmetry", "Blink Both (AU43)", "Blink Left", "Blink Right", "Jaw Open (deg)", "Jaw Shift X", "Jaw Forward Z"] as const;
+const VISEMES = ["AA (ah)", "EE (ee)", "IH (ih)", "OH (oh)", "OO (oo)", "FV (f/v)", "MBP (m/b/p)", "SH (sh)"] as const;
+const BODY_PRESETS = ["SMPL Neutral", "Average Female", "Average Male", "Athletic", "Curvy", "Heavy", "Muscular", "Petite", "Slim", "Tall"] as const;
+const BODY_SHAPE = ["Height", "Weight", "Chest", "Shoulder width", "Waist", "Hips", "Arm length", "Leg length", "Muscle definition"] as const;
+const POSES = ["T-Pose", "A-Pose", "Relaxed", "Contrapposto", "Hands on Hips", "Hero", "Thinking", "Reach Up", "Point", "Shrug", "Walking Stride", "Running", "Sitting", "Kneeling"] as const;
+const MOTIONS = ["Static pose", "Idle (breathing)", "Walk (procedural)", "Walk (CMU mocap)", "Dance (MediaPipe)", "Run", "Talk gestures", "Look around", "Dance groove", "Squat",
+  "Jumping jacks", "Stretch", "Turntable", "Wave", "Turn 180", "Jump", "Mandiya Dance", "Dance Turn", "Dance Freeze", "Moonwalk", "Pop Hits"] as const;
+// clothing comes from the in-app clo3d garment engine (garment.* tools); the wardrobe tools keep the
+// procedural accessories only.
+const ACCESSORIES = ["Glasses", "Hoop earrings", "Leather belt", "Necklace", "Shoes"] as const;
+const GARMENT_STYLES = ["jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "aline_skirt",
+  "fitted_tee", "pattern"] as const;
+const FABRIC_PRESETS = ["cotton_jersey", "denim", "woven_blouse", "silk_like", "cotton_saree", "synthetic_saree", "cotton_petticoat",
+  "zari_border", "school_cotton", "tie_woven"] as const;
+const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Dramatic Rim", "Editorial Cool", "Golden Hour", "Neutral Daylight"] as const;
+const QUALITY = ["Interactive", "Balanced", "High preview", "Still capture"] as const;
+const VIEWS = ["Full", "Upper", "Back", "Face", "3/4"] as const;
+
+function ok(summary: string, ctx: ToolContext, pathKind: ExecPath, extra: Partial<ToolResult> = {}): ToolResult {
+  return { ok: true, summary, evidence: { path: pathKind, calls: ctx.studio.resetEvidence(), ...(extra.evidence ?? {}) }, ...extra };
+}
+function failFrom(e: unknown, ctx: ToolContext, recovery?: string): ToolResult {
+  const calls = ctx.studio.resetEvidence();
+  if (e instanceof BridgeError) return { ok: false, summary: e.message, error: { code: e.code, message: e.message, recovery: recovery ?? hint(e.code), candidates: (e.detail as any)?.candidates }, evidence: { path: "mixed", calls } };
+  return { ok: false, summary: String(e), error: { code: "TOOL_ERROR", message: String(e), recovery }, evidence: { path: "mixed", calls } };
+}
+function hint(code: string): string {
+  switch (code) {
+    case "UNKNOWN_FIELD": case "UNKNOWN_STYLE": case "UNKNOWN_EXPRESSION": case "UNKNOWN_PRESET": case "UNKNOWN_POSE": case "UNKNOWN_MOTION":
+    case "UNKNOWN_ACCESSORY": return "read studio.catalog for the valid names and ranges, then retry with one of them";
+    case "UNKNOWN_INSTANCE": case "UNKNOWN_PARAMETER": return "read garment.state / garment.view for the instance ids and parameter names";
+    case "OUT_OF_RANGE": return "use a value inside the documented range (studio.catalog, garment.view)";
+    case "TIMEOUT": return "the editor is busy (hair generation?); wait (studio.wait_idle) and retry once";
+    default: return "inspect the editor state and choose another way";
+  }
+}
+async function guard<T>(ctx: ToolContext, f: () => Promise<ToolResult>, recovery?: string): Promise<ToolResult> {
+  ctx.studio.resetEvidence();
+  try { return await f(); } catch (e) { return failFrom(e, ctx, recovery); }
+}
+
+// ------------------------------------------------------------------------------------------------ studio (generic)
+// every tool calls the editor's internal functions through typed commands (cmd.apply, cmd.set_channel,
+// cmd.camera, cmd.timeline, garment.*) and reads state; the agent never clicks, scrolls or drags UI controls.
+async function apply(ctx: ToolContext, op: string, args: Record<string, unknown> = {}) {
+  return ctx.studio.call("cmd.apply", { op, args });
+}
+const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
+  "face.browAsym", "face.blink", "face.blinkL", "face.blinkR", "face.jaw", "face.jawShift", "face.jawFwd"];
+
+const studioTools: ToolDef[] = [
+  defineTool({
+    name: "studio.catalog", risk: "read", scopes: ["*"],
+    description: "Everything the editor can apply, with valid names and ranges: hair styles and hair fields, face morphs (sculpt + nose), expressions, visemes, body presets/poses/motions/measurements, accessories, lighting, quality tiers.",
+    schema: z.object({ section: z.enum(["all", "hair", "face", "body", "render"]).default("all") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const c = await ctx.studio.call("cmd.catalog");
+      const pick: Record<string, any> = {
+        hair: { hair_styles: c.hair_styles, hair_fields: c.hair_fields }, face: { morphs: c.morphs, expressions: c.expressions, visemes: c.visemes },
+        body: c.body, render: { lighting: c.lighting, quality: c.quality }
+      };
+      return ok("catalog read", ctx, "read", { data: a.section === "all" ? { ...pick, ops: c.ops } : pick[a.section] });
+    }),
+  }),
+  defineTool({
+    name: "studio.state", risk: "read", scopes: ["*"],
+    description: "Read the editor's character state (expression, sculpt, body, hair spec, garments, camera, timeline summary, undo version).",
+    schema: z.object({ section: z.enum(["all", "expr", "body", "hair", "camera", "sculpt", "skin", "timeline", "history", "garments"]).default("all") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.state();
+      let data: any = st;
+      if (a.section === "body") data = { body: { ...st.body, garments: undefined }, height_cm: st.height_cm, cloth: st.cloth };
+      else if (a.section === "timeline") data = { tracks: (st.timeline?.tracks ?? []).map((t: any) => ({ id: t.id, keys: t.keys.length })), nla: st.timeline?.nla, time: st.timeline_time };
+      else if (a.section !== "all") data = st[a.section];
+      else data = { ...st, body: st.body ? { shape: st.body.shape ?? st.body.betas, apparel: st.body.apparel } : undefined, timeline: undefined, ui: undefined };
+      return ok("state read", ctx, "read", { data });
+    }),
+  }),
+  defineTool({
+    name: "studio.wait_idle", risk: "read", scopes: ["*"],
+    description: "Wait until the editor is idle (hair generation finished, no pending work).",
+    schema: z.object({ timeout_s: z.number().min(1).max(300).default(90) }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await ctx.studio.idle(a.timeout_s * 1000); return ok(`idle after ${Math.round(r.ms)} ms`, ctx, "read"); }),
+  }),
+  defineTool({
+    name: "studio.undo", risk: "edit", scopes: ["*"],
+    description: "Undo the last character edit (editor history). Garment design edits have their own garment.undo.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "history.undo"); return ok(r.changed ? `undone (version ${r.version_before} -> ${r.version_after})` : "nothing to undo", ctx, "command"); }),
+  }),
+  defineTool({
+    name: "studio.redo", risk: "edit", scopes: ["*"],
+    description: "Redo the last undone character edit.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "history.redo"); return ok(r.changed ? `redone (version ${r.version_before} -> ${r.version_after})` : "nothing to redo", ctx, "command"); }),
+  }),
+  defineTool({
+    name: "studio.performance", risk: "read", scopes: ["*"],
+    description: "Editor frame-rate statistics (mean FPS, 1% low), draw/sim times, hair and garment status.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => ok("performance read", ctx, "read", { data: await ctx.studio.call("studio.get_performance") })),
+  }),
+  defineTool({
+    name: "assistant.ask_user", risk: "read", scopes: ["*"],
+    description: "Ask the user a brief clarification question with 2-4 clickable choices when an important detail (style, colour, outfit, motion) is genuinely missing or ambiguous. Pauses for their answer.",
+    schema: z.object({
+      question: z.string().min(4).max(300),
+      options: z.array(z.string().min(1).max(60)).min(2).max(4),
+      context: z.string().max(200).optional(),
+      allow_freeform: z.boolean().default(true),
+    }),
+    run: async (_a, ctx) => ({
+      ok: true,
+      summary: `user answered: ${String((ctx.state as any).__lastAskAnswer ?? "")}`,
+      data: { answer: String((ctx.state as any).__lastAskAnswer ?? "") },
+      evidence: { path: "read", calls: [] },
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ character / face
+const characterTools: ToolDef[] = [
+  defineTool({
+    name: "character.inspect", risk: "read", scopes: ["Character", "Scene"],
+    description: "Scene hierarchy of the character: head, hair groom, SMPL body skeleton, garments (mode: skin_following/dynamic_pbd), accessories, camera, light.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const h = await ctx.studio.call("studio.get_scene_hierarchy");
+      const ch = h.scene.objects[0];
+      for (const k of ch.children) if (k.type === "body") k.skeleton = `${k.skeleton.length} joints`;
+      return ok("hierarchy read", ctx, "read", { data: h.scene });
+    }),
+  }),
+  defineTool({
+    name: "character.set_morph", risk: "edit", scopes: ["Character"],
+    description: "Set head/face morphs by field name (studio.catalog section=face lists names and ranges), e.g. jawWidthMm, chinProjectionMm, cheekboneProminenceMm, eyeSizePct, upperLidFoldMm, upperLipVolume, nose.bridgeHeightMm, nose.tipProjectionMm, ageFactor, genderBlend. Several at once.",
+    schema: z.object({ values: z.record(z.string(), z.number()) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "face.morph", { values: a.values });
+      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}: ${v.before} -> ${v.after}`).join(", "), ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "character.reset_morphs", risk: "destructive", scopes: ["Character"],
+    description: "Reset every sculpt and nose morph to neutral.",
+    schema: z.object({}),
+    needsApproval: () => "resets all sculpt morphs of the current character",
+    run: (_a, ctx) => guard(ctx, async () => { await apply(ctx, "face.reset_morphs"); return ok("sculpt morphs reset", ctx, "command"); }),
+  }),
+  defineTool({
+    name: "face.set_expression", risk: "edit", scopes: ["Character"],
+    description: "Apply a facial expression from the expression library (studio.catalog section=face lists all 36, e.g. Soft Smile, Warm Smile, Broad Grin, Cheeky Smirk, Wistful, Stern, Amazed, Skeptical, Thinking; Neutral resets). intensity 0..1 blends from the current face.",
+    schema: z.object({ name: z.string().min(2), intensity: z.number().min(0).max(1).default(1) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const before = (await ctx.studio.state()).expr;
+      const r = await apply(ctx, "face.expression", { name: a.name, intensity: a.intensity });
+      const after = (await ctx.studio.state()).expr;
+      return ok(`expression ${r.after} applied`, ctx, "command", { data: { before: summarizeExpr(before), after: summarizeExpr(after) } });
+    }),
+  }),
+  defineTool({
+    name: "face.set_facs", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Set facial action units / expression channels (0..1; Jaw Open in degrees). Several at once; asymmetry by setting left/right separately.",
+    schema: z.object({ values: z.array(z.object({ au: z.enum(FACS), value: z.number() })).min(1).max(16) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const values = a.values.map((v) => ({ id: FACS_CHANNEL[FACS.indexOf(v.au)], value: v.value }));
+      const r = await ctx.studio.call("cmd.set_channel", { values });
+      return ok(r.applied.map((x: any) => `${x.id}=${(+x.after).toFixed(2)}`).join(", "), ctx, "command", { data: { applied: r.applied } });
+    }),
+  }),
+  defineTool({
+    name: "face.set_gaze", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Set eye gaze in degrees (yaw -26..26 left/right, pitch -16..16 up/down).",
+    schema: z.object({ yaw: z.number().min(-26).max(26).optional(), pitch: z.number().min(-16).max(16).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const values = [...(a.yaw !== undefined ? [{ id: "gaze.yaw", value: a.yaw }] : []), ...(a.pitch !== undefined ? [{ id: "gaze.pitch", value: a.pitch }] : [])];
+      if (!values.length) throw new BridgeError("INVALID_ARGUMENTS", "yaw or pitch required");
+      const r = await ctx.studio.call("cmd.set_channel", { values });
+      return ok("gaze set", ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "face.set_viseme", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Apply a lip-sync viseme with a strength.",
+    schema: z.object({ viseme: z.enum(VISEMES), strength: z.number().min(0.1).max(1).default(0.85) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await apply(ctx, "face.viseme", { index: VISEMES.indexOf(a.viseme), weight: a.strength });
+      return ok(`viseme ${a.viseme} at ${a.strength}`, ctx, "command", { data: summarizeExpr((await ctx.studio.state()).expr) });
+    }),
+  }),
+  defineTool({
+    name: "face.capture_closeup", risk: "read", scopes: ["Character"],
+    description: "Frame the face camera and capture the viewport (PNG of what the editor renders).",
+    schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).default("face") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await ctx.studio.call("cmd.camera", { view: "face" });
+      await ctx.studio.idle(30000);
+      const c = await ctx.studio.capture(a.name);
+      ctx.state.lastCapture = c.file;
+      return ok(`captured ${c.file}`, ctx, "command", { artifacts: [c.file], data: c });
+    }),
+  }),
+];
+
+function summarizeExpr(e: any) {
+  if (!e) return e;
+  const facs = (e.facs ?? []).map((v: number, i: number) => [i, Math.round(v * 1000) / 1000]).filter(([, v]: any) => Math.abs(v) > 1e-3);
+  return { smile: e.smile, openSmile: e.openSmile, browRaise: e.browRaise, blink: e.blink, jaw: e.jaw, eyeYaw: e.eyeYaw, eyePitch: e.eyePitch, facs_nonzero: facs };
+}
+
+// ------------------------------------------------------------------------------------------------ body / rig
+const bodyTools: ToolDef[] = [
+  defineTool({
+    name: "body.inspect", risk: "read", scopes: ["Character", "Animation"],
+    description: "Body shape measurements, pose of the 24 SMPL joints (degrees) and current motion.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.state();
+      const h = await ctx.studio.call("studio.get_scene_hierarchy");
+      const body = h.scene.objects[0].children.find((k: any) => k.type === "body");
+      return ok("body read", ctx, "read", {
+        data: {
+          height_cm: st.height_cm, shape: st.body?.shape ?? st.body?.betas, motion_t: st.motion_t,
+          joints: body?.skeleton?.map((j: any) => ({ name: j.name, rot_deg: j.rot_deg.map((x: number) => Math.round(x * 10) / 10) }))
+        }
+      });
+    }),
+  }),
+  defineTool({
+    name: "body.apply_preset", risk: "edit", scopes: ["Character"],
+    description: "Apply a body-shape preset.",
+    schema: z.object({ preset: z.enum(BODY_PRESETS) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const h0 = (await ctx.studio.state()).height_cm;
+      await apply(ctx, "body.preset", { name: a.preset });
+      return ok(`body preset ${a.preset} (height ${h0?.toFixed?.(1)} -> ${(await ctx.studio.state()).height_cm?.toFixed?.(1)} cm)`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "body.set_shape", risk: "edit", scopes: ["Character"],
+    description: "Body measurements solved into the SMPL shape: Height (cm), Weight (kg), Shoulder width, Chest, Waist, Hips (girths cm), Arm length, Leg length (cm). Garments refit to the new shape automatically.",
+    schema: z.object({ values: z.record(z.enum(["Height", "Weight", "Shoulder width", "Chest", "Waist", "Hips", "Arm length", "Leg length"]), z.number()) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.shape", { values: a.values });
+      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}: ${(+v.before).toFixed(1)} -> ${(+v.after).toFixed(1)} (target ${v.target})`).join("; "), ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "body.pose_preset", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Apply a static pose preset.",
+    schema: z.object({ pose: z.enum(POSES) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "body.pose", { name: a.pose }); return ok(`pose ${a.pose}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "body.play_motion", risk: "edit", scopes: ["Character", "Animation", "Wardrobe"],
+    description: "Play a motion from the motion library (studio.catalog section=body lists them); play=false selects it paused.",
+    schema: z.object({ motion: z.string().min(2), play: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "body.motion", { name: a.motion, play: a.play }); return ok(`motion ${a.motion}${a.play ? " playing" : ""}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "body.pose_joint", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Rotate one skeleton joint (degrees, within joint limits). Joint names e.g. Neck, Head, L_Shoulder, R_Elbow, L_Hip, Spine1, Pelvis.",
+    schema: z.object({ joint: z.string().min(2), pitch: z.number().optional(), yaw: z.number().optional(), roll: z.number().optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const ch = (await ctx.studio.call("cmd.list_channels", { group: "Body" })).channels as any[];
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const want = norm(a.joint);
+      const cands = ch.filter((c) => norm(c.label.replace(/ (Pitch|Yaw|Roll)$/, "")) === want);
+      if (!cands.length) throw new BridgeError("UNKNOWN_JOINT", `no joint '${a.joint}'`, { candidates: [...new Set(ch.map((c) => c.label.replace(/ (Pitch|Yaw|Roll)$/, "")))] });
+      const values = [];
+      for (const [k, v] of [["Pitch", a.pitch], ["Yaw", a.yaw], ["Roll", a.roll]] as const) {
+        if (v === undefined) continue;
+        const c = cands.find((x) => x.label.endsWith(k));
+        if (c) values.push({ id: c.id, value: Math.max(c.min, Math.min(c.max, v)), clamped: v < c.min || v > c.max, range: [c.min, c.max] });
+      }
+      const r = await ctx.studio.call("cmd.set_channel", { values: values.map((v) => ({ id: v.id, value: v.value })) });
+      return ok(`${a.joint}: ${r.applied.map((x: any) => `${x.id}=${x.after.toFixed(1)}`).join(", ")}${values.some((v) => v.clamped) ? " (clamped to joint limits)" : ""}`, ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "body.reach_ik", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Two-bone IK: move a hand or foot to a world-space target (metres, Y up, +Z forward; use body.inspect / studio.state hand_l for reference). Returns the remaining error.",
+    schema: z.object({ chain: z.enum(["left_arm", "right_arm", "left_leg", "right_leg"]), target: z.array(z.number()).length(3) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.ik", { chain: a.chain, target: a.target });
+      return ok(`${a.chain} reached within ${(r.error_m * 1000).toFixed(0)} mm`, ctx, "command", { data: r });
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ generalized motion graph & live adjustment
+const motionTools: ToolDef[] = [
+  defineTool({
+    name: "motion.inspect_graph", risk: "read", scopes: ["Character", "Animation"],
+    description: "Read the generalized Motion Graph state machine: active preset, current/target states, nodes, directed transitions, blackboard parameters, upper-body layer, live motion adjustments, and available clips.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.motion_graph.state");
+      return ok(`motion graph '${r.preset}' active=${r.current_node_name} (${r.nodes?.length ?? 0} nodes, ${r.edges?.length ?? 0} edges)`, ctx, "read", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "motion.edit_graph", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Author or drive the generalized Motion Graph state machine (load_preset, enable, goto, add_node, update_node, remove_node, add_edge, update_edge, remove_edge, auto_connect, set_layer, bake).",
+    schema: z.object({
+      action: z.enum(["load_preset", "enable", "goto", "add_node", "update_node", "remove_node", "add_edge", "update_edge", "remove_edge", "auto_connect", "set_layer", "bake"]),
+      preset: z.enum(["Locomotion & Dance", "MediaPipe Dance Clusters", "ZD-ECN Performance", "Blank"]).optional(),
+      on: z.boolean().optional(),
+      play: z.boolean().optional(),
+      auto_explore: z.boolean().optional(),
+      node_id: z.number().int().optional(),
+      name: z.string().optional(),
+      new_name: z.string().optional(),
+      jump: z.boolean().optional(),
+      kind: z.enum(["clip", "pose", "blend2d"]).optional(),
+      clip: z.string().optional(),
+      pose: z.string().optional(),
+      speed: z.number().min(0.1).max(3).optional(),
+      intensity: z.number().min(0).max(2).optional(),
+      loop: z.boolean().optional(),
+      mirror: z.boolean().optional(),
+      bone_mask: z.enum(["FullBody", "UpperBody", "LowerBody", "HeadNeck", "RightArm", "LeftArm"]).optional(),
+      pos: z.array(z.number()).length(2).optional(),
+      edge_id: z.number().int().optional(),
+      from: z.union([z.number().int(), z.string()]).optional(),
+      to: z.union([z.number().int(), z.string()]).optional(),
+      blend_sec: z.number().min(0.05).max(3).optional(),
+      curve: z.enum(["Smoothstep", "Linear", "EaseInOut", "Inertial"]).optional(),
+      has_exit_time: z.boolean().optional(),
+      exit_time: z.number().min(0.05).max(1).optional(),
+      param: z.string().optional(),
+      op: z.enum(["None", ">", "<", ">=", "<=", "==", "Trigger"]).optional(),
+      value: z.number().optional(),
+      weight: z.number().min(0).max(1).optional(),
+      seconds: z.number().min(0.5).max(30).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let op = "body.motion_graph.enable";
+      const args: Record<string, unknown> = {};
+      if (a.action === "load_preset") { op = "body.motion_graph.enable"; args.preset = a.preset ?? "Locomotion & Dance"; args.on = true; args.play = a.play ?? true; }
+      else if (a.action === "enable") { op = "body.motion_graph.enable"; for (const k of ["on", "play", "auto_explore", "preset"] as const) if ((a as any)[k] !== undefined) args[k] = (a as any)[k]; }
+      else if (a.action === "goto") { op = "body.motion_graph.goto"; if (a.node_id !== undefined) args.node = a.node_id; if (a.name !== undefined) args.name = a.name; if (a.jump !== undefined) args.jump = a.jump; }
+      else if (a.action === "add_node" || a.action === "update_node") {
+        op = a.action === "add_node" ? "body.motion_graph.add_node" : "body.motion_graph.update_node";
+        if (a.node_id !== undefined) args.id = a.node_id;
+        for (const k of ["name", "new_name", "kind", "clip", "pose", "speed", "intensity", "loop", "mirror", "bone_mask", "pos"] as const) if ((a as any)[k] !== undefined) args[k] = (a as any)[k];
+      } else if (a.action === "remove_node") { op = "body.motion_graph.remove_node"; if (a.node_id !== undefined) args.id = a.node_id; if (a.name !== undefined) args.name = a.name; }
+      else if (a.action === "add_edge" || a.action === "update_edge") {
+        op = a.action === "add_edge" ? "body.motion_graph.add_edge" : "body.motion_graph.update_edge";
+        if (a.edge_id !== undefined) args.id = a.edge_id;
+        for (const k of ["from", "to", "blend_sec", "curve", "has_exit_time", "exit_time", "param", "op", "value"] as const) if ((a as any)[k] !== undefined) args[k] = (a as any)[k];
+      } else if (a.action === "remove_edge") { op = "body.motion_graph.remove_edge"; args.id = a.edge_id; }
+      else if (a.action === "auto_connect") { op = "body.motion_graph.auto_connect"; }
+      else if (a.action === "set_layer") { op = "body.motion_graph.set_layer"; args.enabled = a.on ?? true; for (const k of ["clip", "bone_mask", "weight", "speed"] as const) if ((a as any)[k] !== undefined) args[k] = (a as any)[k]; }
+      else if (a.action === "bake") { op = "body.motion_graph.bake"; if (a.seconds !== undefined) args.seconds = a.seconds; }
+      const r = await apply(ctx, op, args);
+      return ok(`motion.${a.action} done`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "motion.set_param", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Drive the Motion Graph blackboard: set a float parameter (e.g. speed, energy, turn) or fire a trigger (do_wave, do_dance, do_jump).",
+    schema: z.object({ name: z.string().min(1), value: z.number().optional(), trigger: z.boolean().default(false) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.motion_graph.set_param", { name: a.name, ...(a.value !== undefined ? { value: a.value } : {}), trigger: a.trigger });
+      return ok(a.trigger ? `triggered ${a.name}` : `${a.name}=${r.value}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "motion.adjust", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Adjust ANY playing motion live without recreating clips: speed multiplier, intensity, arm_energy, spine_lean_deg (-30..30), head_stabilize (0..1), mirror L/R, face_coupling (eye-lead/blink), additive joint_offsets (degrees [x,y,z] per joint e.g. Head, Neck, L Shoulder, R Shoulder), or reset.",
+    schema: z.object({
+      speed: z.number().min(0.1).max(3).optional(),
+      intensity: z.number().min(0).max(2).optional(),
+      arm_energy: z.number().min(0).max(2).optional(),
+      spine_lean_deg: z.number().min(-30).max(30).optional(),
+      head_stabilize: z.number().min(0).max(1).optional(),
+      mirror: z.boolean().optional(),
+      face_coupling: z.boolean().optional(),
+      joint_offsets: z.record(z.string(), z.array(z.number()).length(3)).optional(),
+      reset: z.boolean().optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.motion_graph.adjust", a as Record<string, unknown>);
+      return ok(`motion adjusted (speed=${r.speed?.toFixed?.(2)}, intensity=${r.intensity?.toFixed?.(2)}, arm_energy=${r.arm_energy?.toFixed?.(2)})`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "motion.build_sequence", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Build and play a multi-phase connected Motion Graph sequence from a choreography/action plan (e.g. Walk -> Mandiya Dance -> Dance Turn -> Pop Hits -> Dance Freeze).",
+    schema: z.object({
+      phases: z.array(z.object({
+        name: z.string().optional(),
+        clip: z.string(),
+        speed: z.number().min(0.1).max(3).optional(),
+        intensity: z.number().min(0).max(2).optional(),
+        blend_sec: z.number().min(0.08).max(2).optional(),
+        mirror: z.boolean().optional(),
+      })).min(1).max(12),
+      loop: z.boolean().default(true),
+      play: z.boolean().default(true),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.motion_graph.build_sequence", a as Record<string, unknown>);
+      return ok(`sequence built (${r.nodes} states, ${r.edges} transitions)`, ctx, "command", { data: r });
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ hair
+const HAIR_FIELD: Record<string, string> = {
+  "Back Length (cm)": "lengthBackCm", "Side Length (cm)": "lengthSideCm", "Crown Length (cm)": "lengthTopCm", "Fringe Length (cm)": "bangsLengthCm",
+  "Wave / Curl": "curlPattern", "Curl Irregularity": "curlIrregularity", "Frizz": "frizz", "Root Volume": "rootLift", "Body Bulk": "bulk", "Layering": "layering",
+  "Lock Clumping": "clumping", "Natural Flyaways": "flyaways", "Hairline Height (mm)": "hairlineOffsetMm", "Fringe Width": "bangsWidth", "Fringe Softness": "bangsWispy",
+  "Darkness (Eumelanin)": "eumelanin", "Warmth / Auburn": "pheomelanin", "Silver / Gray Blend": "gray", "Ombre Tip Lighten": "tipLighten", "Strand Variation": "pigmentVariation",
+};
+async function hairSet(ctx: ToolContext, values: { param: string; value: number }[]) {
+  const v: Record<string, number> = {};
+  for (const x of values) { const f = HAIR_FIELD[x.param]; if (!f) throw new BridgeError("UNKNOWN_FIELD", `'${x.param}' is not a hair field`); v[f] = x.value; }
+  const r = await apply(ctx, "hair.set", { values: v });
+  if (r.regenerating) { await ctx.studio.waitFor("/hair/busy", "eq", false, 150000); }
+  return r;
+}
+const hairTools: ToolDef[] = [
+  defineTool({
+    name: "hair.list_styles", risk: "read", scopes: ["Hair"],
+    description: "Available hairstyles with the active one.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.state();
+      return ok(`${Object.keys(HAIR_STYLES).length} styles`, ctx, "read", { data: { styles: Object.keys(HAIR_STYLES), active_groom: st.hair?.spec?.name } });
+    }),
+  }),
+  defineTool({
+    name: "hair.select_style", risk: "edit", scopes: ["Hair"],
+    description: "Select a hairstyle and wait until the groom is generated. Verified by the generated groom id.",
+    schema: z.object({ style: z.enum(Object.keys(HAIR_STYLES) as [string, ...string[]]) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await apply(ctx, "hair.style", { style: HAIR_STYLES[a.style] });
+      await ctx.studio.waitFor("/hair/spec/name", "eq", HAIR_STYLES[a.style], 120000);
+      await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      const st = await ctx.studio.state();
+      return ok(`hair ${a.style} generated (${st.hair.strands} strands, groom ${st.hair.spec.name})`, ctx, "command", { data: { groom: st.hair.spec.name, strands: st.hair.strands } });
+    }),
+  }),
+  defineTool({
+    name: "hair.set_colour", risk: "edit", scopes: ["Hair"],
+    description: "Hair pigment: 'Darkness (Eumelanin)' 0.2..12 (higher = darker; ~8-10 dark brown, 12 black), 'Warmth / Auburn' 0..3, 'Silver / Gray Blend' 0..1, 'Ombre Tip Lighten' 0..0.6, 'Strand Variation' 0..0.5.",
+    schema: z.object({ values: z.array(z.object({ param: z.enum(["Darkness (Eumelanin)", "Warmth / Auburn", "Silver / Gray Blend", "Ombre Tip Lighten", "Strand Variation"]), value: z.number() })).min(1).max(5) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await hairSet(ctx, a.values);
+      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}=${v.after}`).join(", "), ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "hair.set_groom", risk: "edit", scopes: ["Hair"],
+    description: "Groom shape (lengths in cm, 'Wave / Curl' 0.5..4.15, 'Frizz' 0..0.6, 'Hairline Height (mm)' -12..12, 'Root Volume', 'Body Bulk', 'Layering', ...). Regenerates the groom and waits for it.",
+    schema: z.object({ values: z.array(z.object({ param: z.enum(HAIR_PARAMS), value: z.number() })).min(1).max(10) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await hairSet(ctx, a.values.filter((v) => HAIR_FIELD[v.param]));
+      const st = await ctx.studio.state();
+      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}=${v.after}`).join(", ") + `; groom ${st.hair.spec.name} ${st.hair.strands} strands`, ctx, "command", { data: { applied: r.applied } });
+    }),
+  }),
+  defineTool({
+    name: "hair.set_wind", risk: "edit", scopes: ["Hair"],
+    description: "Live wind on the hair simulation (speed 0..8 m/s).",
+    schema: z.object({ on: z.boolean(), strength: z.number().min(0).max(8).optional() }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "hair.wind", { on: a.on, speed: a.strength }); return ok(`wind ${r.physics ? `on ${r.wind_speed} m/s` : "off"}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "hair.inspect", risk: "read", scopes: ["Hair"],
+    description: "Current groom spec, strand count, physics/wind and generation status.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => ok("hair read", ctx, "read", { data: (await ctx.studio.state()).hair })),
+  }),
+  defineTool({
+    name: "hair.new", risk: "edit", scopes: ["Hair"],
+    description: "Create a clean scratch hairstyle without picking a canned preset, then regenerate.",
+    schema: z.object({
+      name: z.string().min(1).max(64).default("scratch_hair"),
+      length_cm: z.number().min(2).max(65).optional(),
+      curl: z.number().min(0.5).max(4.15).optional(),
+      part: z.enum(["none", "center", "side"]).optional(),
+      flow: z.enum(["fall", "swept_back", "radial"]).optional(),
+      eumelanin: z.number().min(0.1).max(12).optional(),
+      pheomelanin: z.number().min(0).max(5).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.new", a as any);
+      await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      return ok(`created hair '${a.name}' from scratch`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "hair.layout", risk: "edit", scopes: ["Hair"],
+    description: "Adjust hair part, flow mode, bangs and ear tucking, then regenerate.",
+    schema: z.object({
+      part: z.enum(["none", "center", "side"]).optional(),
+      part_offset: z.number().min(-1).max(1).optional(),
+      flow: z.enum(["fall", "swept_back", "radial"]).optional(),
+      bangs_length_cm: z.number().min(0).max(20).optional(),
+      bangs_width: z.number().min(0).max(1).optional(),
+      tuck_behind_ears: z.boolean().optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.layout", a as any);
+      await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      return ok("hair layout updated", ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "hair.ties", risk: "edit", scopes: ["Hair"],
+    description: "Set, add, or clear hair ties (ponytail, bun, braid, scalp_braid) anchored on head regions (all, top, left, right).",
+    schema: z.object({
+      action: z.enum(["set", "add", "clear"]).default("set"),
+      kind: z.enum(["ponytail", "bun", "braid", "scalp_braid"]).optional(),
+      region: z.enum(["all", "top", "left", "right"]).optional(),
+      azimuth_deg: z.number().min(-180).max(180).optional(),
+      elevation_deg: z.number().min(-60).max(80).optional(),
+      tail_length_cm: z.number().min(2).max(60).optional(),
+      bun_radius_cm: z.number().min(1).max(12).optional(),
+      braid_width_cm: z.number().min(0.5).max(8).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.ties", a as any);
+      await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      return ok(`hair ties updated (count=${r.tie_count})`, ctx, "command", { data: r });
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ wardrobe (accessories)
+const wardrobeTools: ToolDef[] = [
+  defineTool({
+    name: "wardrobe.list", risk: "read", scopes: ["Wardrobe"],
+    description: "Accessories (procedural: glasses, earrings, belt, necklace, shoes) and the garments currently displayed. Garment design is garment.*.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const h = await ctx.studio.call("studio.get_scene_hierarchy");
+      const ch = h.scene.objects[0].children;
+      return ok("wardrobe read", ctx, "read", { data: { garments: ch.find((k: any) => k.type === "garments")?.items, accessories: ch.find((k: any) => k.type === "accessories")?.items } });
+    }),
+  }),
+  defineTool({
+    name: "wardrobe.wear", risk: "edit", scopes: ["Wardrobe"],
+    description: "Put on (or take off with on=false) a procedural accessory. Clothing is designed with garment.add / garment.fit.",
+    schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
+      await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on });
+      return ok(`${a.accessory} ${a.on ? "worn" : "removed"}`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "wardrobe.set_dynamics", risk: "edit", scopes: ["Wardrobe"],
+    description: "Secondary cloth motion over the fitted garments (loose garments such as skirts) on/off, optional wind 0..12.",
+    schema: z.object({ on: z.boolean(), wind: z.number().min(0).max(12).optional() }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "cloth.dynamics", { on: a.on, ...(a.wind !== undefined ? { wind: a.wind } : {}) }); return ok(`dynamic cloth ${a.on ? "on" : "off"}`, ctx, "command"); }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ garment engine (Phase 19)
+// Typed clo3d design commands through the bridge (garment.command): the same commands the Garment Studio UI sends.
+async function designCmd(ctx: ToolContext, cmds: any[]) {
+  const r = await ctx.studio.call("garment.command", cmds.length === 1 ? { command: cmds[0] } : { commands: cmds });
+  return r;
+}
+const compactParams = (ps: any[]) => (ps ?? []).map((p: any) => ({ name: p.name, label: p.label, kind: p.kind, unit: p.unit, min: p.min, max: p.max, value: p.value ?? p.default }));
+async function garmentSummary(ctx: ToolContext) {
+  const st = await ctx.studio.call("garment.state");
+  return {
+    garments: (st.outfit.garments ?? []).map((g: any) => ({
+      instance: g.instanceId, name: g.name, style: g.garmentKind, layer: g.layer, visible: g.visible,
+      fabric: g.fabricId || "registered default", control: g.control
+    })),
+    fabrics: (st.outfit.fabrics ?? []).map((f: any) => ({ id: f.id, name: f.name, preset: f.physical?.presetId, rgb: f.visual?.color })),
+    fit: { state: st.status.state, stale: st.status.stale, pending_auto_fit: st.status.pending_auto_fit, error: st.status.error || undefined },
+  };
+}
+const valueSchema = z.union([z.number(), z.boolean(), z.string()]);
+
+const garmentTools: ToolDef[] = [
+  defineTool({
+    name: "garment.library", risk: "read", scopes: ["Wardrobe"],
+    description: "Garment engine library: styles (parametric pattern generators with their parameters and ranges, plus 'pattern' = free-form 2D pattern), fabric presets, design commands.",
+    schema: z.object({ style: z.enum(GARMENT_STYLES).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const lib = (await ctx.studio.call("garment.library")).library;
+      const styles = (lib.styles ?? []).filter((x: any) => !a.style || x.style === a.style)
+        .map((x: any) => ({
+          style: x.style, name: x.name, control: x.control, fit_pose: x.fitPose, parameters: a.style ? compactParams(x.parameters) : (x.parameters ?? []).map((p: any) => p.name),
+          templates: x.templates, convertible_to_pattern: x.conversion?.convertible
+        }));
+      return ok(`${styles.length} styles`, ctx, "read", {
+        data: {
+          styles, fabric_presets: (lib.fabric_presets ?? []).map((f: any) => f.id), note: lib.materialsNote,
+          pattern_commands: a.style === "pattern" ? lib.design_commands : undefined
+        }
+      });
+    }),
+  }),
+  defineTool({
+    name: "garment.state", risk: "read", scopes: ["Wardrobe"],
+    description: "The character's outfit (garment instances, layers, fabrics), the fit status and the last fit report (stretch, seam gap, penetration per garment).",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.call("garment.state");
+      const sum = await garmentSummary(ctx);
+      const rep = st.report ?? {};
+      return ok(`${sum.garments.length} garments, fit ${sum.fit.state}${sum.fit.stale ? " (stale)" : ""}`, ctx, "read", {
+        data: {
+          ...sum,
+          report: rep.garments ? { quality: rep.quality, fit: rep.fit, settled: rep.settled, garments: rep.garments, seconds: (rep.ms?.total ?? 0) / 1000 } : null
+        }
+      });
+    }),
+  }),
+  defineTool({
+    name: "garment.view", risk: "read", scopes: ["Wardrobe"],
+    description: "One garment: its style parameters (current value, range) or, for an editable pattern, its pieces (vertex ids and positions in metres), edges (ids, lengths, sewn/band) and seams.",
+    schema: z.object({ instance: z.string() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const g = (await ctx.studio.call("garment.view", { instance: a.instance })).garment;
+      const pattern = g.pattern ? {
+        pieces: (g.pattern.pieces ?? []).map((p: any) => ({ id: p.id, name: p.name, vertices: p.vertices, edges: (p.edges ?? []).map((e: any) => ({ id: e.id, name: e.name, from: e.from, to: e.to, length_m: e.length_m, sewn_by: e.sewnBySeam, band: e.band })) })),
+        seams: g.pattern.seams, issues: g.pattern.issues
+      } : undefined;
+      return ok(`${g.name} (${g.garmentKind})`, ctx, "read", {
+        data: {
+          instance: a.instance, name: g.name, style: g.garmentKind, control: g.control, layer: g.layer, fabric: g.fabricId,
+          parameters: compactParams(g.parameters), pattern, conversion: g.conversion
+        }
+      });
+    }),
+  }),
+  defineTool({
+    name: "garment.add", risk: "edit", scopes: ["Wardrobe"],
+    description: "Add a garment built by the clo3d engine from a style (parametric generator) or style 'pattern' (free-form 2D pattern; template blank|aline_skirt). Optional style parameters, library fabric id, layer (0 = innermost). The engine refits automatically (preview); call garment.fit for the final fit.",
+    schema: z.object({
+      style: z.enum(GARMENT_STYLES), name: z.string().optional(), fabric: z.string().optional(), layer: z.number().int().min(0).max(8).optional(),
+      parameters: z.record(z.string(), valueSchema).optional(), template: z.enum(["blank", "aline_skirt"]).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const c: any = { op: "add_garment", style: a.style };
+      for (const k of ["name", "fabric", "layer", "parameters", "template"] as const) if ((a as any)[k] !== undefined) c[k] = (a as any)[k];
+      const r = await designCmd(ctx, [c]);
+      return ok(String(r.summary), ctx, "command", { data: { instance: r.created?.instance, refit: r.refit, ...(await garmentSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.set_parameters", risk: "edit", scopes: ["Wardrobe"],
+    description: "Change style parameters of a generator garment (names and ranges from garment.view), e.g. lengths, ease, sleeve, waist. One undo step; triggers a refit.",
+    schema: z.object({ instance: z.string(), parameters: z.record(z.string(), valueSchema) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const cmds = Object.entries(a.parameters).map(([parameter, value]) => ({ op: "set_garment_parameter", instance: a.instance, parameter, value }));
+      if (!cmds.length) throw new BridgeError("INVALID_ARGUMENTS", "no parameters given");
+      const r = await designCmd(ctx, cmds);
+      return ok(`${a.instance}: ${Object.keys(a.parameters).join(", ")} set`, ctx, "command", { data: { summary: r.summary, refit: r.refit } });
+    }),
+  }),
+  defineTool({
+    name: "garment.fabric", risk: "edit", scopes: ["Wardrobe"],
+    description: "Fabric library: create (name, preset, rgb 0-1), update_visual (fabric id, rgb 0-1 and/or roughness: render-only, no refit), update_physical (fabric id, preset: refit), assign (instance + fabric id, or no fabric = registered default).",
+    schema: z.object({
+      action: z.enum(["create", "update_visual", "update_physical", "assign"]), fabric: z.string().optional(), name: z.string().optional(),
+      preset: z.enum(FABRIC_PRESETS).optional(), rgb: z.array(z.number().min(0).max(1)).length(3).optional(), roughness: z.number().min(0.2).max(1).optional(),
+      instance: z.string().optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let c: any;
+      if (a.action === "create") c = { op: "create_fabric", name: a.name ?? "Fabric", physicalPreset: a.preset ?? "cotton_jersey", ...(a.rgb ? { color: a.rgb } : {}), ...(a.roughness ? { roughness: a.roughness } : {}) };
+      else if (a.action === "update_visual") c = { op: "update_fabric_visual", fabric: a.fabric, ...(a.rgb ? { color: a.rgb } : {}), ...(a.roughness ? { roughness: a.roughness } : {}) };
+      else if (a.action === "update_physical") c = { op: "update_fabric_physical", fabric: a.fabric, physicalPreset: a.preset };
+      else c = { op: "assign_garment_fabric", instance: a.instance, fabric: a.fabric ?? null };
+      const r = await designCmd(ctx, [c]);
+      return ok(String(r.summary), ctx, "command", { data: { created: r.created, refit: r.refit, fabrics: (await garmentSummary(ctx)).fabrics } });
+    }),
+  }),
+  defineTool({
+    name: "garment.arrange", risk: "edit", scopes: ["Wardrobe"],
+    description: "Outfit arrangement of one garment: visible, layer (outer layers fit over inner), rename, duplicate, or remove.",
+    schema: z.object({
+      instance: z.string(), visible: z.boolean().optional(), layer: z.number().int().min(0).max(8).optional(), rename: z.string().optional(),
+      duplicate: z.boolean().optional(), remove: z.boolean().optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const cmds: any[] = [];
+      if (a.visible !== undefined) cmds.push({ op: "set_garment_visibility", instance: a.instance, visible: a.visible });
+      if (a.layer !== undefined) cmds.push({ op: "set_garment_layer", instance: a.instance, layer: a.layer });
+      if (a.rename) cmds.push({ op: "rename_garment", instance: a.instance, name: a.rename });
+      if (a.duplicate) cmds.push({ op: "duplicate_garment", instance: a.instance });
+      if (a.remove) cmds.push({ op: "remove_garment", instance: a.instance });
+      if (!cmds.length) throw new BridgeError("INVALID_ARGUMENTS", "nothing to change");
+      const r = await designCmd(ctx, cmds);
+      return ok(Array.isArray(r.summary) ? r.summary.join("; ") : String(r.summary), ctx, "command", { data: await garmentSummary(ctx) });
+    }),
+  }),
+  defineTool({
+    name: "garment.pattern_edit", risk: "edit", scopes: ["Wardrobe"],
+    description: "Edit an editable-pattern garment with clo3d pattern commands (atomic batch, ids from garment.view): add_piece {name,width,height} | move_vertex {piece,vertex,to:[x,y]} | insert_vertex {piece,edge,t} | remove_vertex {piece,vertex} | set_edge_curve {piece,edge,controls:[[x,y],[x,y]]|null} | add_seam {a:{piece,edge},b:{piece,edge}} | remove_seam {seam} | set_band_edge {piece,edge,band} | translate_piece {piece,offset} | duplicate_piece {piece,mirror} | delete_piece {piece} | set_placement {piece,...} | set_fit_pose {pose}. Metres, y up.",
+    schema: z.object({ instance: z.string(), commands: z.array(z.record(z.string(), z.any())).min(1).max(40) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await designCmd(ctx, a.commands.map((command) => ({ op: "garment_command", instance: a.instance, command })));
+      return ok(`${a.commands.length} pattern command(s) applied`, ctx, "command", { data: { summary: r.summary, created: r.created, issues: r.issues, refit: r.refit } });
+    }),
+  }),
+  defineTool({
+    name: "garment.convert_to_pattern", risk: "edit", scopes: ["Wardrobe"],
+    description: "Convert a generator garment into an editable 2D pattern (pieces, seams), where the style supports it; afterwards edit it with garment.pattern_edit.",
+    schema: z.object({ instance: z.string(), keep_original: z.boolean().default(false) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await designCmd(ctx, [{ op: "convert_garment_to_pattern", instance: a.instance, keepOriginal: a.keep_original }]);
+      return ok(String(r.summary), ctx, "command", { data: { created: r.created, ...(await garmentSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.fit", risk: "edit", scopes: ["Wardrobe"],
+    description: "Sew and fit the outfit on the character's body with the clo3d solver (worker thread), settle it into the display pose and show it. quality preview (~30 s, coarser) or final (clo3d accurate settings, 1-3 min). wait=true returns the fit report.",
+    schema: z.object({ quality: z.enum(["preview", "final"]).default("final"), wait: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await ctx.studio.call("garment.fit", { quality: a.quality, reason: "agent" });
+      if (!a.wait) return ok(`${a.quality} fit started`, ctx, "command");
+      await ctx.studio.call("studio.wait_for_condition", { pointer: "/garments/state", op: "eq", value: "idle", timeout_ms: 600000 });
+      const st = await ctx.studio.call("garment.state");
+      if (st.status.error) throw new BridgeError("FIT_FAILED", st.status.error);
+      const rep = st.report ?? {};
+      return ok(`${a.quality} fit done in ${((rep.ms?.total ?? 0) / 1000).toFixed(0)} s`, ctx, "command", { data: { fit: rep.fit, settled: rep.settled, garments: rep.garments } });
+    }),
+  }),
+  defineTool({
+    name: "garment.new_blank", risk: "edit", scopes: ["Wardrobe"],
+    description: "Create a blank editable 2D garment pattern from scratch so pieces, seams and fabric can be drafted directly on the body.",
+    schema: z.object({ fabric: z.enum(FABRIC_PRESETS).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "garment.new_blank", a as any);
+      return ok("created blank 2D pattern from scratch", ctx, "command", { data: r.garment });
+    }),
+  }),
+  defineTool({
+    name: "garment.undo", risk: "edit", scopes: ["Wardrobe"],
+    description: "Undo (or redo with redo=true) the last garment design edit.",
+    schema: z.object({ redo: z.boolean().default(false) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call(a.redo ? "garment.redo" : "garment.undo");
+      return ok(a.redo ? (r.redone ? "redone" : "nothing to redo") : (r.undone ? "undone" : "nothing to undo"), ctx, "command", { data: await garmentSummary(ctx) });
+    }),
+  }),
+];
+function labelMatches(name: string, label: string) {
+  const n = name.toLowerCase().replace(/[^a-z]/g, ""), l = label.toLowerCase().replace(/[^a-z]/g, "");
+  return n.includes(l) || l.includes(n);
+}
+
+// ------------------------------------------------------------------------------------------------ animation
+const animationTools: ToolDef[] = [
+  defineTool({
+    name: "animation.inspect", risk: "read", scopes: ["Animation"],
+    description: "Timeline: duration, fps, playhead, playing, keyed tracks with key times, NLA clips/strips.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const t = await ctx.studio.call("studio.get_timeline_state");
+      const tracks = (t.timeline.tracks ?? []).map((x: any) => ({ id: x.id, keys: x.keys.map((k: any) => [Math.round(k[0] * 1000) / 1000, Math.round(k[1] * 1000) / 1000, k[2]]) }));
+      return ok(`${tracks.length} tracks`, ctx, "read", { data: { duration: t.duration, fps: t.fps, time: t.time, playing: t.playing, tracks, nla: t.timeline.nla } });
+    }),
+  }),
+  defineTool({
+    name: "animation.list_channels", risk: "read", scopes: ["Animation"],
+    description: "Animatable channels with ids and ranges. Groups: Body (joint Euler degrees: body.j<N>.x/y/z), Face (face.smile, face.jaw, face.browRaise...), Eyes (face.blink, gaze.yaw/pitch), FACS (facs.0..19).",
+    schema: z.object({ group: z.enum(["Body", "Face", "Eyes", "FACS"]).optional(), contains: z.string().optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let ch = (await ctx.studio.call("cmd.list_channels", { group: a.group })).channels as any[];
+      if (a.contains) ch = ch.filter((c) => (c.id + c.label).toLowerCase().includes(a.contains!.toLowerCase()));
+      return ok(`${ch.length} channels`, ctx, "read", { data: ch.slice(0, 120).map((c) => ({ id: c.id, label: c.label, min: c.min, max: c.max, value: Math.round(c.value * 1000) / 1000 })) });
+    }),
+  }),
+  defineTool({
+    name: "animation.set_range", risk: "edit", scopes: ["Animation"],
+    description: "Timeline length (seconds), frame rate and looping.",
+    schema: z.object({ duration_s: z.number().min(0.25).max(600).optional(), fps: z.number().min(6).max(120).optional(), loop: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("cmd.timeline", { op: "set_range", duration: a.duration_s, fps: a.fps, loop: a.loop });
+      return ok(`timeline ${r.duration}s @ ${r.fps} fps`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "animation.insert_keys", risk: "edit", scopes: ["Animation"],
+    description: "Insert keyframes: each {channel, time_s, value, interp}. interp: linear|smooth|constant|bezier|ease_in|ease_out|ease_in_out (segment starting at this key).",
+    schema: z.object({ keys: z.array(z.object({ channel: z.string(), time_s: z.number().min(0), value: z.number(), interp: z.enum(["linear", "smooth", "constant", "bezier", "ease_in", "ease_out", "ease_in_out"]).default("bezier") })).min(1).max(120) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const t = await ctx.studio.call("studio.get_timeline_state");
+      const maxT = Math.max(...a.keys.map((k) => k.time_s));
+      if (maxT > t.duration) await ctx.studio.call("cmd.timeline", { op: "set_range", duration: Math.ceil(maxT * 2) / 2 });
+      for (const k of a.keys) await ctx.studio.call("cmd.timeline", { op: "insert_key", channel: k.channel, t: k.time_s, value: k.value, interp: k.interp });
+      return ok(`${a.keys.length} keys inserted`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "animation.edit_key", risk: "edit", scopes: ["Animation"],
+    description: "Move a key (new_time_s / new_value), change its interpolation, or delete it.",
+    schema: z.object({
+      channel: z.string(), time_s: z.number().min(0), action: z.enum(["move", "set_interp", "delete"]), new_time_s: z.number().min(0).optional(),
+      new_value: z.number().optional(), interp: z.enum(["linear", "smooth", "constant", "bezier", "ease_in", "ease_out", "ease_in_out"]).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const op = a.action === "move" ? "move_key" : a.action === "delete" ? "delete_key" : "set_interp";
+      const r = await ctx.studio.call("cmd.timeline", { op, channel: a.channel, t: a.time_s, new_t: a.new_time_s, new_value: a.new_value, interp: a.interp });
+      return ok(`${a.action} ${a.channel}@${a.time_s}s (${r.keys} keys)`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "animation.key_current", risk: "edit", scopes: ["Animation"],
+    description: "Key the character's current state at a time: pose = every body joint channel, face = face/eye/FACS channels, changed = only channels away from neutral.",
+    schema: z.object({ time_s: z.number().min(0), what: z.enum(["pose", "face", "changed"]) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const ch = (await ctx.studio.call("cmd.list_channels")).channels as any[];
+      const pick = ch.filter((c) => a.what === "pose" ? c.group === "Body" : a.what === "face" ? ["Face", "Eyes", "FACS"].includes(c.group) : Math.abs(c.value) > 1e-3);
+      for (const c of pick) await ctx.studio.call("cmd.timeline", { op: "insert_key", channel: c.id, t: a.time_s, value: c.value });
+      return ok(`${pick.length} channels keyed at ${a.time_s}s`, ctx, "command", { data: { channels: pick.map((c) => c.id) } });
+    }),
+  }),
+  defineTool({
+    name: "animation.playback", risk: "edit", scopes: ["Animation"],
+    description: "Play, pause or set the playhead (time_s).",
+    schema: z.object({ action: z.enum(["play", "pause", "seek"]), time_s: z.number().min(0).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.action === "seek") { const r = await ctx.studio.call("cmd.timeline", { op: "set_time", t: a.time_s ?? 0 }); return ok(`playhead ${r.time}s`, ctx, "command"); }
+      await ctx.studio.call("cmd.timeline", { op: a.action });
+      const t = await ctx.studio.call("studio.get_timeline_state");
+      if ((a.action === "play") !== t.playing) throw new BridgeError("STATE_NOT_APPLIED", `timeline playing=${t.playing}`);
+      return ok(`timeline ${a.action === "play" ? "playing" : "paused"}`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "animation.sample", risk: "read", scopes: ["Animation"],
+    description: "Evaluate channels at given times (what playback will apply), to verify motion.",
+    schema: z.object({ channels: z.array(z.string()).min(1).max(20), times_s: z.array(z.number().min(0)).min(1).max(30) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const rows = [];
+      for (const t of a.times_s) rows.push({ t, values: (await ctx.studio.call("cmd.timeline", { op: "evaluate", t, channels: a.channels })).values });
+      return ok(`${rows.length} samples`, ctx, "read", { data: rows });
+    }),
+  }),
+  defineTool({
+    name: "animation.create_clip", risk: "edit", scopes: ["Animation"],
+    description: "NLA: push the current keyed action down into a named clip placed as a strip (clears the action), or place an existing clip again (clip index, start, speed, repeats, layer).",
+    schema: z.object({
+      name: z.string().regex(/^[A-Za-z0-9 _-]{1,40}$/).optional(), place_clip: z.number().int().min(0).optional(), start_s: z.number().min(0).default(0),
+      speed: z.number().min(0.05).max(20).default(1), repeats: z.number().int().min(1).max(100).default(1), layer: z.number().int().min(0).max(8).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let strip: number;
+      if (a.place_clip !== undefined) strip = (await ctx.studio.call("cmd.timeline", { op: "add_strip", clip: a.place_clip, start: a.start_s, layer: a.layer ?? 0 })).strip;
+      else strip = (await ctx.studio.call("cmd.timeline", { op: "push_down", name: a.name ?? "Clip" })).strip;
+      const r = await ctx.studio.call("cmd.timeline", { op: "set_strip", strip, start: a.start_s, speed: a.speed, repeats: a.repeats, ...(a.layer !== undefined ? { layer: a.layer } : {}) });
+      return ok(`strip ${strip}: ${r.start}s..${r.end.toFixed(2)}s x${r.repeats} @${r.speed}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "animation.save_clip", risk: "edit", scopes: ["Animation"],
+    description: "Save the timeline clip to the character bundle.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { await apply(ctx, "timeline.save_clip"); return ok("clip saved", ctx, "command"); }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ render / camera
+const renderTools: ToolDef[] = [
+  defineTool({
+    name: "render.camera_view", risk: "read", scopes: ["*"],
+    description: "Frame a camera view: Full, Upper, Back, Face, 3/4.",
+    schema: z.object({ view: z.enum(VIEWS) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const v: Record<string, string> = { "Full": "full", "Upper": "upper", "Back": "back", "Face": "face", "3/4": "three_quarter" };
+      const r = await ctx.studio.call("cmd.camera", { view: v[a.view] });
+      return ok(`view ${a.view}`, ctx, "command", { data: r.camera });
+    }),
+  }),
+  defineTool({
+    name: "render.orbit_camera", risk: "read", scopes: ["*"],
+    description: "Set the orbit camera exactly (yaw/pitch degrees, distance metres). Explicit command.",
+    schema: z.object({ yaw: z.number().min(-180).max(180).optional(), pitch: z.number().min(-80).max(80).optional(), dist: z.number().min(0.2).max(10).optional() }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await ctx.studio.call("cmd.camera", a); return ok(`camera yaw ${r.camera.yaw.toFixed(1)} pitch ${r.camera.pitch.toFixed(1)} dist ${r.camera.dist.toFixed(2)}`, ctx, "command", { data: r.camera }); }),
+  }),
+  defineTool({
+    name: "render.set_lighting", risk: "edit", scopes: ["Scene"],
+    description: "Lighting preset.",
+    schema: z.object({ preset: z.enum(LIGHTS) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.lighting", { name: a.preset }); return ok(`lighting ${a.preset}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.set_quality", risk: "edit", scopes: ["Scene"],
+    description: "Render quality tier (Interactive is fastest; Still capture is highest).",
+    schema: z.object({ quality: z.enum(QUALITY) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.quality", { name: a.quality }); await ctx.studio.idle(60000); return ok(`quality ${a.quality}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.capture", risk: "read", scopes: ["*"],
+    description: "Capture the viewport (or full editor) as PNG exactly as rendered. Returns the file path.",
+    schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), region: z.enum(["viewport", "full"]).default("viewport") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await ctx.studio.idle(60000);
+      const c = await ctx.studio.capture(a.name, a.region);
+      ctx.state.lastCapture = c.file;
+      return ok(`captured ${c.file} (${c.width}x${c.height})`, ctx, "read", { artifacts: [c.file], data: c });
+    }),
+  }),
+  defineTool({
+    name: "render.turntable", risk: "read", scopes: ["Scene"],
+    description: "Capture N viewport frames orbiting the character (camera yaw steps).",
+    schema: z.object({ frames: z.number().int().min(2).max(12).default(4), name: z.string().regex(/^[A-Za-z0-9_-]{1,30}$/).default("turntable") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const cam0 = (await ctx.studio.state()).camera;
+      const files: string[] = [];
+      for (let i = 0; i < a.frames; ++i) {
+        await ctx.studio.call("cmd.camera", { yaw: ((cam0.yaw + (360 * i) / a.frames + 180) % 360) - 180 });
+        await ctx.studio.idle(20000);
+        files.push((await ctx.studio.capture(`${a.name}_${i}`)).file);
+      }
+      await ctx.studio.call("cmd.camera", { yaw: cam0.yaw });
+      return ok(`${files.length} turntable frames`, ctx, "mixed", { artifacts: files });
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ project
+const projectTools: ToolDef[] = [
+  defineTool({
+    name: "project.save", risk: "edit", scopes: ["*"],
+    description: "Save the character project (bundle directory). Without dir: the current bundle. Overwriting a different existing project needs approval.",
+    schema: z.object({ dir: z.string().optional() }),
+    needsApproval: (a, ctx) => {
+      if (!a.dir) return null;
+      if (!insideRoots(a.dir, ctx.approvedRoots)) return `save outside the approved project roots: ${a.dir}`;
+      return pathExistsNonEmpty(a.dir) ? `overwrite existing project ${a.dir}` : null;
+    },
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.dir && !insideRoots(a.dir, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${a.dir} is outside the approved roots`);
+      const r = await ctx.studio.call("studio.save_project", a.dir ? { dir: path.resolve(a.dir) } : {});
+      return ok(`saved to ${r.dir} (${r.files.length} files)`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "project.load", risk: "destructive", scopes: ["*"],
+    description: "Load a character project, replacing the current character (needs approval).",
+    schema: z.object({ dir: z.string() }),
+    needsApproval: (a) => `replace the current character with ${a.dir}`,
+    run: (a, ctx) => guard(ctx, async () => {
+      if (!insideRoots(a.dir, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${a.dir} is outside the approved roots`);
+      const r = await ctx.studio.call("studio.load_project", { dir: path.resolve(a.dir) }, 120000);
+      await ctx.studio.idle(150000);
+      return ok(`loaded ${r.dir}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "project.export_glb", risk: "export", scopes: ["*"],
+    description: "Export glTF binary. 'redistributable' = garments+accessories only (no FLAME/SMPL geometry). 'research' = full character, rig and animation: FLAME/SMPL research-only licence, never commercial (needs approval).",
+    schema: z.object({ mode: z.enum(["redistributable", "research"]) }),
+    needsApproval: (a) => (a.mode === "research" ? "export FLAME/SMPL-derived geometry under a non-commercial research licence" : null),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("cmd.export_glb", { mode: a.mode === "research" ? 1 : 0, acknowledge_research_licence: a.mode === "research" }, 120000);
+      return ok(`exported ${a.mode} glb: ${r.file} (${r.bytes} bytes; ${r.licence})`, ctx, "command", { data: r, artifacts: [r.file] });
+    }),
+  }),
+  defineTool({
+    name: "project.validate_export", risk: "read", scopes: ["*"],
+    description: "Validate an exported .glb with the independent validator (pipeline/validate_glb.py: container, accessors, skin, animation, licence tags).",
+    schema: z.object({ file: z.string().regex(/\.glb$/) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (!insideRoots(a.file, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${a.file} is outside the approved roots`);
+      const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
+      const p = spawnSync("python3", [path.join(root, "pipeline/validate_glb.py"), path.resolve(a.file)], { encoding: "utf8", timeout: 120000 });
+      const out = (p.stdout + p.stderr).slice(-3000);
+      if (p.status !== 0) return { ok: false, summary: "validation failed", error: { code: "VALIDATION_FAILED", message: untrusted("validator", out, 1500) }, evidence: { path: "external", calls: [] } };
+      return { ok: true, summary: "glb valid", data: { report: out }, evidence: { path: "external", calls: [] } };
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ vision / images
+const visionTools: ToolDef[] = [
+  defineTool({
+    name: "vision.inspect", risk: "external", scopes: ["*"],
+    description: "Ask the configured vision model about a capture (or the last capture): describe the character, assess hairstyle/clothing fit/expression, or find UI layout issues. Returns observations with confidence; subjective.",
+    schema: z.object({ question: z.string().min(4).max(600), files: z.array(z.string()).max(4).optional(), kind: z.enum(["describe", "hairstyle", "clothing_fit", "expression", "ui_issue", "compare"]).default("describe") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (!ctx.vision) throw new BridgeError("VISION_UNAVAILABLE", "no image-capable vision model is configured (VISION_MODEL / DEEPSEEK_API_KEY)");
+      if (!visionAllowed()) throw new BridgeError("VISION_NOT_PERMITTED", "sending renders to a cloud vision model is not allowed (FB_CLOUD_VISION=allow, or use a local vision model)");
+      const files = a.files?.length ? a.files : ctx.state.lastCapture ? [String(ctx.state.lastCapture)] : [];
+      if (!files.length) throw new BridgeError("NO_IMAGE", "capture first (render.capture)");
+      for (const f of files) if (!insideRoots(f, ctx.approvedRoots) || !fs.existsSync(f) || !/[\\/]captures[\\/][^\\/]+\.png$/.test(f)) throw new BridgeError("PATH_NOT_ALLOWED", `image ${f} is not an editor capture`);
+      const r = await ctx.vision.inspect(files, `Task (${a.kind}): ${a.question}`, ctx.signal);
+      return { ok: true, summary: untrusted("vision-model", r.summary, 800), data: { ...r, summary: undefined, note: "model observation, not ground truth" }, evidence: { path: "external", calls: [] } };
+    }),
+  }),
+  defineTool({
+    name: "image.generate_reference", risk: "external", scopes: ["*"],
+    description: "Generate 2D reference images (concept, hairstyle, outfit, material, character) with the configured image provider. 2D references only: they are NOT 3D assets and NOT FaceBuilder renders. Provenance is recorded.",
+    schema: z.object({ kind: z.enum(["concept", "hairstyle", "outfit", "material", "character"]), prompt: z.string().min(8).max(1000), n: z.number().int().min(1).max(3).default(1) }),
+    needsApproval: (a) => `send a prompt to the external image service and spend credits (${a.n} image${a.n > 1 ? "s" : ""})`,
+    run: (a, ctx) => guard(ctx, async () => {
+      if (!ctx.images) throw new BridgeError("IMAGE_PROVIDER_UNAVAILABLE", "no image provider configured (IMAGE_API_KEY / OPENAI_API_KEY)");
+      const imgs = await ctx.images.generate(a.prompt, a.n, path.join(ctx.outDir, "generated"), ctx.provenanceFile, a.kind, ctx.signal);
+      return { ok: true, summary: `${imgs.length} reference image(s) (2D, reference only)`, data: imgs, artifacts: imgs.map((i) => i.file), evidence: { path: "external", calls: [] } };
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ custom parts & SkinGen from scratch
+const PART_KINDS = ["hair", "eye", "ear", "eyebrows", "nose", "lips", "teeth", "skin", "body", "garment", "head"] as const;
+const SKIN_LAYER_KINDS = ["base_tone", "pores", "freckles", "moles", "blush", "under_eye", "lip_vermilion", "age_lines", "blemish", "body_hair"] as const;
+const partTools: ToolDef[] = [
+  defineTool({
+    name: "part.create_scratch", risk: "edit", scopes: ["*"],
+    description: "Build any character part from scratch without presets (hair, eye, ear, eyebrows, nose, lips, teeth, skin, body, garment, head) with optional procedural/morph parameters.",
+    schema: z.object({
+      kind: z.enum(PART_KINDS),
+      params: z.record(z.string(), z.any()).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "part.create_scratch", { kind: a.kind, ...(a.params ? { params: a.params } : {}) });
+      if (a.kind === "hair") await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      return ok(`created ${a.kind} from scratch (target ${r.target_model})`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "part.save_asset", risk: "edit", scopes: ["*"],
+    description: "Save the current custom/scratch-built part into the reusable Custom Parts library so it can be dragged or fitted onto FLAME or SMPL.",
+    schema: z.object({ kind: z.enum(PART_KINDS), name: z.string().min(1).max(64) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "part.save_asset", a);
+      return ok(`saved custom ${a.kind} '${r.name}' (${r.id}) for ${r.target_model}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "part.list_assets", risk: "read", scopes: ["*"],
+    description: "List saved custom part assets in the library (optionally filtered by kind).",
+    schema: z.object({ kind: z.enum(PART_KINDS).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "part.list_assets", a.kind ? { kind: a.kind } : {});
+      return ok(`${r.count} custom part asset(s)`, ctx, "read", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "part.fit_asset", risk: "edit", scopes: ["*"],
+    description: "Fit a saved custom part asset onto FLAME (head/facial/hair/skin) or SMPL (body/garment) and resynchronize colliders.",
+    schema: z.object({ id: z.string().min(1), kind: z.enum(PART_KINDS).optional(), respect_locks: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "part.fit_asset", a as any);
+      if (r.kind === "hair") await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+      return ok(`fitted '${r.name}' onto ${r.target_model}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "skin.layer", risk: "edit", scopes: ["Face", "Body"],
+    description: "Edit SkinGen procedural layered skin from scratch: add/update/remove/reset_scratch layers (pores, freckles, moles, blush, under_eye, lip_vermilion, age_lines, blemish, body_hair), set base_tone RGB, and sync to SMPL body.",
+    schema: z.object({
+      action: z.enum(["add", "update", "remove", "reset_scratch", "sync_body"]).default("update"),
+      id: z.string().optional(),
+      kind: z.enum(SKIN_LAYER_KINDS).optional(),
+      name: z.string().optional(),
+      visible: z.boolean().optional(),
+      locked: z.boolean().optional(),
+      opacity: z.number().min(0).max(1).optional(),
+      scale: z.number().min(0.2).max(3).optional(),
+      seed: z.number().int().min(1).max(999).optional(),
+      color: z.tuple([z.number(), z.number(), z.number()]).optional(),
+      base_tone: z.tuple([z.number(), z.number(), z.number()]).optional(),
+      sync_body: z.boolean().optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "skin.layer", a as any);
+      return ok(`SkinGen ${a.action}: ${r.layers?.length ?? 0} layer(s), body sync=${r.sync_body}`, ctx, "command", { data: r });
+    }),
+  }),
+];
+
+// ------------------------------------------------------------------------------------------------ photo -> character (Phase 20)
+// Typed pipeline commands (photo.build / photo.status on the bridge): 1-4 LOCAL photos of one person -> FLAME head,
+// photo skin, real-scan ears and scan micro-detail. The photos are read from disk by the editor and never leave the
+// machine; the tool only passes their paths.
+export const photoTools: ToolDef[] = [
+  defineTool({
+    name: "photo.build_character", risk: "destructive", scopes: ["Character"],
+    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~2-4 min, runs in the background); poll photo.status.",
+    schema: z.object({
+      front: z.string().describe("path to the front photo (.jpg/.png)"),
+      left: z.string().optional(), right: z.string().optional(),
+      gender: z.enum(["auto", "female", "male"]).default("auto"),
+    }),
+    needsApproval: (a) => `replaces the current head with one reconstructed from ${a.left || a.right ? "the photo views" : "the front photo"}`,
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("photo.build", { front: a.front, ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}), gender: a.gender });
+      return ok(`photo build started (${r.note ?? "poll photo.status"})`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "photo.status", risk: "read", scopes: ["*"],
+    description: "Progress of a photo -> character build: busy / completed / ok / error and the adopted head.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("photo.status");
+      const msg = r.busy ? "photo build running" : r.completed ? (r.ok ? "photo build finished; head adopted" : `photo build failed: ${r.error}`) : "no photo build this session";
+      return ok(msg, ctx, "read", { data: r });
+    }),
+  }),
+];
+
+export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
+export const toolByName = (n: string) => ALL_TOOLS.find((t) => t.name === n);

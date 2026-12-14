@@ -1,0 +1,674 @@
+// Phase 20 Hair Builder: build a groom from scratch on the parametric fbhair StyleSpec instead of picking templates.
+//   - Silhouette editor: profile + front schematic of THIS spec with draggable handles (lengths, fringe, hairline, nape,
+//     cut line, part, root volume). Values change live; the strands regenerate when the drag ends.
+//   - Gathers: any number of ponytails / buns / braids / scalp braids placed on a top-down head map (drag the anchors).
+//   - Picture choices for part, flow and curl type; pictogram sliders for the rest; validation from fbh::validate.
+// Included by CharacterCreatorUI.cpp after pictograms.inl. Typed equivalents: hair.set, hair.layout, hair.ties, hair.new.
+
+namespace hair20 {
+
+static const ImU32 kSkin = IM_COL32(120, 126, 136, 255);
+static const ImU32 kHair = IM_COL32(176, 132, 82, 255);
+static const ImU32 kHairFill = IM_COL32(176, 132, 82, 70);
+static const ImU32 kHandle = IM_COL32(240, 170, 70, 255);
+static const ImU32 kSel = IM_COL32(75, 157, 215, 255);
+static const ImU32 kBg = IM_COL32(24, 27, 32, 255);
+
+using DrawFn = void (*)(ImDrawList*, ImVec2 o, float s);
+
+// picture toggle: a square drawn button with an accessible name (probe) and a tooltip
+static bool picButton(const char* name, DrawFn fn, bool selected, float size, const char* desc = nullptr) {
+    ImGui::PushID(name);
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const bool hit = ImGui::InvisibleButton("##pic", ImVec2(size, size));
+    uiProbeNote(name);
+    uiProbeSetSelected(selected);
+    const bool hov = ImGui::IsItemHovered();
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    d->AddRectFilled(o, ImVec2(o.x + size, o.y + size), selected ? IM_COL32(38, 62, 86, 255) : (hov ? IM_COL32(40, 44, 52, 255) : kBg), 4.0f);
+    d->AddRect(o, ImVec2(o.x + size, o.y + size), selected ? kSel : IM_COL32(58, 63, 72, 255), 4.0f, 0, selected ? 2.0f : 1.0f);
+    fn(d, ImVec2(o.x + size * 0.1f, o.y + size * 0.1f), size * 0.8f);
+    if (hov) ui20::tip(name, nullptr, desc);
+    ImGui::PopID();
+    return hit;
+}
+
+// ---- small schematic glyphs (unit box o..o+s) ----
+static void headBack(ImDrawList* d, ImVec2 o, float s) { d->AddCircle(ImVec2(o.x + s * 0.5f, o.y + s * 0.36f), s * 0.26f, kSkin, 20, 1.4f); }
+static void gPonytail(ImDrawList* d, ImVec2 o, float s) {
+    headBack(d, o, s);
+    d->AddRectFilled(ImVec2(o.x + s * 0.45f, o.y + s * 0.44f), ImVec2(o.x + s * 0.55f, o.y + s * 0.50f), kHandle, 1.0f);
+    d->AddBezierCubic(ImVec2(o.x + s * 0.5f, o.y + s * 0.5f), ImVec2(o.x + s * 0.60f, o.y + s * 0.70f), ImVec2(o.x + s * 0.44f, o.y + s * 0.82f),
+                      ImVec2(o.x + s * 0.52f, o.y + s * 0.98f), kHair, s * 0.09f);
+}
+static void gBun(ImDrawList* d, ImVec2 o, float s) {
+    headBack(d, o, s);
+    d->AddCircleFilled(ImVec2(o.x + s * 0.5f, o.y + s * 0.20f), s * 0.14f, kHair, 16);
+    d->AddCircle(ImVec2(o.x + s * 0.5f, o.y + s * 0.20f), s * 0.07f, IM_COL32(120, 88, 52, 255), 12, 1.2f);
+}
+static void gBraid(ImDrawList* d, ImVec2 o, float s) {
+    headBack(d, o, s);
+    for (int i = 0; i < 5; ++i) {
+        const float y = o.y + s * (0.52f + i * 0.095f);
+        d->AddEllipseFilled(ImVec2(o.x + s * (i % 2 ? 0.47f : 0.53f), y), ImVec2(s * 0.07f, s * 0.05f), kHair, i % 2 ? 0.5f : -0.5f, 10);
+    }
+}
+static void gScalpBraid(ImDrawList* d, ImVec2 o, float s) {
+    headBack(d, o, s);
+    for (int i = 0; i < 6; ++i) {
+        const float y = o.y + s * (0.14f + i * 0.085f);
+        d->AddEllipseFilled(ImVec2(o.x + s * (i % 2 ? 0.47f : 0.53f), y), ImVec2(s * 0.06f, s * 0.04f), kHair, i % 2 ? 0.5f : -0.5f, 10);
+    }
+    d->AddBezierQuadratic(ImVec2(o.x + s * 0.5f, o.y + s * 0.62f), ImVec2(o.x + s * 0.56f, o.y + s * 0.8f), ImVec2(o.x + s * 0.5f, o.y + s * 0.97f), kHair, s * 0.07f);
+}
+static void topHead(ImDrawList* d, ImVec2 o, float s) {
+    const ImVec2 c(o.x + s * 0.5f, o.y + s * 0.52f);
+    d->AddEllipse(c, ImVec2(s * 0.34f, s * 0.42f), kSkin, 0.0f, 24, 1.4f);
+    d->AddTriangleFilled(ImVec2(c.x - s * 0.06f, o.y + s * 0.11f), ImVec2(c.x + s * 0.06f, o.y + s * 0.11f), ImVec2(c.x, o.y + s * 0.02f), kSkin);
+}
+static void gPartNone(ImDrawList* d, ImVec2 o, float s) {
+    topHead(d, o, s);
+    for (int i = -2; i <= 2; ++i) d->AddLine(ImVec2(o.x + s * (0.5f + i * 0.08f), o.y + s * 0.22f), ImVec2(o.x + s * (0.5f + i * 0.1f), o.y + s * 0.5f), kHair, 1.2f);
+}
+static void gPartCenter(ImDrawList* d, ImVec2 o, float s) {
+    topHead(d, o, s);
+    d->AddLine(ImVec2(o.x + s * 0.5f, o.y + s * 0.14f), ImVec2(o.x + s * 0.5f, o.y + s * 0.6f), kHandle, 2.0f);
+    for (int i = 1; i <= 2; ++i)
+        for (int sg : {-1, 1}) d->AddLine(ImVec2(o.x + s * (0.5f + sg * 0.04f * i), o.y + s * 0.25f), ImVec2(o.x + s * (0.5f + sg * 0.13f * i), o.y + s * 0.55f), kHair, 1.2f);
+}
+static void gPartSide(ImDrawList* d, ImVec2 o, float s) {
+    topHead(d, o, s);
+    d->AddLine(ImVec2(o.x + s * 0.36f, o.y + s * 0.16f), ImVec2(o.x + s * 0.36f, o.y + s * 0.6f), kHandle, 2.0f);
+    for (int i = 1; i <= 4; ++i) d->AddLine(ImVec2(o.x + s * (0.38f + 0.04f * i), o.y + s * 0.22f), ImVec2(o.x + s * (0.42f + 0.1f * i), o.y + s * 0.52f), kHair, 1.2f);
+}
+static void sideHead(ImDrawList* d, ImVec2 o, float s) {
+    d->AddCircle(ImVec2(o.x + s * 0.5f, o.y + s * 0.45f), s * 0.3f, kSkin, 20, 1.4f);
+    d->AddTriangleFilled(ImVec2(o.x + s * 0.80f, o.y + s * 0.40f), ImVec2(o.x + s * 0.80f, o.y + s * 0.52f), ImVec2(o.x + s * 0.90f, o.y + s * 0.50f), kSkin);
+}
+static void gFlowFall(ImDrawList* d, ImVec2 o, float s) {
+    sideHead(d, o, s);
+    for (int i = 0; i < 4; ++i) {
+        const float x = o.x + s * (0.30f + i * 0.13f);
+        d->AddBezierQuadratic(ImVec2(x, o.y + s * 0.15f), ImVec2(x - s * 0.08f, o.y + s * 0.3f), ImVec2(x - s * 0.06f, o.y + s * (0.5f + 0.1f * (i < 2))), kHair, 1.4f);
+    }
+}
+static void gFlowBack(ImDrawList* d, ImVec2 o, float s) {
+    sideHead(d, o, s);
+    for (int i = 0; i < 4; ++i) {
+        const float y = o.y + s * (0.18f + i * 0.06f);
+        d->AddBezierQuadratic(ImVec2(o.x + s * 0.72f, y), ImVec2(o.x + s * 0.4f, y - s * 0.06f), ImVec2(o.x + s * 0.14f, y + s * 0.25f), kHair, 1.4f);
+    }
+}
+static void gFlowRadial(ImDrawList* d, ImVec2 o, float s) {
+    sideHead(d, o, s);
+    const ImVec2 c(o.x + s * 0.45f, o.y + s * 0.16f);
+    for (int i = 0; i < 7; ++i) {
+        const float a = 3.14159f * (0.05f + i * 0.15f);
+        d->AddLine(c, ImVec2(c.x + std::cos(a) * s * 0.3f, c.y - std::sin(a) * s * 0.12f + s * 0.04f), kHair, 1.4f);
+    }
+}
+static void curlGlyph(ImDrawList* d, ImVec2 o, float s, float amp, float waves) {
+    for (int k = 0; k < 3; ++k) {
+        const float x0 = o.x + s * (0.25f + k * 0.25f);
+        ImVec2 pts[24];
+        for (int i = 0; i < 24; ++i) {
+            const float t = i / 23.0f;
+            pts[i] = ImVec2(x0 + std::sin(t * waves * 6.2832f) * amp * s, o.y + s * (0.05f + 0.9f * t));
+        }
+        d->AddPolyline(pts, 24, kHair, 0, 1.6f);
+    }
+}
+static void gStraight(ImDrawList* d, ImVec2 o, float s) { curlGlyph(d, o, s, 0.0f, 0.0f); }
+static void gWavy(ImDrawList* d, ImVec2 o, float s) { curlGlyph(d, o, s, 0.06f, 1.6f); }
+static void gCurly(ImDrawList* d, ImVec2 o, float s) { curlGlyph(d, o, s, 0.08f, 3.5f); }
+static void gCoily(ImDrawList* d, ImVec2 o, float s) { curlGlyph(d, o, s, 0.09f, 7.0f); }
+static void gBald(ImDrawList* d, ImVec2 o, float s) { sideHead(d, o, s); }
+static void gCrop(ImDrawList* d, ImVec2 o, float s) {
+    sideHead(d, o, s);
+    d->PathArcTo(ImVec2(o.x + s * 0.5f, o.y + s * 0.45f), s * 0.33f, 3.14159f * 0.95f, 3.14159f * 2.15f, 16);
+    d->PathStroke(kHair, 0, s * 0.07f);
+}
+
+static bool pSlider(const char*, const char* label, float* v, float mn, float mx, float def, const char* fmt, ImFont* mono) {
+    return studioSlider(label, v, mn, mx, def, fmt, nullptr, mono);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Silhouette editor. Profile (facing right) and front, in centimetres around the head centre; y up.
+// Head: radius 9.5, chin at -12 (matches Groom.hpp's chin-relative cut), ear at 0.
+// ---------------------------------------------------------------------------------------------------------------
+struct Drag { int handle = -1; float startVal = 0.0f, startVal2 = 0.0f; ImVec2 startMouse; };
+static Drag gDrag;
+static int gSelTie = 0;
+static constexpr float kR = 9.5f, kChin = -12.0f;
+
+static float hairThickness(const fbh::StyleSpec& sp) {
+    return 0.6f + sp.rootLift * 1.6f + sp.bulk * 1.2f + std::max(0.0f, sp.curlPattern - 1.0f) * 1.1f;
+}
+// tip height (cm, y up) of loose hair of length L hanging from the crown down the back of the head
+static float tipY(float L) {
+    const float arc = 3.14159f * kR * 0.5f;           // crown -> back equator
+    return L <= arc ? kR * std::cos(L / kR) : -(L - arc);
+}
+static float cutY(const fbh::StyleSpec& sp, float frontness) {
+    return kChin + sp.cutHeightCm - sp.cutFrontDropCm * frontness;
+}
+
+// returns true when a drag finished (commit)
+static bool silhouette(fbh::StyleSpec& sp, float width) {
+    const float H = std::clamp(width * 0.62f, 150.0f, 260.0f);
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##HairSilhouette", ImVec2(width, H));
+    const bool canvasActive = ImGui::IsItemActive();
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    d->AddRectFilled(o, ImVec2(o.x + width, o.y + H), kBg, 4.0f);
+    const float ppc = H / 60.0f;                        // +13 .. -47 cm
+    const float halfW = width * 0.5f;
+    auto P = [&](int view, float x, float y) { return ImVec2(o.x + halfW * (view == 0 ? 0.42f : 1.5f) + x * ppc, o.y + (13.0f - y) * ppc); };
+    const float t = hairThickness(sp);
+    bool commit = false;
+
+    struct H_ { int id; int view; ImVec2 at; const char* name; };
+    std::vector<H_> handles;
+
+    // ---- profile ----
+    {
+        const ImVec2 c = P(0, 0, 0);
+        // head + face
+        d->AddCircle(c, kR * ppc, kSkin, 40, 1.5f);
+        const ImVec2 face[] = {P(0, 8.6f, 3.6f), P(0, 9.9f, -1.5f), P(0, 11.4f, -3.4f), P(0, 9.6f, -4.6f), P(0, 10.1f, -6.6f), P(0, 9.6f, -8.5f),
+                               P(0, 9.4f, -10.5f), P(0, 7.6f, -12.0f), P(0, 2.0f, -10.5f)};
+        d->AddPolyline(face, 9, kSkin, 0, 1.5f);
+        d->AddLine(P(0, -1.5f, -9.0f), P(0, -2.5f, -22.0f), kSkin, 1.5f);
+        d->AddLine(P(0, 3.0f, -11.0f), P(0, 3.0f, -22.0f), kSkin, 1.5f);
+        d->AddEllipse(P(0, -0.5f, -1.0f), ImVec2(1.2f * ppc, 2.8f * ppc), kSkin, 0.0f, 14, 1.2f);
+        // hair cap: hairline angle (front) to nape angle (back)
+        const float aFront = 3.14159f * 0.33f - sp.hairlineOffsetMm * 0.1f / kR;         // +raises hairline (less forehead hair)
+        const float aBack = 3.14159f * 1.22f - sp.napeOffsetMm * 0.1f / kR;
+        std::vector<ImVec2> outer, inner;
+        for (int i = 0; i <= 24; ++i) {
+            const float a = aFront + (aBack - aFront) * i / 24.0f;
+            outer.push_back(P(0, std::cos(a) * (kR + t), std::sin(a) * (kR + t)));
+            inner.push_back(P(0, std::cos(a) * kR, std::sin(a) * kR));
+        }
+        // back fall (loose hair only) from the back of the cap down to the back tip
+        float yBack = tipY(sp.lengthBackCm);
+        if (sp.cutEnabled) yBack = std::max(yBack, cutY(sp, 0.0f));
+        const bool loose = sp.ties.empty();
+        if (loose && yBack < -3.0f) {
+            const float x = -(kR + t * 0.9f + sp.bulk * 1.5f);
+            outer.push_back(P(0, x, -3.0f));
+            outer.push_back(P(0, x + 0.6f, yBack));
+            outer.push_back(P(0, -kR * 0.4f, yBack));
+            outer.push_back(P(0, -kR * 0.35f, -kR * 0.8f));
+        }
+        std::vector<ImVec2> poly = outer;
+        for (int i = int(inner.size()) - 1; i >= 0; --i) poly.push_back(inner[i]);
+        d->AddConcavePolyFilled(poly.data(), int(poly.size()), kHairFill);
+        d->AddPolyline(outer.data(), int(outer.size()), kHair, 0, 1.8f);
+        // top-layer length (layering): shorter top layer tip
+        const float yTop = tipY(sp.lengthTopCm);
+        d->AddLine(P(0, -kR - t * 0.3f, std::min(yTop, kR * 0.9f)), P(0, -kR + 1.5f, std::min(yTop, kR * 0.9f)), IM_COL32(220, 180, 120, 160), 1.0f);
+        // fringe
+        if (sp.bangsLengthCm > 0.05f) {
+            const ImVec2 a = P(0, std::cos(aFront) * (kR + t * 0.6f), std::sin(aFront) * (kR + t * 0.6f));
+            const float yb = std::sin(aFront) * kR - sp.bangsLengthCm;
+            d->AddBezierQuadratic(a, P(0, 10.6f, std::sin(aFront) * kR - sp.bangsLengthCm * 0.3f), P(0, 10.0f, yb), kHair, 2.4f);
+            handles.push_back({3, 0, P(0, 10.0f, yb), "Fringe length"});
+        } else {
+            handles.push_back({3, 0, P(0, kR + 2.2f, std::sin(aFront) * kR - 0.5f), "Fringe length"});
+        }
+        // gathers in profile
+        for (size_t i = 0; i < sp.ties.size(); ++i) {
+            const auto& tie = sp.ties[i];
+            const float az = tie.azimuthDeg * 3.14159f / 180.0f, el = tie.elevationDeg * 3.14159f / 180.0f;
+            const float px = std::cos(az) * std::cos(el) * (kR + t), py = std::sin(el) * (kR + t);
+            const ImU32 col = int(i) == gSelTie ? kSel : kHair;
+            if (tie.kind == fbh::TieKind::Bun) {
+                d->AddCircleFilled(P(0, px * 1.1f, py * 1.05f), tie.bunRadiusCm * ppc, kHairFill);
+                d->AddCircle(P(0, px * 1.1f, py * 1.05f), tie.bunRadiusCm * ppc, col, 20, 1.6f);
+            } else {
+                const ImVec2 a = P(0, px, py);
+                const ImVec2 b = P(0, px - 2.0f, py - tie.tailLengthCm);
+                d->AddBezierQuadratic(a, P(0, px - 4.0f - tie.tailSpread * 3.0f, py - tie.tailLengthCm * 0.3f), b, col,
+                                      (tie.kind == fbh::TieKind::Ponytail ? 3.0f + tie.tailSpread * 6.0f : tie.braidWidthCm * ppc * 0.7f));
+                d->AddRectFilled(ImVec2(a.x - 3, a.y - 3), ImVec2(a.x + 3, a.y + 3), kHandle);
+                if (int(i) == gSelTie) handles.push_back({20, 0, b, "Gather tail length"});
+            }
+        }
+        if (loose) handles.push_back({1, 0, P(0, -kR - t - 1.0f, yBack), "Back length"});
+        handles.push_back({0, 0, P(0, -kR + 2.2f, std::min(yTop, kR * 0.9f)), "Top length"});
+        handles.push_back({4, 0, inner.front(), "Hairline"});
+        handles.push_back({5, 0, inner.back(), "Nape line"});
+        handles.push_back({6, 0, P(0, 0.0f, kR + t), "Root volume"});
+        if (sp.cutEnabled) {
+            d->AddLine(P(0, -13.0f, cutY(sp, 0.0f)), P(0, 12.0f, cutY(sp, 1.0f)), IM_COL32(230, 120, 110, 200), 1.2f);
+            handles.push_back({7, 0, P(0, -12.5f, cutY(sp, 0.0f)), "Cut line"});
+            handles.push_back({8, 0, P(0, 11.5f, cutY(sp, 1.0f)), "Cut front drop"});
+        }
+    }
+    // ---- front ----
+    {
+        const ImVec2 c = P(1, 0, 0);
+        d->AddEllipse(c, ImVec2(7.8f * ppc, kR * ppc), kSkin, 0.0f, 36, 1.5f);
+        d->AddBezierQuadratic(P(1, -7.0f, -3.0f), P(1, -5.0f, -12.5f), P(1, 0, -12.4f), kSkin, 1.5f);
+        d->AddBezierQuadratic(P(1, 7.0f, -3.0f), P(1, 5.0f, -12.5f), P(1, 0, -12.4f), kSkin, 1.5f);
+        for (int sg : {-1, 1}) {
+            d->AddEllipse(P(1, sg * 8.3f, -1.0f), ImVec2(0.9f * ppc, 2.6f * ppc), kSkin, 0.0f, 12, 1.2f);
+            d->AddEllipse(P(1, sg * 3.2f, -0.6f), ImVec2(1.4f * ppc, 0.6f * ppc), kSkin, 0.0f, 12, 1.0f);
+        }
+        d->AddLine(P(1, -4.5f, -18.0f), P(1, -4.0f, -12.0f), kSkin, 1.5f);
+        d->AddLine(P(1, 4.5f, -18.0f), P(1, 4.0f, -12.0f), kSkin, 1.5f);
+        const float partX = sp.part == fbh::PartType::Side ? sp.partOffset * 7.8f : 0.0f;
+        float ySide = kR - sp.lengthSideCm;
+        if (sp.cutEnabled) ySide = std::max(ySide, cutY(sp, 0.5f));
+        const bool loose = sp.ties.empty();
+        if (!loose) ySide = std::max(ySide, 3.0f);
+        // side curtains (behind the ears if tucked)
+        for (int sg : {-1, 1}) {
+            const float xo = sg * (7.8f + t), xi = sg * (sp.tuckBehindEars ? 8.9f : 6.4f);
+            const ImVec2 q[] = {P(1, partX, kR + t), P(1, xo, 4.0f), P(1, xo + sg * sp.bulk * 1.5f, ySide), P(1, xi, ySide), P(1, xi, 2.0f), P(1, partX, kR)};
+            d->AddConcavePolyFilled(q, 6, kHairFill);
+            d->AddPolyline(q, 6, kHair, ImDrawFlags_Closed, 1.6f);
+        }
+        if (sp.part != fbh::PartType::None) d->AddLine(P(1, partX, kR + t), P(1, partX, kR - 1.5f), kHandle, 2.0f);
+        handles.push_back({9, 1, P(1, partX, kR + t + 0.4f), "Part position"});
+        handles.push_back({2, 1, P(1, 7.8f + t, ySide), "Side length"});
+        if (sp.bangsLengthCm > 0.05f) {
+            const float bw = sp.bangsWidth * 7.0f, yb = 5.2f - sp.bangsLengthCm + 3.0f;
+            const ImVec2 q[] = {P(1, -bw, 6.0f), P(1, bw, 6.0f), P(1, bw, yb), P(1, -bw, yb)};
+            d->AddConvexPolyFilled(q, 4, IM_COL32(176, 132, 82, int(150 - sp.bangsWispy * 90)));
+            handles.push_back({10, 1, P(1, bw, yb), "Fringe width"});
+        }
+    }
+
+    // ---- handles: draw, probe, drag ----
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    // the nearest handle wins (short crops put several handles close together)
+    int hot = -1;
+    float best = 64.0f;
+    for (const auto& h : handles) {
+        const float d2 = (mp.x - h.at.x) * (mp.x - h.at.x) + (mp.y - h.at.y) * (mp.y - h.at.y);
+        if (d2 < best && gDrag.handle < 0) { best = d2; hot = h.id; }
+    }
+    for (const auto& h : handles) {
+        const bool on = gDrag.handle == h.id || hot == h.id;
+        d->AddCircleFilled(h.at, on ? 6.0f : 4.5f, on ? kSel : kHandle, 12);
+        d->AddCircle(h.at, on ? 6.0f : 4.5f, IM_COL32(20, 20, 20, 255), 12, 1.0f);
+        uiProbeRect(std::string("hairhandle:") + h.name, h.at.x - 6, h.at.y - 6, h.at.x + 6, h.at.y + 6);
+    }
+    if (hot >= 0 && gDrag.handle < 0) {
+        for (const auto& h : handles) if (h.id == hot) ImGui::SetTooltip("%s  (drag)", h.name);
+    }
+    float* target = nullptr;
+    auto valOf = [&](int id) -> float* {
+        switch (id) {
+            case 0: return &sp.lengthTopCm; case 1: return &sp.lengthBackCm; case 2: return &sp.lengthSideCm; case 3: return &sp.bangsLengthCm;
+            case 4: return &sp.hairlineOffsetMm; case 5: return &sp.napeOffsetMm; case 6: return &sp.rootLift; case 7: return &sp.cutHeightCm;
+            case 8: return &sp.cutFrontDropCm; case 9: return &sp.partOffset; case 10: return &sp.bangsWidth;
+            case 20: return gSelTie < int(sp.ties.size()) ? &sp.ties[gSelTie].tailLengthCm : nullptr;
+            default: return nullptr;
+        }
+    };
+    if (canvasActive && ImGui::IsMouseClicked(0) && hot >= 0) {
+        gDrag.handle = hot;
+        gDrag.startMouse = mp;
+        if (float* p = valOf(hot)) gDrag.startVal = *p;
+    }
+    if (gDrag.handle >= 0 && (target = valOf(gDrag.handle)) != nullptr) {
+        const float dx = (mp.x - gDrag.startMouse.x) / ppc, dy = (mp.y - gDrag.startMouse.y) / ppc;   // cm, dy + = down
+        float v = gDrag.startVal;
+        switch (gDrag.handle) {
+            case 0: case 1: v = std::clamp(gDrag.startVal + dy, 3.0f, 65.0f); break;
+            case 2: v = std::clamp(gDrag.startVal + dy, 3.0f, 65.0f); break;
+            case 3: v = std::clamp(gDrag.startVal + dy, 0.0f, 22.0f); break;
+            case 4: v = std::clamp(gDrag.startVal - dy * 10.0f, -12.0f, 12.0f); break;
+            case 5: v = std::clamp(gDrag.startVal - dy * 10.0f, -20.0f, 30.0f); break;
+            case 6: v = std::clamp(gDrag.startVal - dy * 0.25f, 0.0f, 1.0f); break;
+            case 7: v = std::clamp(gDrag.startVal - dy, -6.0f, 40.0f); break;
+            case 8: v = std::clamp(gDrag.startVal + dy, -10.0f, 10.0f); break;
+            case 9: v = std::clamp(gDrag.startVal + dx / 7.8f, -0.8f, 0.8f); if (sp.part != fbh::PartType::Side) sp.part = fbh::PartType::Side; break;
+            case 10: v = std::clamp(gDrag.startVal + dx / 7.0f, 0.2f, 1.0f); break;
+            case 20: v = std::clamp(gDrag.startVal + dy, 6.0f, 60.0f); break;
+        }
+        *target = v;
+        if (gDrag.handle == 1 && sp.lengthTopCm > v) sp.lengthTopCm = v;     // top layer can't be longer than the back
+        if (!ImGui::IsMouseDown(0)) { gDrag.handle = -1; commit = true; }
+    } else if (!ImGui::IsMouseDown(0)) {
+        gDrag.handle = -1;
+    }
+    d->AddText(ImVec2(o.x + 6, o.y + 4), IM_COL32(120, 126, 136, 255), "Side");
+    d->AddText(ImVec2(o.x + halfW + 6, o.y + 4), IM_COL32(120, 126, 136, 255), "Front");
+    return commit;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Top-down head map for gathers. Azimuth 0 = face (up), +90 = +x = character's left (screen left when seen from above).
+// Elevation 90 = crown (centre), -45 = outer ring (nape / below the ears).
+// ---------------------------------------------------------------------------------------------------------------
+static ImVec2 mapPos(ImVec2 c, float R, float azDeg, float elDeg) {
+    const float r = std::clamp((90.0f - elDeg) / 135.0f, 0.0f, 1.0f) * R;
+    const float a = azDeg * 3.14159f / 180.0f;
+    return ImVec2(c.x - std::sin(a) * r, c.y - std::cos(a) * r);
+}
+static void mapInv(ImVec2 c, float R, ImVec2 p, float& azDeg, float& elDeg) {
+    const float dx = -(p.x - c.x), dy = -(p.y - c.y);
+    const float r = std::min(1.0f, std::sqrt(dx * dx + dy * dy) / R);
+    azDeg = std::atan2(dx, dy) * 180.0f / 3.14159f;
+    elDeg = 90.0f - r * 135.0f;
+}
+
+static int gMapDrag = -1;   // tie index * 2 (+1 = scalp braid start)
+static bool headMap(fbh::StyleSpec& sp, float size) {
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##HairGatherMap", ImVec2(size, size));
+    const bool active = ImGui::IsItemActive();
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    d->AddRectFilled(o, ImVec2(o.x + size, o.y + size), kBg, 4.0f);
+    const ImVec2 c(o.x + size * 0.5f, o.y + size * 0.53f);
+    const float R = size * 0.42f;
+    // region shading
+    for (size_t i = 0; i < sp.ties.size(); ++i) {
+        const auto& t = sp.ties[i];
+        const ImU32 col = int(i) == gSelTie ? IM_COL32(75, 157, 215, 45) : IM_COL32(176, 132, 82, 30);
+        if (t.region == fbh::TieRegion::All) d->AddCircleFilled(c, R, col, 40);
+        else if (t.region == fbh::TieRegion::Top) d->AddCircleFilled(c, R * 0.45f, col, 30);
+        else {
+            const float sg = t.region == fbh::TieRegion::Left ? -1.0f : 1.0f;   // left = +x = screen left
+            d->PathArcTo(c, R, sg < 0 ? 3.14159f * 0.5f : -3.14159f * 0.5f, sg < 0 ? 3.14159f * 1.5f : 3.14159f * 0.5f, 24);
+            d->PathFillConvex(col);
+        }
+    }
+    d->AddCircle(c, R, kSkin, 40, 1.5f);
+    d->AddCircle(c, R * (90.0f / 135.0f), IM_COL32(70, 75, 84, 255), 32, 1.0f);   // equator (ear level)
+    d->AddTriangleFilled(ImVec2(c.x - 7, c.y - R - 1), ImVec2(c.x + 7, c.y - R - 1), ImVec2(c.x, c.y - R - 11), kSkin);
+    d->AddText(ImVec2(c.x - R - 14, c.y - 7), kSkin, "L");
+    d->AddText(ImVec2(c.x + R + 5, c.y - 7), kSkin, "R");
+    if (sp.part != fbh::PartType::None) {
+        const float px = sp.part == fbh::PartType::Side ? -sp.partOffset * R * 0.5f : 0.0f;   // partOffset + = +x side
+        d->AddLine(ImVec2(c.x + px, c.y - R * 0.95f), ImVec2(c.x + px, c.y), kHandle, 1.5f);
+    }
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    int hot = -1;
+    for (size_t i = 0; i < sp.ties.size(); ++i) {
+        const auto& t = sp.ties[i];
+        const ImVec2 a = mapPos(c, R, t.azimuthDeg, t.elevationDeg);
+        const bool sel = int(i) == gSelTie;
+        if (t.kind == fbh::TieKind::ScalpBraid) {
+            const ImVec2 s0 = mapPos(c, R, t.startAzimuthDeg, t.startElevationDeg);
+            d->AddLine(s0, a, sel ? kSel : kHair, t.braidWidthCm * 1.6f);
+            d->AddCircle(s0, 5.0f, sel ? kSel : kHandle, 12, 2.0f);
+            uiProbeRect("tiestart:" + std::to_string(i), s0.x - 6, s0.y - 6, s0.x + 6, s0.y + 6);
+            if (std::abs(mp.x - s0.x) < 7 && std::abs(mp.y - s0.y) < 7) hot = int(i) * 2 + 1;
+        }
+        const float rr = t.kind == fbh::TieKind::Bun ? std::max(6.0f, t.bunRadiusCm * R / 14.0f) : 6.0f;
+        d->AddCircleFilled(a, rr, sel ? kSel : kHandle, 16);
+        d->AddText(ImVec2(a.x + rr + 2, a.y - 7), IM_COL32(220, 224, 230, 255), std::to_string(i + 1).c_str());
+        uiProbeRect("tie:" + std::to_string(i), a.x - rr, a.y - rr, a.x + rr, a.y + rr);
+        if (std::abs(mp.x - a.x) < rr + 1 && std::abs(mp.y - a.y) < rr + 1) hot = int(i) * 2;
+    }
+    bool commit = false;
+    if (active && ImGui::IsMouseClicked(0) && hot >= 0) { gMapDrag = hot; gSelTie = hot / 2; }
+    if (gMapDrag >= 0 && gMapDrag / 2 < int(sp.ties.size())) {
+        auto& t = sp.ties[gMapDrag / 2];
+        float az, el;
+        mapInv(c, R, mp, az, el);
+        el = std::clamp(el, -45.0f, 80.0f);
+        if (gMapDrag & 1) { t.startAzimuthDeg = az; t.startElevationDeg = el; } else { t.azimuthDeg = az; t.elevationDeg = el; }
+        ImGui::SetTooltip("azimuth %.0f\xc2\xb0  elevation %.0f\xc2\xb0", az, el);
+        if (!ImGui::IsMouseDown(0)) { gMapDrag = -1; commit = true; }
+    } else if (!ImGui::IsMouseDown(0)) {
+        gMapDrag = -1;
+    }
+    if (hot >= 0 && gMapDrag < 0) ImGui::SetTooltip(hot & 1 ? "Braid start (drag)" : "Gather anchor (drag)");
+    return commit;
+}
+
+static fbh::TieSpec newTie(fbh::TieKind k, const fbh::StyleSpec& sp) {
+    fbh::TieSpec t;
+    t.kind = k;
+    // pick a free region so the spec stays valid
+    bool used[4] = {false, false, false, false};
+    for (const auto& x : sp.ties) used[int(x.region)] = true;
+    t.region = sp.ties.empty() ? fbh::TieRegion::All : (!used[2] ? fbh::TieRegion::Left : (!used[3] ? fbh::TieRegion::Right : fbh::TieRegion::Top));
+    const float side = t.region == fbh::TieRegion::Left ? 1.0f : (t.region == fbh::TieRegion::Right ? -1.0f : 0.0f);
+    t.azimuthDeg = side == 0.0f ? 180.0f : side * 120.0f;
+    t.elevationDeg = k == fbh::TieKind::Bun ? 15.0f : -10.0f;
+    if (k == fbh::TieKind::Bun) { t.bunRadiusCm = 4.5f; t.tailLengthCm = 30.0f; }
+    if (k == fbh::TieKind::Braid) { t.braidWidthCm = 3.0f; t.braidPeriodCm = 4.0f; t.tailLengthCm = 26.0f; }
+    if (k == fbh::TieKind::ScalpBraid) {
+        t.braidWidthCm = side == 0.0f ? 5.0f : 3.4f; t.braidPeriodCm = side == 0.0f ? 7.8f : 5.2f; t.tailLengthCm = 22.0f;
+        t.startAzimuthDeg = side * 20.0f; t.startElevationDeg = 54.0f; t.azimuthDeg = side == 0.0f ? 180.0f : side * 150.0f; t.elevationDeg = -32.0f;
+    }
+    return t;
+}
+
+}  // namespace hair20
+
+// Full Hair Builder (inspector Hair tab).
+static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
+    if (!ctx.studio) return;
+    auto& sp = ctx.studio->spec;
+    auto& hr = ctx.studio->renderer();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    bool regen = false, colourEdit = false;
+    auto commitIf = [&](bool geom) {
+        if (ImGui::IsItemDeactivatedAfterEdit()) { anyCommit = true; regen |= geom; }
+    };
+    auto named = [&]() { if (sp.name.rfind("custom", 0) != 0) sp.name = "custom_" + sp.name; };
+
+    // ---- start / status row ----
+    {
+        if (ui20::iconLabelButton(fbicon::kFilePlus, "New groom##Start a new groom from scratch", nullptr,
+                                  "Short even crop, no gathers: build the style up from here")) {
+            fbh::StyleSpec s;
+            s.name = "custom";
+            s.lengthTopCm = 6.0f; s.lengthSideCm = 5.0f; s.lengthBackCm = 6.0f;
+            s.eumelanin = sp.eumelanin; s.pheomelanin = sp.pheomelanin; s.gray = sp.gray;
+            sp = s;
+            if (ctx.showHair) *ctx.showHair = true;
+            hair20::gSelTie = 0;
+            regen = true; anyCommit = true;
+        }
+        ImGui::SameLine(0.0f, 4.0f);
+        const bool bald = ctx.showHair && !*ctx.showHair;
+        if (ui20::iconButton(fbicon::kEraser, "Bald (hide hair)", "H", "Show the scalp without hair", bald) && ctx.showHair) *ctx.showHair = !*ctx.showHair;
+        ImGui::SameLine(0.0f, 4.0f);
+        if (ui20::iconButton(fbicon::kRefreshCw, "Update Hair", nullptr, "Regenerate the strands now")) { regen = true; anyCommit = true; }
+        ImGui::SameLine(0.0f, 4.0f);
+        if (ui20::iconButton(fbicon::kSave, "Save Hair Part", nullptr, "Save this custom hairstyle into Parts Library to drag onto any head") && gActiveUi) {
+            gActiveUi->pendingSavePartKind = "hair";
+            std::snprintf(gActiveUi->newPartName, sizeof(gActiveUi->newPartName), "%s", sp.name.empty() ? "Custom Hair" : sp.name.c_str());
+            gActiveUi->showSavePartModal = true;
+        }
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ctx.studio->busy()) ImGui::TextColored(kColTextMuted, "Growing strands\xe2\x80\xa6");
+        else ImGui::TextColored(kColTextDisabled, "%s", sp.name.c_str());
+    }
+
+    // ---- silhouette ----
+    ui20::sectionTitle(fbicon::kScissors, "Shape  (drag the handles)", ctx.fontBold);
+    if (hair20::silhouette(sp, avail)) { named(); regen = true; anyCommit = true; }
+
+    // ---- part / flow / texture as pictures ----
+    const float pb = std::min(46.0f, (avail - 24.0f) / 7.0f);
+    {
+        ImGui::TextColored(kColTextDisabled, "Part");
+        ImGui::SameLine(avail * 0.5f);
+        ImGui::TextColored(kColTextDisabled, "Flow");
+        using fbh::PartType; using fbh::FlowMode;
+        struct PB { const char* n; hair20::DrawFn f; PartType p; } parts[] = {{"No part", hair20::gPartNone, PartType::None},
+            {"Centre part", hair20::gPartCenter, PartType::Center}, {"Side part", hair20::gPartSide, PartType::Side}};
+        for (auto& x : parts) {
+            if (hair20::picButton(x.n, x.f, sp.part == x.p, pb)) { sp.part = x.p; if (x.p == PartType::Side && std::abs(sp.partOffset) < 0.1f) sp.partOffset = 0.4f; named(); regen = true; anyCommit = true; }
+            ImGui::SameLine(0.0f, 3.0f);
+        }
+        ImGui::SetCursorPosX(avail * 0.5f);
+        struct FB { const char* n; hair20::DrawFn f; FlowMode m; const char* d; } flows[] = {
+            {"Falls naturally", hair20::gFlowFall, FlowMode::Fall, "Hair falls from the part"},
+            {"Swept back", hair20::gFlowBack, FlowMode::SweptBack, "Combed back from the hairline"},
+            {"Radial from crown", hair20::gFlowRadial, FlowMode::Radial, "Grows outward from the crown whorl (short and curly styles)"}};
+        for (int i = 0; i < 3; ++i) {
+            if (hair20::picButton(flows[i].n, flows[i].f, sp.flow == flows[i].m, pb, flows[i].d)) { sp.flow = flows[i].m; named(); regen = true; anyCommit = true; }
+            if (i < 2) ImGui::SameLine(0.0f, 3.0f);
+        }
+        if (sp.part == PartType::Side) {
+            hair20::pSlider("side", "Part position", &sp.partOffset, -0.8f, 0.8f, 0.4f, "%.2f", ctx.fontMono);
+            commitIf(true);
+        }
+        bool tuck = sp.tuckBehindEars;
+        if (ImGui::Checkbox("Tuck behind ears", &tuck)) { sp.tuckBehindEars = tuck; regen = true; anyCommit = true; }
+    }
+    ui20::sectionTitle(fbicon::kWaves, "Texture", ctx.fontBold);
+    {
+        struct CB { const char* n; hair20::DrawFn f; float v; } curls[] = {{"Straight (type 1)", hair20::gStraight, 1.0f}, {"Wavy (type 2)", hair20::gWavy, 2.0f},
+                                                                          {"Curly (type 3)", hair20::gCurly, 3.0f}, {"Coily (type 4)", hair20::gCoily, 4.0f}};
+        for (int i = 0; i < 4; ++i) {
+            const bool on = std::abs(sp.curlPattern - curls[i].v) < 0.5f;
+            if (hair20::picButton(curls[i].n, curls[i].f, on, pb)) { sp.curlPattern = curls[i].v; named(); regen = true; anyCommit = true; }
+            if (i < 3) ImGui::SameLine(0.0f, 3.0f);
+        }
+        hair20::pSlider("curl", "Wave / Curl", &sp.curlPattern, 0.5f, 4.15f, 1.45f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("curl", "Curl size", &sp.curlRadiusScale, 0.4f, 2.0f, 1.0f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("curl", "Curl irregularity", &sp.curlIrregularity, 0.0f, 1.0f, 0.45f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("top", "Straight roots", &sp.curlOnset, 0.0f, 0.8f, 0.0f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("clump", "Clumping", &sp.clumping, 0.0f, 1.0f, 0.55f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("clump", "Clump size", &sp.clumpSizeMm, 3.0f, 25.0f, 9.0f, "%.1f mm", ctx.fontMono); commitIf(true);
+        hair20::pSlider("frizz", "Frizz", &sp.frizz, 0.0f, 0.6f, 0.15f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("flyaway", "Flyaways", &sp.flyaways, 0.0f, 0.8f, 0.25f, "%.2f", ctx.fontMono); commitIf(true);
+    }
+    ui20::sectionTitle(fbicon::kSlidersHorizontal, "Lengths & volume", ctx.fontBold);
+    {
+        const ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_SpanAvailWidth;
+        hair20::pSlider("top", "Top length", &sp.lengthTopCm, 3.0f, 65.0f, 30.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+        hair20::pSlider("side", "Side length", &sp.lengthSideCm, 3.0f, 65.0f, 30.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+        hair20::pSlider("back", "Back length", &sp.lengthBackCm, 3.0f, 65.0f, 32.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+        hair20::pSlider("layer", "Layering", &sp.layering, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("tips", "Soft ends", &sp.lengthJitter, 0.0f, 0.4f, 0.10f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("lift", "Root volume", &sp.rootLift, 0.0f, 1.0f, 0.35f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("bulk", "Bulk", &sp.bulk, 0.0f, 1.0f, 0.35f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("stiff", "Stiffness", &sp.stiffnessCm, 1.0f, 15.0f, 5.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+        hair20::pSlider("density", "Density", &sp.density, 0.3f, 1.6f, 1.0f, "%.2f", ctx.fontMono); commitIf(true);
+        if (ImGui::TreeNodeEx("Hairline, fringe & cut", fl)) {
+            hair20::pSlider("hairline", "Hairline height", &sp.hairlineOffsetMm, -12.0f, 12.0f, 0.0f, "%.1f mm", ctx.fontMono); commitIf(true);
+            hair20::pSlider("nape", "Nape line height", &sp.napeOffsetMm, -20.0f, 30.0f, 0.0f, "%.1f mm", ctx.fontMono); commitIf(true);
+            hair20::pSlider("fringe", "Fringe length", &sp.bangsLengthCm, 0.0f, 22.0f, 0.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+            hair20::pSlider("fringe", "Fringe width", &sp.bangsWidth, 0.2f, 1.0f, 0.6f, "%.2f", ctx.fontMono); commitIf(true);
+            hair20::pSlider("fringe", "Fringe see-through", &sp.bangsWispy, 0.0f, 1.0f, 0.4f, "%.2f", ctx.fontMono); commitIf(true);
+            bool cut = sp.cutEnabled;
+            if (ImGui::Checkbox("Blunt cut line", &cut)) { sp.cutEnabled = cut; regen = true; anyCommit = true; }
+            if (sp.cutEnabled) {
+                hair20::pSlider("cut", "Cut above chin", &sp.cutHeightCm, -6.0f, 40.0f, 0.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+                hair20::pSlider("cut", "Front drop (A-line)", &sp.cutFrontDropCm, -10.0f, 10.0f, 0.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+            }
+            ImGui::TreePop();
+        }
+    }
+
+    // ---- gathers ----
+    ui20::sectionTitle(fbicon::kLayers, "Gathers  (ponytails, buns, braids)", ctx.fontBold);
+    {
+        struct KB { const char* n; hair20::DrawFn f; fbh::TieKind k; } kinds[] = {
+            {"Add ponytail", hair20::gPonytail, fbh::TieKind::Ponytail}, {"Add bun", hair20::gBun, fbh::TieKind::Bun},
+            {"Add braid", hair20::gBraid, fbh::TieKind::Braid}, {"Add scalp braid", hair20::gScalpBraid, fbh::TieKind::ScalpBraid}};
+        for (int i = 0; i < 4; ++i) {
+            if (hair20::picButton(kinds[i].n, kinds[i].f, false, pb, "Adds a gather in the next free region (whole head, then left / right)") && sp.ties.size() < 3) {
+                sp.ties.push_back(hair20::newTie(kinds[i].k, sp));
+                if (sp.ties.size() == 2 && sp.ties[0].region == fbh::TieRegion::All) {   // two gathers: split into left / right
+                    sp.ties[0].region = fbh::TieRegion::Left;
+                    sp.ties[0].azimuthDeg = sp.ties[0].kind == fbh::TieKind::ScalpBraid ? 150.0f : 118.0f;
+                    sp.ties[1].region = fbh::TieRegion::Right;
+                    sp.ties[1].azimuthDeg = -sp.ties[0].azimuthDeg;
+                    if (sp.ties[1].kind == fbh::TieKind::ScalpBraid) sp.ties[1].startAzimuthDeg = -20.0f;
+                    if (sp.part == fbh::PartType::None) sp.part = fbh::PartType::Center;
+                }
+                if (sp.flow == fbh::FlowMode::Fall && sp.ties.size() == 1 && sp.ties[0].region == fbh::TieRegion::All) sp.flow = fbh::FlowMode::SweptBack;
+                hair20::gSelTie = int(sp.ties.size()) - 1;
+                named(); regen = true; anyCommit = true;
+            }
+            ImGui::SameLine(0.0f, 3.0f);
+        }
+        ImGui::NewLine();
+        const float mapSz = std::min(avail * 0.48f, 170.0f);
+        if (hair20::headMap(sp, mapSz)) { named(); regen = true; anyCommit = true; }
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::BeginGroup();
+        int removeAt = -1;
+        static const char* kindName[] = {"Ponytail", "Bun", "Braid", "Scalp braid"};
+        static const char* regName[] = {"Whole head", "Top half", "Left side", "Right side"};
+        for (int i = 0; i < int(sp.ties.size()); ++i) {
+            char lbl[64];
+            std::snprintf(lbl, sizeof(lbl), "%d  %s \xc2\xb7 %s##tie%d", i + 1, kindName[int(sp.ties[i].kind)], regName[int(sp.ties[i].region)], i);
+            if (ui20::listRow(sp.ties[i].kind == fbh::TieKind::Bun ? fbicon::kCircle : fbicon::kWind, lbl, i == hair20::gSelTie)) hair20::gSelTie = i;
+        }
+        if (sp.ties.empty()) ImGui::TextColored(kColTextDisabled, "Loose hair.\nAdd a gather above,\nthen drag it on the map.");
+        else if (ui20::iconButton(fbicon::kTrash2, "Remove gather", "Del", "Remove the selected gather")) removeAt = hair20::gSelTie;
+        ImGui::EndGroup();
+        if (removeAt >= 0 && removeAt < int(sp.ties.size())) {
+            sp.ties.erase(sp.ties.begin() + removeAt);
+            if (sp.ties.size() == 1 && sp.ties[0].region != fbh::TieRegion::Top) sp.ties[0].region = fbh::TieRegion::All;
+            hair20::gSelTie = std::max(0, std::min(hair20::gSelTie, int(sp.ties.size()) - 1));
+            regen = true; anyCommit = true;
+        }
+        if (hair20::gSelTie < int(sp.ties.size())) {
+            auto& t = sp.ties[hair20::gSelTie];
+            int k = int(t.kind);
+            static const ui20::Seg ks[] = {{nullptr, "Tail", "Ponytail", nullptr}, {nullptr, "Bun", "Bun", nullptr},
+                                           {nullptr, "Braid", "Braid", nullptr}, {nullptr, "Scalp", "Scalp braid", nullptr}};
+            if (ui20::segmented("##tiekind", &k, ks, 4, ui20::kTool, std::floor((avail - 3.0f) / 4.0f))) { t.kind = fbh::TieKind(k); regen = true; anyCommit = true; }
+            int rg = int(t.region);
+            static const ui20::Seg rs[] = {{nullptr, "All", "Gathers the whole head", nullptr}, {nullptr, "Top", "Gathers the top half (half-up)", nullptr},
+                                           {nullptr, "Left", "Gathers the left side", nullptr}, {nullptr, "Right", "Gathers the right side", nullptr}};
+            if (ui20::segmented("##tieregion", &rg, rs, 4, ui20::kTool, std::floor((avail - 3.0f) / 4.0f))) { t.region = fbh::TieRegion(rg); regen = true; anyCommit = true; }
+            if (t.kind == fbh::TieKind::ScalpBraid) {
+                bool dutch = t.raised;
+                if (ImGui::Checkbox("Raised (Dutch) braid", &dutch)) { t.raised = dutch; regen = true; anyCommit = true; }
+            }
+            hair20::pSlider("back", "Anchor height", &t.elevationDeg, -45.0f, 80.0f, 20.0f, "%.0f\xc2\xb0", ctx.fontMono); commitIf(true);
+            hair20::pSlider("side", "Anchor around head", &t.azimuthDeg, -180.0f, 180.0f, 180.0f, "%.0f\xc2\xb0", ctx.fontMono); commitIf(true);
+            hair20::pSlider("lift", "Lift off scalp", &t.liftMm, 0.0f, 30.0f, 6.0f, "%.1f mm", ctx.fontMono); commitIf(true);
+            if (t.kind == fbh::TieKind::Bun) {
+                hair20::pSlider("bulk", "Bun radius", &t.bunRadiusCm, 1.5f, 8.0f, 3.2f, "%.1f cm", ctx.fontMono); commitIf(true);
+            } else {
+                hair20::pSlider("back", "Tail length", &t.tailLengthCm, 6.0f, 60.0f, 28.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+                if (t.kind == fbh::TieKind::Ponytail) { hair20::pSlider("bulk", "Tail spread", &t.tailSpread, 0.0f, 1.0f, 0.35f, "%.2f", ctx.fontMono); commitIf(true); }
+            }
+            if (t.kind == fbh::TieKind::Braid || t.kind == fbh::TieKind::ScalpBraid) {
+                hair20::pSlider("clump", "Braid width", &t.braidWidthCm, 1.0f, 7.0f, 2.6f, "%.1f cm", ctx.fontMono); commitIf(true);
+                hair20::pSlider("curl", "Braid weave length", &t.braidPeriodCm, 1.5f, 10.0f, 3.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+            }
+            hair20::pSlider("density", "Elastic radius", &t.tieRadiusMm, 3.0f, 15.0f, 7.0f, "%.1f mm", ctx.fontMono); commitIf(true);
+        }
+    }
+
+    // ---- colour ----
+    ui20::sectionTitle(fbicon::kPalette, "Colour", ctx.fontBold);
+    {
+        if (ui20::melaninPicker("Hair colour", &sp.eumelanin, &sp.pheomelanin, 12.0f, 3.0f, &sp.gray)) colourEdit = true;
+        studioSlider("Darkness (Eumelanin)", &sp.eumelanin, 0.2f, 12.0f, 8.0f, "%.2f", nullptr, ctx.fontMono); commitIf(false);
+        studioSlider("Warmth (Pheomelanin)", &sp.pheomelanin, 0.0f, 3.0f, 0.30f, "%.2f", nullptr, ctx.fontMono); commitIf(false);
+        hair20::pSlider("tips", "Lighter ends", &sp.tipLighten, 0.0f, 0.6f, 0.10f, "%.2f", ctx.fontMono); commitIf(false);
+        hair20::pSlider("density", "Strand variation", &sp.pigmentVariation, 0.0f, 0.5f, 0.12f, "%.2f", ctx.fontMono); commitIf(false);
+        hair20::pSlider("density", "Highlights", &sp.highlightFraction, 0.0f, 0.6f, 0.0f, "%.2f", ctx.fontMono); commitIf(false);
+        if (sp.highlightFraction > 0.001f) ui20::melaninPicker("Highlight colour", &sp.highlightEumelanin, &sp.highlightPheomelanin, 12.0f, 6.0f);
+        hair20::pSlider("density", "Grey", &sp.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(false);
+        studioSlider("Specular sheen", &hr.specularScale, 0.2f, 2.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+        studioSlider("Volume shadow", &hr.shadowStrength, 0.2f, 1.6f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+        (void)colourEdit;
+    }
+
+    // ---- dynamics ----
+    ui20::sectionTitle(fbicon::kWind, "Wind", ctx.fontBold);
+    ImGui::Checkbox("Enable Live Wind", &ctx.studio->physicsOn);
+    studioSlider("Wind Strength (m/s)", &ctx.studio->simParams.windSpeed, 0.0f, 8.0f, 0.0f, "%.2f", nullptr, ctx.fontMono);
+    studioSlider("Strand Stiffness", &ctx.studio->simParams.stiffnessScale, 0.2f, 2.5f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+
+    // ---- validation ----
+    const auto issues = fbh::validate(sp);
+    bool fatal = false;
+    for (const auto& is : issues) {
+        fatal |= is.fatal;
+        ImGui::TextColored(is.fatal ? ImVec4(0.95f, 0.45f, 0.40f, 1.0f) : ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%s %s", is.fatal ? fbicon::kTriangleAlert : fbicon::kInfo, is.message.c_str());
+    }
+    if (regen && !fatal) ctx.studio->requestRegenerate();
+}

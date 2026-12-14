@@ -1,0 +1,59 @@
+// typed internal commands for the AI agent (cmd.catalog / cmd.apply). The agent calls the editor's own
+// functions directly (hair studio, expression library, sculpt and nose parameters, body shape/pose/motion/IK,
+// accessories, cloth motion, lighting, render tier); it never scrolls or clicks. Included at file scope (tables); the
+// commands themselves run on the main thread from the bridge context queue (bridge_dispatch.inl).
+namespace apply19 {
+
+struct FloatField { const char* name; const char* group; float lo, hi; };
+
+// sculpt / nose / teeth fields come from the shared table (include/FeatureFields.hpp) that the Feature Editor
+// uses, so the agent and the GUI edit identical parameters with identical ranges
+static const std::vector<FloatField>& morphFields() {
+    static const std::vector<FloatField> f = [] {
+        std::vector<FloatField> v;
+        for (const auto& x : fb::featureFields()) v.push_back({x.name, x.group, x.lo, x.hi});
+        return v;
+    }();
+    return f;
+}
+
+static float* morphPtr(fb::HeadSculptParams& s, fb::NoseParams& n, const std::string& k) { return fb::featurePtr(s, n, k); }
+
+// hair spec fields the agent may set (geometry ones regenerate the groom)
+struct HairField { const char* name; float lo, hi; bool geometry; };
+static const std::vector<HairField>& hairFields() {
+    static const std::vector<HairField> f = {
+        {"lengthTopCm", 4, 65, true}, {"lengthSideCm", 3, 65, true}, {"lengthBackCm", 4, 65, true}, {"layering", 0, 1, true},
+        {"bangsLengthCm", 0, 22, true}, {"bangsWidth", 0.2f, 1, true}, {"bangsWispy", 0, 1, true}, {"hairlineOffsetMm", -12, 12, true},
+        {"rootLift", 0, 1, true}, {"bulk", 0, 1, true}, {"curlPattern", 0.5f, 4.15f, true}, {"curlIrregularity", 0, 1, true},
+        {"clumping", 0, 1, true}, {"flyaways", 0, 0.8f, true}, {"frizz", 0, 0.6f, true},
+        {"eumelanin", 0.2f, 12, false}, {"pheomelanin", 0, 3, false}, {"tipLighten", 0, 0.6f, false}, {"pigmentVariation", 0, 0.5f, false},
+        {"gray", 0, 1, false}};
+    return f;
+}
+
+static std::string lc(std::string s) { for (auto& ch : s) ch = char(std::tolower((unsigned char)ch)); return s; }
+static int indexOf(const std::vector<std::string>& v, const std::string& s) {
+    for (size_t i = 0; i < v.size(); ++i) if (lc(v[i]) == lc(s)) return int(i);
+    return -1;
+}
+
+// labels the UI shows (CharacterCreatorUI.cpp catalog tables), so the agent and the user name things the same way
+static const std::vector<std::pair<std::string, std::string>>& hairStyles() {
+    static const std::vector<std::pair<std::string, std::string>> h = {
+        {"bob_bangs", "French Bob"}, {"ponytail_low", "Low Ponytail"}, {"wavy_shoulder", "Wavy Lob"}, {"long_curly", "Long Curls"},
+        {"long_straight_layered", "Layered Long"}, {"half_up_waves", "Half-Up Waves"}, {"ponytail_high", "High Ponytail"},
+        {"chignon_bun", "Classic Chignon"}, {"french_braid", "French Braid"}, {"double_dutch_braids", "Twin Braids"},
+        {"twin_pigtails", "Twin Tails"}, {"pixie_short", "Tapered Pixie"}, {"short_afro", "Natural Afro"}};
+    return h;
+}
+static const std::vector<std::string>& lightNames() {
+    static const std::vector<std::string> l = {"Studio Key", "Soft Portrait", "Dramatic Rim", "Editorial Cool", "Golden Hour", "Beauty Softbox", "Neutral Daylight"};
+    return l;
+}
+static const std::vector<std::string>& qualityTiers() {
+    static const std::vector<std::string> q = {"Interactive", "Balanced", "High preview", "Still capture"};
+    return q;
+}
+
+}  // namespace apply19

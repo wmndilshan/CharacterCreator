@@ -1,0 +1,6 @@
+{
+ "schema": "facebuilder-subject-registry-2",
+ "note": "Example (empty) subject registry. Copy to assets/subjects.json and register your own heads by exact geometry hash, only for assets you hold the rights to. Unregistered heads load as custom heads.",
+ "subjects": [],
+ "blocked_meshes": []
+}

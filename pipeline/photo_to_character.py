@@ -1,0 +1,1352 @@
+#!/usr/bin/env python3
+"""FaceBuilder Photo-to-3D Human Reconstructor (Headshot -> Neutrally Posed 3D Head + Rig + 2048px UV Skin + Hair/Eye Profile).
+
+Usage:
+  photo_to_character.py --front <path> [--left <path>] [--right <path>] [--gender auto|female|male] --out <dir>
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+from scipy.ndimage import gaussian_filter
+from scipy.optimize import least_squares
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cc_paths import ROOT as P13, FACE_LANDMARKER as MP_MODEL, FLAME_DIR, flame_model   # noqa: E402
+LMK_EMB = FLAME_DIR / "landmark_embedding.npy"
+FLAME_MASKS = FLAME_DIR / "FLAME_masks.pkl"
+TRANSFER_NPZ = P13 / "assets/parametric/studio_transfer.npz"
+NEUTRAL_OBJ = P13 / "assets/heads/neutral_studio_head.obj"
+NEUTRAL_RIG = P13 / "assets/heads/neutral_studio_rig.json"
+SKIN_NEUTRAL = P13 / "assets/skin/skin_neutral_base.png"
+
+# MediaPipe 478 -> iBUG 68 (same vetted mapping as phase_f51/src/f51_flame.py)
+MP_TO_IBUG68 = [
+    162, 234, 93, 58, 172, 136, 149, 148, 152, 377, 378, 365, 397, 288, 323, 454, 389,
+    70, 63, 105, 66, 107, 336, 296, 334, 293, 300,
+    168, 6, 197, 4, 98, 97, 2, 326, 327,
+    33, 160, 158, 133, 153, 144, 362, 385, 387, 263, 373, 380,
+    61, 39, 37, 0, 267, 269, 291, 405, 314, 17, 84, 181, 78, 82, 13, 312, 308, 317, 14, 87,
+]
+
+
+def install_chumpy_shim() -> None:
+    class _ChArray:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __setstate__(self, st):
+            self.x = st["x"] if isinstance(st, dict) and "x" in st else st
+
+        def __array__(self, dtype=None, copy=None):
+            return np.asarray(self.x, dtype=dtype)
+
+    ch_mod = types.ModuleType("chumpy")
+    ch_ch = types.ModuleType("chumpy.ch")
+    ch_ch.Ch = _ChArray
+    ch_mod.Ch = _ChArray
+    ch_mod.ch = ch_ch
+    sys.modules["chumpy"] = ch_mod
+    sys.modules["chumpy.ch"] = ch_ch
+    sys.modules["chumpy.re"] = types.ModuleType("chumpy.re")
+    sys.modules["chumpy.ch_ops"] = types.ModuleType("chumpy.ch_ops")
+
+
+def detect_face(img_path: Path):
+    import mediapipe as mp
+    from mediapipe.tasks import python as mpp
+    from mediapipe.tasks.python import vision
+
+    bgr = cv2.imread(str(img_path))
+    if bgr is None:
+        return None, None, None, f"Cannot read image: {img_path}"
+    rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    base_kw = {"model_asset_path": str(MP_MODEL)}
+    if hasattr(mpp.BaseOptions, "Delegate"):
+        base_kw["delegate"] = mpp.BaseOptions.Delegate.CPU
+    opts = vision.FaceLandmarkerOptions(
+        base_options=mpp.BaseOptions(**base_kw),
+        output_face_blendshapes=True,
+        num_faces=1,
+        min_face_detection_confidence=0.25,
+        min_face_presence_confidence=0.25,
+    )
+    with vision.FaceLandmarker.create_from_options(opts) as det:
+        res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+    if not res.face_landmarks:
+        return None, None, None, f"No human face detected in: {img_path}"
+    h, w = rgb.shape[:2]
+    lms = np.array([[p.x * w, p.y * h, p.z * w] for p in res.face_landmarks[0]], dtype=np.float64)
+    bs = {c.category_name: float(c.score) for c in res.face_blendshapes[0]} if res.face_blendshapes else {}
+    return bgr, lms, bs, ""
+
+
+def apply_transfer(delta_5023: np.ndarray, op) -> np.ndarray:
+    n_obj = int(op["n_obj"])
+    n_f = int(op["n_flame"])
+    harm_ids = op["harm_ids"]
+    nu = len(harm_ids)
+
+    out = np.zeros((n_obj, 3), dtype=np.float64)
+    out[:n_f] = delta_5023
+    out[op["eyeball_5023"]] = 0.0
+
+    L_uu = sp.csc_matrix((op["luu_d"], (op["luu_r"], op["luu_c"])), shape=(nu, nu))
+    L_ub = sp.csr_matrix((op["lub_d"], (op["lub_r"], op["lub_c"])), shape=(nu, n_f))
+    out[harm_ids] = spla.spsolve(L_uu, -(L_ub @ out[:n_f]))
+
+    aux_ids = op["aux_ids"]
+    if len(aux_ids) > 0:
+        out[aux_ids] = (out[op["aux_knn_idx"]] * op["aux_knn_w"][:, :, None]).sum(axis=1)
+
+    if len(op["eye_l_v"]) > 0 and len(op["eye_l_mask"]) > 0:
+        out[op["eye_l_v"]] = delta_5023[op["eye_l_mask"]].mean(axis=0)
+    if len(op["eye_r_v"]) > 0 and len(op["eye_r_mask"]) > 0:
+        out[op["eye_r_v"]] = delta_5023[op["eye_r_mask"]].mean(axis=0)
+    if len(op["dental_upper_v"]) > 0:
+        out[op["dental_upper_v"]] = delta_5023[op["upper_lip_anc"]].mean(axis=0)
+    if len(op["dental_lower_v"]) > 0:
+        out[op["dental_lower_v"]] = delta_5023[op["chin_anc"]].mean(axis=0)
+    return out
+
+
+def parse_skin_triangles(obj_path: Path):
+    """Parse all Material_Skin triangles (including subdivided nose/face vertices) for crisp UV baking."""
+    uvs = []
+    tris_v = []
+    tris_vt = []
+    cur_m = ""
+    with open(obj_path, "r") as f:
+        for line in f:
+            if line.startswith("vt "):
+                p = line.split()
+                uvs.append([float(p[1]), float(p[2])])
+            elif line.startswith("usemtl "):
+                cur_m = line.strip().split()[1]
+            elif line.startswith("f ") and cur_m == "Material_Skin":
+                toks = line.split()[1:]
+                vids = [int(t.split("/")[0]) - 1 for t in toks]
+                vtids = [int(t.split("/")[1]) - 1 for t in toks]
+                for k in range(1, len(vids) - 1):
+                    tris_v.append([vids[0], vids[k], vids[k + 1]])
+                    tris_vt.append([vtids[0], vtids[k], vtids[k + 1]])
+    return np.asarray(uvs, dtype=np.float64), np.asarray(tris_v, dtype=np.int32), np.asarray(tris_vt, dtype=np.int32)
+
+
+def project_persp(V_rot: np.ndarray, sc: float, f_px: float, tx: float, ty: float):
+    d_cam = max(0.05, f_px / max(sc, 1e-3))
+    denom = np.maximum(0.25 * d_cam, d_cam - V_rot[:, 2])
+    ps = f_px / denom
+    px = np.stack([ps * V_rot[:, 0] + tx, -ps * V_rot[:, 1] + ty], axis=1)
+    return px, ps
+
+
+def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_script: Path, out_eye_png: Path) -> bool:
+    """Extract radial iris+sclera BGR profile around landmarks 468/473 and synthesize eye.png via eye_texture.py."""
+    if not eye_script.exists():
+        return False
+    H, W = bgr.shape[:2]
+    bins = np.linspace(0.20, 1.35, 9)
+    bgr_accum = np.zeros((len(bins) - 1, 3), dtype=np.float64)
+    w_accum = np.zeros(len(bins) - 1, dtype=np.float64)
+    bgr_f = bgr.astype(np.float64) / 255.0
+    yy, xx = np.mgrid[0:H, 0:W]
+    # Phase 20 likeness: sample ONLY inside the eye opening (MediaPipe eye contour). The old ring at 1.0-1.35 iris radii
+    # was mostly eyelid skin and lashes on a smiling (narrowed) eye; with that dark "sclera" as the reference the iris
+    # came out far too light. The sclera reference is now the bright visible white outside the iris.
+    contours = [[33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7],
+                [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249]]
+    sclera_px = []
+    for c_idx, ring in ((468, (469, 470, 471, 472)), (473, (474, 475, 476, 477))):
+        c = lms[c_idx, :2]
+        r_iris = float(np.median([np.linalg.norm(lms[ri, :2] - c) for ri in ring]))
+        if not np.isfinite(r_iris) or r_iris < 3.0:
+            continue
+        cont = next((np.round(lms[ci, :2]).astype(np.int32) for ci in contours
+                     if cv2.pointPolygonTest(np.round(lms[ci, :2]).astype(np.float32), (float(c[0]), float(c[1])), False) >= 0), None)
+        x0, x1 = max(0, int(c[0] - 2.6 * r_iris)), min(W, int(c[0] + 2.6 * r_iris) + 1)
+        y0, y1 = max(0, int(c[1] - 1.6 * r_iris)), min(H, int(c[1] + 1.6 * r_iris) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        ap = np.zeros((H, W), np.uint8)
+        if cont is not None:
+            cv2.fillPoly(ap, [cont], 1)
+            ap = cv2.erode(ap, np.ones((3, 3), np.uint8))       # drop the lash line itself
+        else:
+            ap[y0:y1, x0:x1] = 1
+        apm = ap[y0:y1, x0:x1].astype(bool)
+        rr = np.hypot(xx[y0:y1, x0:x1] - c[0], yy[y0:y1, x0:x1] - c[1]) / max(r_iris, 1e-4)
+        patch = bgr_f[y0:y1, x0:x1]
+        lum = patch.mean(axis=2)
+        for bi in range(len(bins) - 1):
+            if bins[bi] >= 1.0:
+                continue
+            m = (rr >= bins[bi]) & (rr < bins[bi + 1]) & apm & (lum < np.percentile(lum[apm], 97) if apm.any() else True)   # no specular
+            if m.sum() >= 4:
+                bgr_accum[bi] += np.median(patch[m], axis=0)
+                w_accum[bi] += 1.0
+        ms = apm & (rr > 1.12)
+        if ms.sum() >= 6:
+            vals = patch[ms]
+            l = vals.mean(axis=1)
+            sclera_px.append(np.median(vals[l >= np.percentile(l, 50)], axis=0))   # the brighter half: white, not lash shadow
+    if not sclera_px:
+        return False
+    scl = np.median(np.array(sclera_px), axis=0)
+    for bi in range(len(bins) - 1):
+        if bins[bi] >= 1.0:
+            bgr_accum[bi] = scl; w_accum[bi] = 1.0
+    if np.any(w_accum == 0):
+        return False
+    prof_bgr = bgr_accum / w_accum[:, None]
+    prof_path = out_eye_png.parent / "iris_profile.json"
+    prof_path.write_text(json.dumps({"bins": bins.tolist(), "bgr": prof_bgr.tolist()}, indent=2))
+    try:
+        # iris_gain 0.75: the photo-relative iris read ~1.3x too light against the subject's photo in the camera-matched
+        # comparison (likeness_eval compare_front_camera.png)
+        rc = subprocess.run([sys.executable, str(eye_script), str(prof_path), str(out_eye_png), "0.78", "0.75"], check=False).returncode
+        return rc == 0 and out_eye_png.exists()
+    except Exception:
+        return False
+
+
+def project_frontal_uv_skin(
+    bgr: np.ndarray,
+    lms_px: np.ndarray,
+    V_posed: np.ndarray,
+    R_cam: np.ndarray,
+    scale: float,
+    tx: float,
+    ty: float,
+    uvs: np.ndarray,
+    tris_v: np.ndarray,
+    tris_vt: np.ndarray,
+    eyeball_set: set[int],
+    skin_neutral_path: Path,
+    out_skin_path: Path,
+    f_px: float = 1e6,
+    front_parsing: np.ndarray | None = None,
+    side_views: list[tuple[np.ndarray, np.ndarray | None, dict]] | None = None,
+):
+    """Project photo face RGB onto 2048x2048 FLAME UV space and blend seamlessly over tone-matched neutral skin."""
+    H_img, W_img = bgr.shape[:2]
+    rgb_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
+
+    # Posed vertices rotated & projected into image pixels (+Y down in image vs +Y up in FLAME!)
+    Vp = (R_cam @ V_posed.T).T
+    px_pts, _ = project_persp(Vp, scale, f_px, tx, ty)
+    px_x, px_y, px_z = px_pts[:, 0], px_pts[:, 1], Vp[:, 2]
+
+    # Build exclusion polygon mask on photo so brows, open mouth interior/teeth, and eyes aren't baked into albedo!
+    keep_photo = np.ones((H_img, W_img), dtype=np.float32)
+    # 1) Mouth inner opening (if mouth slightly open/smiling) + whole inner lip cavity
+    inner_mouth = np.round(lms_px[[78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95], :2]).astype(np.int32)
+    cv2.fillPoly(keep_photo, [inner_mouth], 0.0)
+    # 2) Eye apertures (palpebral fissures + lids margin)
+    eye_L = np.round(lms_px[[33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7], :2]).astype(np.int32)
+    eye_R = np.round(lms_px[[263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249], :2]).astype(np.int32)
+    cv2.fillPoly(keep_photo, [eye_L], 0.0)
+    cv2.fillPoly(keep_photo, [eye_R], 0.0)
+    # the lash line and lid margin around the opening are dark too (they baked as rings): grow the openings,
+    # and the inner mouth (teeth) slightly. These exclusions are HARD (re-applied after the feather below).
+    iod0 = float(np.linalg.norm(lms_px[33, :2] - lms_px[263, :2]))
+    hard = np.zeros((H_img, W_img), dtype=np.uint8)
+    cv2.fillPoly(hard, [eye_L, eye_R], 1)
+    hard = cv2.dilate(hard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(iod0 * 0.075)) | 1,) * 2))
+    mouth_hard = np.zeros((H_img, W_img), dtype=np.uint8)
+    cv2.fillPoly(mouth_hard, [inner_mouth], 1)
+    mouth_hard = cv2.dilate(mouth_hard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(iod0 * 0.03)) | 1,) * 2))
+    hard |= mouth_hard
+    # 3) Eyebrow ribbons (dilated slightly so 3D brow hairs sit on clean skin, not double dark brows!)
+    brow_L = np.round(lms_px[[70, 63, 105, 66, 107, 55, 65, 52, 53, 46], :2]).astype(np.int32)
+    brow_R = np.round(lms_px[[300, 293, 334, 296, 336, 285, 295, 282, 283, 276], :2]).astype(np.int32)
+    brow_mask = np.zeros((H_img, W_img), dtype=np.uint8)
+    cv2.fillPoly(brow_mask, [brow_L], 255)
+    cv2.fillPoly(brow_mask, [brow_R], 255)
+    iod = float(np.linalg.norm(lms_px[33, :2] - lms_px[263, :2]))
+    k_dil = max(3, int(round(iod * 0.055)) | 1)
+    brow_mask = cv2.dilate(brow_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil)))
+    keep_photo = np.minimum(keep_photo, 1.0 - (brow_mask.astype(np.float32) / 255.0))
+    # 4) Exclude photo pixels above the forehead top / hairline so bangs/hair never bake onto scalp UV
+    y_hair_cut = float(lms_px[10, 1]) - 0.04 * iod
+    yy = np.arange(H_img, dtype=np.float32)[:, None]
+    forehead_keep = np.clip((yy - (y_hair_cut - 0.10 * iod)) / max(4.0, 0.14 * iod), 0.0, 1.0)
+    keep_photo *= forehead_keep
+    if front_parsing is not None and front_parsing.shape[:2] == (H_img, W_img):
+        # BiSeNet keep: 1 skin, 10 nose, 11 mouth, 12/13 lips; zero hair(17), hat(18), bg(0), cloth(16), glasses(6)
+        bmask = np.isin(front_parsing, [1, 10, 12, 13]).astype(np.float32)   # not 11: the mouth interior (teeth) is not skin
+        bmask = cv2.erode(bmask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        keep_photo *= bmask
+    keep_photo = cv2.GaussianBlur(keep_photo, (0, 0), max(1.5, iod * 0.025))
+    keep_photo[hard.astype(bool)] = 0.0        # the feather never leaks back into eyes / lashes / mouth interior
+
+    if DEBUG_STAGES:
+        dbg = (bgr.astype(np.float32) * (0.25 + 0.75 * keep_photo[..., None])).astype(np.uint8)
+        cv2.imwrite(str(out_skin_path.parent / "stage_keep_photo.jpg"), dbg)
+    # Measure robust skin reference color from cheeks & forehead (BGR -> Lab)
+    cheek_idx = [50, 280, 101, 330, 118, 347, 151, 9]
+    cheek_samples = []
+    r_p = max(2, int(round(iod * 0.02)))
+    for idx in cheek_idx:
+        cx, cy = int(round(lms_px[idx, 0])), int(round(lms_px[idx, 1]))
+        patch = rgb_img[max(0, cy - r_p):min(H_img, cy + r_p + 1), max(0, cx - r_p):min(W_img, cx + r_p + 1)]
+        if patch.size > 0:
+            cheek_samples.append(patch.reshape(-1, 3))
+    cheek_rgb_med = np.median(np.vstack(cheek_samples), axis=0) if cheek_samples else np.array([185.0, 145.0, 125.0], dtype=np.float32)
+
+    # Load neutral base skin and Lab-harmonize its overall tone to match photo's skin tone
+    base_rgb = np.asarray(Image.open(skin_neutral_path).convert("RGB"), dtype=np.uint8)
+    base_lab = cv2.cvtColor(base_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    # Neutral base cheek UV sample center ~(0.36, 0.50) and (0.64, 0.50)
+    bh, bw = base_lab.shape[:2]
+    c_patch = np.concatenate([
+        base_lab[int(0.45 * bh):int(0.54 * bh), int(0.32 * bw):int(0.39 * bw)].reshape(-1, 3),
+        base_lab[int(0.45 * bh):int(0.54 * bh), int(0.61 * bw):int(0.68 * bw)].reshape(-1, 3),
+    ], axis=0)
+    base_cheek_lab = np.median(c_patch, axis=0)
+    photo_cheek_lab = cv2.cvtColor(np.clip(cheek_rgb_med[None, None, :], 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)[0, 0]
+
+    # Clamp Lab luminance gently so very bright/dark flash photos don't wash out or blacken the PBR skin
+    dL = np.clip(photo_cheek_lab[0] - base_cheek_lab[0], -42.0, 32.0)
+    da = np.clip(photo_cheek_lab[1] - base_cheek_lab[1], -14.0, 14.0)
+    db = np.clip(photo_cheek_lab[2] - base_cheek_lab[2], -18.0, 18.0)
+    matched_lab = base_lab.copy()
+    matched_lab[:, :, 0] = np.clip(matched_lab[:, :, 0] + dL, 28.0, 232.0)
+    matched_lab[:, :, 1] = np.clip(matched_lab[:, :, 1] + da, 0.0, 255.0)
+    matched_lab[:, :, 2] = np.clip(matched_lab[:, :, 2] + db, 0.0, 255.0)
+    matched_rgb = cv2.cvtColor(matched_lab.astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+
+    # Bake photo onto 1024x1024 UV canvas using triangle affine warps (crisp + ~0.25s!)
+    UV_SZ = 1024
+    uv_px = np.stack([uvs[:, 0] * UV_SZ, (1.0 - uvs[:, 1]) * UV_SZ], axis=1).astype(np.float32)
+    proj_uv = np.zeros((UV_SZ, UV_SZ, 3), dtype=np.float32)
+    proj_w = np.zeros((UV_SZ, UV_SZ), dtype=np.float32)
+
+    v0 = Vp[tris_v[:, 0]]
+    v1 = Vp[tris_v[:, 1]]
+    v2 = Vp[tris_v[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn_norm = np.linalg.norm(fn, axis=1, keepdims=True) + 1e-12
+    fn_z = (fn / fn_norm)[:, 2]
+    mean_z = (px_z[tris_v[:, 0]] + px_z[tris_v[:, 1]] + px_z[tris_v[:, 2]]) / 3.0
+    mean_y = (V_posed[tris_v[:, 0], 1] + V_posed[tris_v[:, 1], 1] + V_posed[tris_v[:, 2], 1]) / 3.0
+    mean_absx = np.abs(V_posed[tris_v[:, 0], 0] + V_posed[tris_v[:, 1], 0] + V_posed[tris_v[:, 2], 0]) / 3.0
+
+    for ti in range(len(tris_v)):
+        a, b, c = tris_v[ti]
+        if a in eyeball_set or b in eyeball_set or c in eyeball_set:
+            continue
+        # Only visible front facial region (skip rear scalp, ears, under-chin neck, and recessed inner nostrils)
+        if fn_z[ti] < 0.14 or mean_z[ti] < 0.006 or mean_y[ti] < -0.072 or mean_y[ti] > 0.095 or mean_absx[ti] > 0.072:
+            continue
+
+        src_tri = px_pts[tris_v[ti]].astype(np.float32)
+        dst_tri = uv_px[tris_vt[ti]].astype(np.float32)
+        if (src_tri[:, 0].min() < 2 or src_tri[:, 0].max() >= W_img - 2 or
+                src_tri[:, 1].min() < 2 or src_tri[:, 1].max() >= H_img - 2):
+            continue
+
+        x0, y0, w_box, h_box = cv2.boundingRect(dst_tri)
+        if w_box <= 1 or h_box <= 1 or x0 < 0 or y0 < 0 or x0 + w_box > UV_SZ or y0 + h_box > UV_SZ:
+            continue
+        sx0, sy0, sw, sh = cv2.boundingRect(src_tri)
+        if sw <= 1 or sh <= 1:
+            continue
+
+        src_local = src_tri - np.array([[sx0, sy0]], dtype=np.float32)
+        dst_local = dst_tri - np.array([[x0, y0]], dtype=np.float32)
+        M = cv2.getAffineTransform(src_local, dst_local)
+        patch_rgb = rgb_img[sy0:sy0 + sh, sx0:sx0 + sw]
+        patch_k = keep_photo[sy0:sy0 + sh, sx0:sx0 + sw]
+        w_rgb = cv2.warpAffine(patch_rgb, M, (w_box, h_box), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+        w_k = cv2.warpAffine(patch_k, M, (w_box, h_box), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+        tri_mask = np.zeros((h_box, w_box), dtype=np.float32)
+        cv2.fillConvexPoly(tri_mask, np.round(dst_local).astype(np.int32), 1.0)
+        conf = tri_mask * w_k * float(np.clip((fn_z[ti] - 0.12) / 0.30, 0.0, 1.0))
+
+        cur_w = proj_w[y0:y0 + h_box, x0:x0 + w_box]
+        take = conf > cur_w
+        proj_w[y0:y0 + h_box, x0:x0 + w_box][take] = conf[take]
+        proj_uv[y0:y0 + h_box, x0:x0 + w_box][take] = w_rgb[take]
+
+    # Optional side-view BiSeNet skin blend for cheeks/jaw/temple regions seen poorly from front
+    if side_views:
+        for sbgr, sparse, spts in side_views:
+            if sbgr is None or not spts or "nasion" not in spts or "chin_bottom" not in spts and "menton" not in spts:
+                continue
+            s_rgb = cv2.cvtColor(sbgr, cv2.COLOR_BGR2RGB).astype(np.float32)
+            sH, sW = sbgr.shape[:2]
+            # Fit 2D scale/offset + yaw sign using nasion, pronasale, menton/chin_bottom, tragus
+            p_nas = spts.get("nasion")
+            p_tip = spts.get("pronasale")
+            p_chin = spts.get("menton") or spts.get("pogonion")
+            p_trag = spts.get("tragus")
+            if not (p_nas and p_tip and p_chin):
+                continue
+            facing = -1.0 if (p_tip[0] < p_nas[0]) else 1.0  # -1 facing left (-X in image -> yaw -85 deg)
+            yaw_rad = np.radians(82.0 * facing)
+            Rs = np.array([[np.cos(yaw_rad), 0.0, np.sin(yaw_rad)], [0.0, 1.0, 0.0], [-np.sin(yaw_rad), 0.0, np.cos(yaw_rad)]])
+            Vps = (Rs @ V_posed.T).T
+            # Match vertical distance nasion(27)->menton(8) & X position of tragus/tip
+            # Find posed iBUG points via mesh bounding landmarks
+            v_span_y = max(0.05, float(V_posed[:, 1].max() - V_posed[:, 1].min()))
+            h_2d = abs(float(p_chin[1]) - float(p_nas[1]))
+            s_sc = h_2d / 0.118
+            v_nas = Rs @ np.array([0.0, 0.024, 0.052])
+            s_tx = float(p_nas[0]) - s_sc * v_nas[0]
+            s_ty = float(p_nas[1]) + s_sc * v_nas[1]
+            s_px = np.stack([s_sc * Vps[:, 0] + s_tx, -s_sc * Vps[:, 1] + s_ty], axis=1).astype(np.float32)
+            s_keep = np.ones((sH, sW), dtype=np.float32)
+            if sparse is not None and sparse.shape[:2] == (sH, sW):
+                s_keep = np.isin(sparse, [1, 10, 7, 8]).astype(np.float32)
+                s_keep = cv2.GaussianBlur(s_keep, (0, 0), 3.0)
+            s_v0, s_v1, s_v2 = Vps[tris_v[:, 0]], Vps[tris_v[:, 1]], Vps[tris_v[:, 2]]
+            s_fn = np.cross(s_v1 - s_v0, s_v2 - s_v0)
+            s_fnz = (s_fn / (np.linalg.norm(s_fn, axis=1, keepdims=True) + 1e-12))[:, 2]
+            for ti in range(len(tris_v)):
+                if s_fnz[ti] < 0.45 or fn_z[ti] > 0.35 or mean_absx[ti] < 0.036 or mean_y[ti] < -0.075 or mean_y[ti] > 0.085:
+                    continue
+                a, b, c = tris_v[ti]
+                if a in eyeball_set or b in eyeball_set or c in eyeball_set:
+                    continue
+                src_t = s_px[tris_v[ti]].astype(np.float32)
+                dst_t = uv_px[tris_vt[ti]].astype(np.float32)
+                if src_t[:, 0].min() < 2 or src_t[:, 0].max() >= sW - 2 or src_t[:, 1].min() < 2 or src_t[:, 1].max() >= sH - 2:
+                    continue
+                x0, y0, wb, hb = cv2.boundingRect(dst_t)
+                sx0, sy0, sw, sh = cv2.boundingRect(src_t)
+                if wb <= 1 or hb <= 1 or sw <= 1 or sh <= 1 or x0 < 0 or y0 < 0 or x0 + wb > UV_SZ or y0 + hb > UV_SZ:
+                    continue
+                M = cv2.getAffineTransform(src_t - np.array([[sx0, sy0]], dtype=np.float32), dst_t - np.array([[x0, y0]], dtype=np.float32))
+                w_rgb = cv2.warpAffine(s_rgb[sy0:sy0 + sh, sx0:sx0 + sw], M, (wb, hb), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+                w_k = cv2.warpAffine(s_keep[sy0:sy0 + sh, sx0:sx0 + sw], M, (wb, hb), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                tmask = np.zeros((hb, wb), dtype=np.float32)
+                cv2.fillConvexPoly(tmask, np.round(dst_t - np.array([[x0, y0]], dtype=np.float32)).astype(np.int32), 1.0)
+                conf = tmask * w_k * float(np.clip((s_fnz[ti] - 0.35) / 0.45, 0.0, 1.0)) * 0.65
+                cur_w = proj_w[y0:y0 + hb, x0:x0 + wb]
+                take = conf > cur_w
+                proj_w[y0:y0 + hb, x0:x0 + wb][take] = conf[take]
+                proj_uv[y0:y0 + hb, x0:x0 + wb][take] = w_rgb[take]
+
+    matched_1024 = cv2.resize(matched_rgb, (UV_SZ, UV_SZ), interpolation=cv2.INTER_AREA)
+    if DEBUG_STAGES:
+        cv2.imwrite(str(out_skin_path.parent / "stage_uv_proj.png"), cv2.cvtColor(np.clip(proj_uv, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
+        cv2.imwrite(str(out_skin_path.parent / "stage_uv_weight.png"), (np.clip(proj_w, 0, 1) * 255).astype(np.uint8))
+    # Diffuse valid photo texels smoothly into small UV crevices (nose wings, mouth corners) so no flat patches show
+    valid_m = proj_w > 0.35       # a texel must be properly observed (0.08 let feathered lash / iris pixels in)
+    delighted = matched_1024.copy()
+    if valid_m.sum() > 500:
+        w0_f = valid_m.astype(np.float32)
+        filled_uv = proj_uv * w0_f[:, :, None]
+        fine_num = gaussian_filter(filled_uv, sigma=(3.0, 3.0, 0.0))
+        fine_den = gaussian_filter(w0_f, sigma=3.0)[:, :, None]
+        # Fill tiny UV crevices (< 4 px wide) from neighbors, wider masked regions gently fall back to matched_1024
+        blend_hole = np.clip(fine_den / 0.15, 0.0, 1.0)
+        # larger unobserved patches (nose wings / sill / columella face away from the front camera) were filled
+        # with the neutral base skin -> pale flat blotches. Fill them from the subject's own nearest observed skin
+        # (multi-scale normalised convolution, push-pull style); the base skin is used only far from any observation.
+        coarse = matched_1024.copy()
+        got = np.zeros(w0_f.shape, np.float32)
+        for sig in (40.0, 16.0, 6.0):
+            num_s = gaussian_filter(filled_uv, sigma=(sig, sig, 0.0))
+            den_s = gaussian_filter(w0_f, sigma=sig)[:, :, None]
+            ok_s = np.clip(den_s[:, :, 0] / 0.05, 0.0, 1.0)
+            coarse = coarse * (1.0 - ok_s[:, :, None]) + (num_s / np.maximum(den_s, 1e-4)) * ok_s[:, :, None]
+            got = np.maximum(got, ok_s)
+        hole_fill = np.where(fine_den > 1e-3, (fine_num / np.maximum(fine_den, 1e-3)) * blend_hole + coarse * (1.0 - blend_hole), coarse)
+        proj_filled = np.where(valid_m[:, :, None], proj_uv, hole_fill)
+
+        cov_w = np.clip(np.maximum(w0_f, np.clip(fine_den[:, :, 0] * 1.5, 0.0, 1.0)), 0.0, 1.0)
+        num = gaussian_filter(proj_filled * cov_w[:, :, None], sigma=(28.0, 28.0, 0.0))
+        den = np.maximum(gaussian_filter(cov_w, sigma=28.0), 1e-4)[:, :, None]
+        local_low = num / den
+        base_low = gaussian_filter(matched_1024, sigma=(28.0, 28.0, 0.0))
+        delighted = np.clip(proj_filled - 0.55 * (local_low - base_low), 0.0, 255.0)
+        # Phase 20 likeness: frequency-separated bake. A smiling photo's mid-frequency shading (raised-cheek bulges under
+        # the eyes, deep nasolabial shadows, lid-crease shadows) reads as eye bags and age on a neutral head. Keep the
+        # fine detail (pores, freckles, moles) fully, only ~30 % of the mid band, and rebuild the broad tone from the
+        # smoothed skin colour; the lips keep their own mid band (their colour shape is identity).
+        f_hi = gaussian_filter(proj_filled, sigma=(2.0, 2.0, 0.0))
+        f_mid = gaussian_filter(proj_filled, sigma=(14.0, 14.0, 0.0))
+        tone = local_low - 0.55 * (local_low - base_low)
+        lip_uv = uv_region_mask(uvs, tris_v, tris_vt, ("Upper lip", "Lower lip"), UV_SZ)
+        mid_keep = 0.30 + 0.70 * gaussian_filter(lip_uv, 4.0)[:, :, None]
+        hi_band = proj_filled - f_hi
+        mid_band = f_hi - f_mid
+        low_band = f_mid - local_low
+        nl_uv = gaussian_filter(uv_region_mask(uvs, tris_v, tris_vt, ("Nasolabial",), UV_SZ), 6.0)[:, :, None]
+        hi_keep = 1.0 - 0.55 * nl_uv          # smile creases beside the nose are expression, not identity
+        # eyelids / sockets: the excluded lash line is filled from darker lid-crease shading -> keep mostly the skin tone
+        lid_uv = gaussian_filter(uv_region_mask(uvs, tris_v, tris_vt, ("Upper eyelid", "Lower eyelid", "Eye socket"), UV_SZ), 5.0)[:, :, None]
+        low_band = low_band * (1.0 - 0.7 * lid_uv)
+        mid_keep = mid_keep * (1.0 - 0.6 * lid_uv)
+        delighted = np.clip(tone + 0.45 * low_band + mid_keep * mid_band + hi_keep * hi_band, 0.0, 255.0)
+        proj_w = np.maximum(proj_w, np.clip(fine_den[:, :, 0] * 0.85, 0.0, 1.0))
+
+    # Erode slightly then feather with smooth UV elliptical face mask so forehead/temple/nose borders vanish smoothly
+    w_clip = np.clip(proj_w, 0.0, 1.0)
+    w_eroded = cv2.erode(w_clip, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    blend_1024 = cv2.GaussianBlur(w_eroded, (0, 0), 11.0)
+    yy_u, xx_u = np.mgrid[0:UV_SZ, 0:UV_SZ].astype(np.float32) / float(UV_SZ)
+    ell = ((xx_u - 0.50) / 0.195) ** 2 + ((yy_u - 0.52) / 0.225) ** 2
+    uv_ell = np.clip(1.0 - np.clip((ell - 0.65) / 0.40, 0.0, 1.0), 0.0, 1.0)
+    blend_1024 = cv2.GaussianBlur(blend_1024 * uv_ell, (0, 0), 6.0)
+    delighted_2048 = cv2.resize(delighted, (bw, bh), interpolation=cv2.INTER_CUBIC)
+    blend_2048 = cv2.resize(blend_1024, (bw, bh), interpolation=cv2.INTER_LINEAR)[:, :, None]
+    final_rgb = matched_rgb * (1.0 - blend_2048) + delighted_2048 * blend_2048
+    # Phase 20 micro detail: the colour bake runs at 1024 and is upsampled, but the photo resolves more than that on the
+    # face (pores, freckles, fine lines). Bake the photo's fine detail (high-pass, ~1.6 photo px) directly at atlas
+    # resolution and add it where the photo observed the skin; damped on the lids and beside the nose (expression lines).
+    hp_src = rgb_img - cv2.GaussianBlur(rgb_img, (0, 0), 1.6)
+    uv_hp = np.stack([uvs[:, 0] * bw, (1.0 - uvs[:, 1]) * bh], axis=1).astype(np.float32)
+    hp_uv = np.zeros((bh, bw, 3), np.float32)
+    hp_w = np.zeros((bh, bw), np.float32)
+    for ti in range(len(tris_v)):
+        a, b, c = tris_v[ti]
+        if a in eyeball_set or b in eyeball_set or c in eyeball_set:
+            continue
+        if fn_z[ti] < 0.25 or mean_z[ti] < 0.006 or mean_y[ti] < -0.072 or mean_y[ti] > 0.095 or mean_absx[ti] > 0.072:
+            continue
+        src_tri = px_pts[tris_v[ti]].astype(np.float32)
+        dst_tri = uv_hp[tris_vt[ti]].astype(np.float32)
+        if src_tri[:, 0].min() < 2 or src_tri[:, 0].max() >= W_img - 2 or src_tri[:, 1].min() < 2 or src_tri[:, 1].max() >= H_img - 2:
+            continue
+        x0, y0, w_box, h_box = cv2.boundingRect(dst_tri)
+        sx0, sy0, sw, sh = cv2.boundingRect(src_tri)
+        if w_box <= 1 or h_box <= 1 or sw <= 1 or sh <= 1 or x0 < 0 or y0 < 0 or x0 + w_box > bw or y0 + h_box > bh:
+            continue
+        M = cv2.getAffineTransform(src_tri - np.float32([[sx0, sy0]]), dst_tri - np.float32([[x0, y0]]))
+        w_rgb = cv2.warpAffine(hp_src[sy0:sy0 + sh, sx0:sx0 + sw], M, (w_box, h_box), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+        w_k = cv2.warpAffine(keep_photo[sy0:sy0 + sh, sx0:sx0 + sw], M, (w_box, h_box), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        tri_mask = np.zeros((h_box, w_box), np.float32)
+        cv2.fillConvexPoly(tri_mask, np.round(dst_tri - np.float32([[x0, y0]])).astype(np.int32), 1.0)
+        conf = tri_mask * w_k * float(np.clip((fn_z[ti] - 0.25) / 0.35, 0.0, 1.0))
+        take = conf > hp_w[y0:y0 + h_box, x0:x0 + w_box]
+        hp_w[y0:y0 + h_box, x0:x0 + w_box][take] = conf[take]
+        hp_uv[y0:y0 + h_box, x0:x0 + w_box][take] = w_rgb[take]
+    hp_gain = np.clip((hp_w - 0.35) / 0.4, 0.0, 1.0)
+    damp = 1.0 - 0.7 * cv2.resize(gaussian_filter(uv_region_mask(uvs, tris_v, tris_vt, ("Upper eyelid", "Lower eyelid", "Eye socket", "Nasolabial"), 512), 2.0), (bw, bh))
+    final_rgb = final_rgb + 0.9 * hp_uv * (hp_gain * damp)[:, :, None] * blend_2048
+    if DEBUG_STAGES:
+        cv2.imwrite(str(out_skin_path.parent / "stage_hp_detail.png"), np.clip(128 + 2.0 * hp_uv[..., ::-1], 0, 255).astype(np.uint8))
+    out_skin_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.clip(np.round(final_rgb), 0, 255).astype(np.uint8)).save(out_skin_path)
+
+    # Extract Iris RGB, Brow Eumelanin, and Hair Eumelanin/Pheomelanin priors
+    iris_pts = []
+    for c0, ring in ((468, (469, 470, 471, 472)), (473, (474, 475, 476, 477))):
+        for r_i in ring:
+            p = 0.5 * (lms_px[c0, :2] + lms_px[r_i, :2])
+            ix, iy = int(round(p[0])), int(round(p[1]))
+            if 1 <= ix < W_img - 1 and 1 <= iy < H_img - 1:
+                iris_pts.append(rgb_img[iy - 1:iy + 2, ix - 1:ix + 2].reshape(-1, 3))
+    if iris_pts:
+        ir = np.median(np.vstack(iris_pts), axis=0) / 255.0
+        # Normalize tint around 1.0 while keeping iris hue (hazel/blue/green/brown)
+        ir_mean = max(float(ir.mean()), 0.08)
+        iris_tint = np.clip((ir / ir_mean) * np.array([1.0, 0.98, 0.95]), 0.55, 1.38).tolist()
+        iris_bright = float(np.clip(0.55 + 0.95 * ir_mean, 0.62, 1.05))
+    else:
+        iris_tint = [1.0, 1.0, 1.0]
+        iris_bright = 0.80
+
+    # Brow darkness sample inside left/right brow polygon
+    bm_bin = (brow_mask > 128)
+    if bm_bin.sum() > 20:
+        brow_rgb = np.percentile(rgb_img[bm_bin], 10, axis=0) / 255.0   # the hairs, not the skin between them
+        brow_l = float(brow_rgb @ np.array([0.2126, 0.7152, 0.0722]))
+        brow_eu = float(np.clip(9.2 - brow_l * 10.5, 2.2, 8.8))
+    else:
+        brow_eu = 6.4
+
+    # Crown hair sample just above forehead landmark 10
+    fh = lms_px[10, :2]
+    chin = lms_px[152, :2]
+    up_vec = fh - chin
+    crown_pt = fh + up_vec * 0.24
+    hx, hy = int(round(crown_pt[0])), int(round(crown_pt[1]))
+    hr = max(4, int(round(iod * 0.10)))
+    hpatch = rgb_img[max(0, hy - hr):min(H_img, hy + hr), max(0, hx - hr):min(W_img, hx + hr)]
+    if hpatch.size > 30:
+        h_rgb = np.median(hpatch.reshape(-1, 3), axis=0) / 255.0
+        h_l = float(h_rgb @ np.array([0.2126, 0.7152, 0.0722]))
+        hair_eu = float(np.clip(10.0 - h_l * 12.0, 1.2, 9.5))
+        warmth = float(max(0.0, (h_rgb[0] - h_rgb[2]) / max(h_l, 0.05)))
+        hair_pheo = float(np.clip(0.20 + warmth * 1.4, 0.15, 2.1))
+    else:
+        hair_eu, hair_pheo = 7.5, 0.35
+
+    return iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo
+
+
+def rodrigues(rv: np.ndarray) -> np.ndarray:
+    R, _ = cv2.Rodrigues(rv.astype(np.float64))
+    return R
+
+
+def detect_photo_only(front_path: Path, out_dir: Path) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bgr, lms, _, err = detect_face(front_path)
+    if bgr is None:
+        return {"ok": False, "error": err}
+    h_img, w_img = bgr.shape[:2]
+    pts68 = lms[MP_TO_IBUG68, :2].tolist()
+    meta = {
+        "ok": True,
+        "front_photo": str(front_path.resolve()),
+        "img_width": int(w_img),
+        "img_height": int(h_img),
+        "landmarks_68_px": [[float(x), float(y)] for x, y in pts68],
+    }
+    with open(out_dir / "detect_meta.json", "w") as f:
+        json.dump(meta, f, indent=2)
+    print(json.dumps(meta, indent=2))
+    return meta
+
+
+DEBUG_STAGES = bool(int(__import__("os").environ.get("FB_PHOTO_DEBUG", "0")))
+RBF_CAP_M = float(__import__("os").environ.get("FB_RBF_CAP_MM", "0")) / 1000.0   # 0 disables the landmark warp
+
+
+def write_flame_obj(path: Path, V: np.ndarray, F: np.ndarray) -> None:
+    with open(path, "w") as f:
+        for v in V:
+            f.write(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}\n")
+        for t in F:
+            f.write(f"f {t[0] + 1} {t[1] + 1} {t[2] + 1}\n")
+
+
+def write_obj_like(path: Path, V: np.ndarray) -> None:
+    """the studio head topology (NEUTRAL_OBJ) with new vertex positions"""
+    lines, vi = [], 0
+    for line in open(NEUTRAL_OBJ):
+        if line.startswith("v "):
+            lines.append(f"v {V[vi][0]:.6f} {V[vi][1]:.6f} {V[vi][2]:.6f}\n"); vi += 1
+        elif not line.startswith("mtllib") and not line.startswith("usemtl"):
+            lines.append(line)
+    path.write_text("".join(lines))
+
+
+def uv_region_mask(uvs, tris_v, tris_vt, names, size) -> np.ndarray:
+    """UV-space mask (size x size, float 0/1) of the studio-head triangles in the given anatomical regions"""
+    regp = Path(__file__).resolve().parents[1] / "assets/heads/neutral_studio_regions.json"
+    m = np.zeros((size, size), np.float32)
+    if not regp.exists():
+        return m
+    reg = json.load(open(regp))
+    ids = [reg["names"].index(n) for n in names if n in reg["names"]]
+    vr = np.asarray(reg["vertex_region"])
+    sel = np.isin(vr[tris_v[:, 0]], ids)
+    uv_px = np.stack([uvs[:, 0] * size, (1.0 - uvs[:, 1]) * size], axis=1)
+    for t in np.nonzero(sel)[0]:
+        cv2.fillConvexPoly(m, np.round(uv_px[tris_vt[t]]).astype(np.int32), 1.0)
+    return m
+
+
+def appearance_hints(alignment_dir, al_views: dict, front_bgr: np.ndarray, front_parse, iod_px: float) -> dict:
+    """Hair colour / highlights from every parsed hair pixel of every view, a hairstyle hint from the back and side
+    silhouettes, and brow thickness / fullness from the parsed front brows (Phase 20 likeness)."""
+    out = {}
+    if alignment_dir is None:
+        return out
+    hair_px, views = [], {}
+    for name, v in al_views.items():
+        try:
+            img = cv2.imread(str(alignment_dir / v["image"]))
+            lab = np.array(Image.open(alignment_dir / v["parsing"]))
+            lab = lab[..., 0] if lab.ndim == 3 else lab
+        except Exception:
+            continue
+        if img is None or lab.shape[:2] != img.shape[:2]:
+            continue
+        views[name] = (img, lab, v.get("points", {}))
+        m = cv2.erode((lab == 17).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        if m.sum() > 500:
+            px = img[m][:, ::-1].astype(np.float64) / 255.0
+            hair_px.append(px[np.random.default_rng(0).choice(len(px), min(len(px), 40000), replace=False)])
+    if hair_px:
+        px = np.concatenate(hair_px)
+        lum = px @ np.array([0.2126, 0.7152, 0.0722])
+        px, lum = px[(lum > np.percentile(lum, 5)) & (lum < np.percentile(lum, 97))], lum[(lum > np.percentile(lum, 5)) & (lum < np.percentile(lum, 97))]
+        base = np.median(px, axis=0)
+        bl = float(base @ np.array([0.2126, 0.7152, 0.0722]))
+        out["hair_eumelanin"] = float(np.clip(10.0 - bl * 12.0, 1.2, 9.5))
+        warm = (px[:, 0] - px[:, 2]) / np.maximum(lum, 0.03)
+        out["hair_pheomelanin"] = float(np.clip(0.20 + float(np.median(warm)) * 1.4, 0.15, 2.1))
+        hl = warm > np.percentile(warm, 50) + 0.35          # clearly redder than the typical strand: highlights
+        frac = float(hl.mean())
+        if frac > 0.05:
+            hpx = np.median(px[hl], axis=0)
+            out["hair_highlight_fraction"] = float(np.clip(frac, 0.0, 0.6))
+            # lighter than the base by their measured luminance ratio (the absolute mapping put auburn strands at near-black)
+            hl_l = float(hpx @ np.array([0.2126, 0.7152, 0.0722]))
+            out["hair_highlight_eumelanin"] = float(np.clip(out["hair_eumelanin"] - 3.0 * (hl_l / max(bl, 0.02) - 1.0) - 1.5, 2.0, 8.0))
+            out["hair_highlight_pheomelanin"] = float(np.clip(0.2 + float(np.median(warm[hl])) * 1.4, 0.3, 3.0))
+    # hairstyle hint from the side views (BiSeNet parses only a crop around the head, so the back view rarely shows the
+    # tail): hair continuing well below the earlobe as a narrow band = tied (ponytail); as a wide sheet = loose long;
+    # ending above the earlobe in every side view = short. No confident evidence = no hint (the app keeps the style).
+    votes = []
+    for name in ("left", "right"):
+        if name not in views:
+            continue
+        img, lab, pts = views[name]
+        if "ear_bottom" not in pts or "glabella" not in pts:
+            continue
+        hair = lab == 17
+        ys = np.nonzero(hair.any(axis=1))[0]
+        if len(ys) < 50:
+            continue
+        eb = int(pts["ear_bottom"]["y"])
+        head_w = float(hair[int(pts["glabella"]["y"])].sum()) or 1.0
+        below = [hair[y].sum() for y in range(eb + int(0.1 * head_w), ys.max() + 1)]
+        ext = (ys.max() - eb) / head_w
+        if ys.max() < eb:
+            votes.append("pixie_short")
+        elif ext > 0.25 and below and float(np.median(below)) < 0.35 * head_w:
+            votes.append("ponytail_low")
+        elif ext > 0.25 and below and float(np.median(below)) > 0.7 * head_w:
+            votes.append("long_straight_layered")
+        out.setdefault("hair_side_evidence", []).append({"view": name, "extent_below_ear_over_head": float(ext),
+                                                         "median_width_below_over_head": float(np.median(below) / head_w) if below else 0.0})
+    if votes and all(v == votes[0] for v in votes):
+        out["hair_style_hint"] = votes[0]
+    # brows: vertical thickness of the parsed brows relative to the eye span; fullness from their contrast to skin
+    if front_parse is not None and front_parse.shape[:2] == front_bgr.shape[:2]:
+        th = []
+        for cls in (2, 3):
+            m = front_parse == cls
+            cols = np.nonzero(m.any(axis=0))[0]
+            if len(cols) > 10:
+                th.append(float(np.median([m[:, c].sum() for c in cols[len(cols) // 5: -len(cols) // 5 or None]])))
+        if th:
+            ratio = float(np.mean(th)) / max(iod_px, 1.0)
+            out["brow_thickness"] = float(np.clip(0.96 * ratio / 0.050, 0.55, 1.7))   # 0.050 IOD ~ the generator's default band
+            out["brow_thickness_over_iod"] = ratio
+            brow = np.isin(front_parse, [2, 3]); skin = front_parse == 1
+            if brow.sum() > 50 and skin.sum() > 500:
+                g = cv2.cvtColor(front_bgr, cv2.COLOR_BGR2GRAY).astype(np.float64) / 255.0
+                contrast = float(np.median(g[skin]) - np.percentile(g[brow], 30))
+                out["brow_density"] = float(np.clip(0.9 + contrast * 2.2, 0.8, 1.9))
+    return out
+
+
+def build_side_targets(side_views_data, F) -> list:
+    """Side-view fit targets from the Photo Workspace (alignment.json points + BiSeNet parsing): facing direction, the
+    named profile points (px) and the face's forward contour per image row (the profile silhouette)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import photo_points as pp
+    out = []
+    for k, (sbgr, sparse, spts) in enumerate(side_views_data):
+        if sparse is None or not all(n in spts for n in ("nasion", "pronasale", "menton")):
+            continue
+        face = np.isin(sparse, pp.FACE)
+        facing = "right" if spts["pronasale"][0] > spts.get("tragus", (spts["nasion"][0] - 1, 0))[0] else "left"
+        dirn = 1 if facing == "right" else -1
+        fr = pp._rows_front(face, dirn)
+        ok = ~np.isnan(fr)
+        if ok.sum() < 50:
+            continue
+        rows = np.nonzero(ok)[0].astype(np.float64)
+        h = abs(spts["menton"][1] - spts["nasion"][1])
+        y_lo = spts.get("glabella", spts["nasion"])[1] - 0.15 * h
+        y_hi = spts["menton"][1] - 0.03 * h
+        out.append({"name": f"side{k}", "facing": facing, "pts": {n: np.asarray(v, dtype=np.float64) for n, v in spts.items()},
+                    "rows": rows, "front": fr[ok], "y_lo": y_lo, "y_hi": y_hi, "w_curve": 0.55, "ear": ""})
+    return out
+
+
+def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
+                 gender: str, out_dir: Path, landmarks_json: Path | None = None,
+                 alignment_dir: Path | None = None) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    al_views = {}
+    front_parse = None
+    side_views_data: list[tuple[np.ndarray, np.ndarray | None, dict]] = []
+    if alignment_dir is not None and (alignment_dir / "alignment.json").exists():
+        try:
+            al = json.load(open(alignment_dir / "alignment.json"))
+            al_views = al.get("views", {})
+            fv = al_views.get("front", {})
+            if (front_path is None or not front_path.is_file()) and fv.get("image"):
+                cand = alignment_dir / fv["image"]
+                if cand.is_file():
+                    front_path = cand
+            if fv.get("parsing") and (alignment_dir / fv["parsing"]).exists():
+                pm = np.array(Image.open(alignment_dir / fv["parsing"]))
+                front_parse = pm[..., 0] if pm.ndim == 3 else pm
+            for sname in ("left", "right"):
+                sv = al_views.get(sname)
+                if not sv or not sv.get("image"):
+                    continue
+                img_p = alignment_dir / sv["image"]
+                if not img_p.exists():
+                    continue
+                sbgr = cv2.imread(str(img_p))
+                sparse = None
+                if sv.get("parsing") and (alignment_dir / sv["parsing"]).exists():
+                    pm = np.array(Image.open(alignment_dir / sv["parsing"]))
+                    sparse = pm[..., 0] if pm.ndim == 3 else pm
+                spts = {k: (float(pt["x"]), float(pt["y"])) for k, pt in sv.get("points", {}).items() if "x" in pt and "y" in pt}
+                if sbgr is not None:
+                    side_views_data.append((sbgr, sparse, spts))
+                if sname == "left" and left_path is None:
+                    left_path = img_p
+                if sname == "right" and right_path is None:
+                    right_path = img_p
+        except Exception as e:
+            print(f"Warning: ignoring invalid alignment.json ({e})", file=sys.stderr)
+
+    bgr, lms, bs, err = detect_face(front_path) if front_path is not None else (None, None, None, "Missing --front image")
+    if bgr is None:
+        err_res = {"ok": False, "error": err}
+        print(json.dumps(err_res, indent=2), file=sys.stderr)
+        return err_res
+
+    install_chumpy_shim()
+    import pickle
+    model_name = {"male": "male_model.pkl", "female": "female_model.pkl"}.get(gender, "generic_model.pkl")
+    fd = pickle.load(open(flame_model(model_name), "rb"), encoding="latin1")
+    vt = np.asarray(fd["v_template"], dtype=np.float64)
+    sd = np.asarray(fd["shapedirs"], dtype=np.float64)
+    N_PC = min(50, sd.shape[2])
+    S50 = sd[:, :, :N_PC]
+    E15 = sd[:, :, 300:315]
+    F = np.asarray(fd["f"], dtype=np.int32)
+
+    # Also compute generic template delta if fitting with generic model so we can express shape_pc cleanly
+    gen_fd = fd if model_name == "generic_model.pkl" else pickle.load(open(flame_model("generic_model.pkl"), "rb"), encoding="latin1")
+    vt_gen = np.asarray(gen_fd["v_template"], dtype=np.float64)
+
+    lm_emb = np.load(LMK_EMB, allow_pickle=True, encoding="latin1").item()
+    lmk_f = np.asarray(lm_emb["full_lmk_faces_idx"]).reshape(-1).astype(np.int64)
+    lmk_b = np.asarray(lm_emb["full_lmk_bary_coords"]).reshape(-1, 3)
+
+    # Barycentric landmark linear system: (68, 3), (68, 3, 50), (68, 3, 15)
+    L_T = np.einsum("lk,lkc->lc", lmk_b, vt[F[lmk_f]])
+    L_S = np.einsum("lk,lkcj->lcj", lmk_b, S50[F[lmk_f]])
+    L_E = np.einsum("lk,lkcj->lcj", lmk_b, E15[F[lmk_f]])
+
+    obs2d = lms[MP_TO_IBUG68, :2].copy()  # (68, 2)
+    fv_pts = al_views.get("front", {}).get("points", {})
+    if len(fv_pts) >= 68 and not (landmarks_json is not None and landmarks_json.exists()):
+        try:
+            pts = np.array([[float(fv_pts[str(i)]["x"]), float(fv_pts[str(i)]["y"])] for i in range(68)], dtype=np.float64)
+            if pts.shape == (68, 2):
+                obs2d = pts
+                lms[MP_TO_IBUG68, :2] = obs2d
+        except Exception:
+            pass
+    if landmarks_json is not None and landmarks_json.exists():
+        try:
+            lj = json.load(open(landmarks_json, "r"))
+            pts = np.asarray(lj.get("landmarks_68_px", []), dtype=np.float64)
+            if pts.shape == (68, 2):
+                obs2d = pts.copy()
+                lms[MP_TO_IBUG68, :2] = obs2d
+        except Exception as e:
+            print(f"Warning: ignoring invalid --landmarks-json ({e})", file=sys.stderr)
+    # Interior landmarks weighted higher than jaw contour
+    w_lmk = np.ones(68, dtype=np.float64)
+    w_lmk[:17] = 0.65   # jaw contour
+    w_lmk[27:36] = 1.45 # nose
+    w_lmk[36:48] = 1.35 # eyes
+    w_lmk[48:68] = 1.15 # lips
+
+    # Collect multi-view Z-depth & cranial aspect constraints from side/back points when present
+    side_ratios = []  # (nose_z_ratio, chin_z_ratio)
+    for _, _, spts in side_views_data:
+        if all(k in spts for k in ("nasion", "pronasale", "tragus", "menton")):
+            fh = max(1e-3, abs(spts["nasion"][1] - spts["menton"][1]))
+            sgn = -1.0 if spts["pronasale"][0] < spts["tragus"][0] else 1.0
+            rn = sgn * (spts["pronasale"][0] - spts["tragus"][0]) / fh
+            rc = sgn * (spts["pogonion"][0] - spts["tragus"][0]) / fh if "pogonion" in spts else sgn * (spts["menton"][0] - spts["tragus"][0]) / fh
+            if 0.45 < rn < 1.35:
+                side_ratios.append((rn, rc))
+    back_wh = None
+    bv = al_views.get("back", {}).get("points", {})
+    if all(k in bv for k in ("skull_l", "skull_r", "apex", "nape_l")):
+        bw_px = abs(bv["skull_r"]["x"] - bv["skull_l"]["x"])
+        bh_px = abs(bv["nape_l"]["y"] - bv["apex"]["y"])
+        if 0.45 < bw_px / max(bh_px, 1e-3) < 1.25:
+            back_wh = bw_px / max(bh_px, 1e-3)
+
+    # Initial pose from outer eye span & mean eye center + portrait focal length
+    H_img, W_img = bgr.shape[:2]
+    iod_px = float(np.linalg.norm(obs2d[45] - obs2d[36]))
+    iod_3d = float(np.linalg.norm(L_T[45] - L_T[36]))
+    s0 = iod_px / max(iod_3d, 1e-4)
+    f0 = 2.5 * float(max(H_img, W_img))
+    log_f0 = float(np.log(f0))
+    c2d = obs2d[27:48].mean(axis=0)
+    c3d = L_T[27:48].mean(axis=0)
+    tx0 = c2d[0] - s0 * c3d[0]
+    ty0 = c2d[1] + s0 * c3d[1]
+
+    # Stage 1: Rigid Pose only (6 DoF: log_s, rv[3], tx, ty)
+    def res_pose(p):
+        sc = np.exp(p[0])
+        R = rodrigues(p[1:4])
+        X = (R @ L_T.T).T
+        px, _ = project_persp(X, sc, f0, p[4], p[5])
+        return ((px - obs2d) * w_lmk[:, None]).ravel()
+
+    p0 = np.array([np.log(s0), 0.0, 0.0, 0.0, tx0, ty0], dtype=np.float64)
+    sol_pose = least_squares(res_pose, p0, method="lm", max_nfev=80)
+
+    expr_prior_reg = 0.040 * iod_px
+    shape_reg = 0.022 * iod_px
+
+    # Stage 2: Joint Pose (6) + Perspective Focal log_f (1) + Identity beta (N_PC=50) + Temp Expression psi (15)
+    idx_b0 = 7
+    idx_e0 = idx_b0 + N_PC
+    total_q = idx_e0 + 15
+
+    def res_joint(q):
+        sc = np.exp(q[0])
+        R = rodrigues(q[1:4])
+        tx, ty = q[4], q[5]
+        f_px = float(np.exp(q[6]))
+        beta = q[idx_b0:idx_e0]
+        psi = q[idx_e0:total_q]
+        L3 = L_T + L_S @ beta + L_E @ psi
+        X = (R @ L3.T).T
+        px, _ = project_persp(X, sc, f_px, tx, ty)
+        data_err = ((px - obs2d) * w_lmk[:, None]).ravel()
+        reg_b = shape_reg * beta
+        reg_e = expr_prior_reg * psi
+        reg_f = np.array([0.25 * iod_px * (q[6] - log_f0)], dtype=np.float64)
+        extra = []
+        if side_ratios:
+            fh3 = max(0.05, float(L3[27, 1] - L3[8, 1]))
+            tragus_z = 0.5 * (L3[0, 2] + L3[16, 2])
+            rn3 = (L3[30, 2] - tragus_z) / fh3
+            rc3 = (L3[8, 2] - tragus_z) / fh3
+            for rn, rc in side_ratios:
+                extra.extend([0.35 * iod_px * (rn3 - rn), 0.25 * iod_px * (rc3 - rc)])
+        if back_wh is not None:
+            jw3 = max(0.06, float(L3[16, 0] - L3[0, 0]))
+            fh3 = max(0.05, float(L3[27, 1] - L3[8, 1]) * 1.45)
+            extra.append(0.20 * iod_px * ((jw3 / fh3) - back_wh))
+        return np.concatenate([data_err, reg_b, reg_e, reg_f, np.asarray(extra, dtype=np.float64)])
+
+    q0 = np.zeros(total_q, dtype=np.float64)
+    q0[:6] = sol_pose.x
+    q0[6] = log_f0
+    lb = np.full(total_q, -np.inf)
+    ub = np.full(total_q, np.inf)
+    lb[6], ub[6] = log_f0 - 0.65, log_f0 + 0.65
+    lb[idx_b0:idx_e0], ub[idx_b0:idx_e0] = -3.4, 3.4
+    lb[idx_e0:total_q], ub[idx_e0:total_q] = -3.5, 3.5
+    sol = least_squares(res_joint, q0, bounds=(lb, ub), max_nfev=95)
+    qx = sol.x.copy()
+
+    # Stage 2b (Phase 20 likeness): joint multi-view fit. The front photo alone cannot see depth (nose projection,
+    # forehead slope, lip and chin position): the side photos constrain it directly. One shared identity (beta) is fit
+    # to the front 68 landmarks AND, per side view, its semantic profile points (nasion, nose tip, nose base, lips,
+    # chin, ear) and its whole profile silhouette (FLAME midline vs the photo's parsed face contour), each side view
+    # with its own orthographic camera and its own (small) expression.
+    mv_report = {}
+    side_fits = build_side_targets(side_views_data, F) if side_views_data else []
+    if side_fits:
+        mid_idx = np.nonzero((np.abs(vt[:, 0]) < 0.0015) & (vt[:, 2] > L_T[0, 2]) & (vt[:, 1] > L_T[8, 1] - 0.004) & (vt[:, 1] < L_T[27, 1] + 0.055))[0]
+        # keep only the outer profile: a midline vertex hidden behind another within +-3 mm height (lip interior) is dropped
+        mz = vt[mid_idx]
+        keep = [i for i, v in enumerate(mz) if not np.any((np.abs(mz[:, 1] - v[1]) < 0.003) & (mz[:, 2] > v[2] + 0.004))]
+        mid_idx = mid_idx[keep]
+        E10 = E15[:, :, :10]
+        ear_idx = {}
+        for side_name in ("left_ear", "right_ear"):
+            ids = np.asarray(pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")[side_name])
+            P0 = vt[ids]
+            band = np.abs(P0[:, 1] - np.median(P0[:, 1])) < 0.25 * (P0[:, 1].max() - P0[:, 1].min())
+            ear_idx[side_name] = {"ear_top": int(ids[np.argmax(P0[:, 1])]), "ear_bottom": int(ids[np.argmin(P0[:, 1])]),
+                                  "tragus": int(ids[band][np.argmax(P0[band, 2])]), "x": float(P0[:, 0].mean())}
+        for sf in side_fits:   # the visible ear: a profile facing right shows the subject's -x side (FLAME +x = subject's left)
+            want = -1.0 if sf["facing"] == "right" else 1.0
+            sf["ear"] = "left_ear" if np.sign(ear_idx["left_ear"]["x"]) == want else "right_ear"
+        PT_LMK = {"nasion": [27], "pronasale": [30], "subnasale": [33], "upper_lip": [51], "lower_lip": [57], "menton": [8], "stomion": [62, 66]}
+        n_side = 6 + 10
+        base = total_q
+
+        def side_geometry(beta_, psi_s):
+            L3 = L_T + L_S @ beta_ + L_E[:, :, :10] @ psi_s
+            M3 = vt[mid_idx] + S50[mid_idx] @ beta_ + E10[mid_idx] @ psi_s
+            return L3, M3
+
+        def side_residuals(q):
+            beta_ = q[idx_b0:idx_e0]
+            out = []
+            for k, sf in enumerate(side_fits):
+                o = base + k * n_side
+                R = rodrigues(q[o:o + 3])
+                s_, tx_, ty_ = np.exp(q[o + 3]), q[o + 4], q[o + 5]
+                psi_s = q[o + 6:o + 16]
+                L3, M3 = side_geometry(beta_, psi_s)
+                proj = lambda P: np.stack([s_ * (P @ R.T)[:, 0] + tx_, -s_ * (P @ R.T)[:, 1] + ty_], axis=1)
+                for name, ids in PT_LMK.items():
+                    if name in sf["pts"]:
+                        p = proj(L3[ids].mean(axis=0, keepdims=True))[0]
+                        out.extend(1.3 * (p - sf["pts"][name]))
+                ear = ear_idx[sf["ear"]]
+                for name in ("ear_top", "ear_bottom", "tragus"):
+                    if name in sf["pts"]:
+                        v = vt[ear[name]] + S50[ear[name]] @ beta_
+                        p = proj(v[None])[0]
+                        out.extend(0.5 * (p - sf["pts"][name]))
+                # profile silhouette: the projected midline against the parsed contour, inside the trusted rows
+                pm = proj(M3)
+                inr = (pm[:, 1] >= sf["y_lo"]) & (pm[:, 1] <= sf["y_hi"])
+                cx = np.interp(pm[:, 1], sf["rows"], sf["front"])
+                out.extend(np.where(inr, sf["w_curve"] * (pm[:, 0] - cx), 0.0))
+                out.extend(0.06 * iod_px * psi_s)
+                out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
+            return np.asarray(out, dtype=np.float64)
+
+        def res_mv(q):
+            return np.concatenate([res_joint(q[:total_q]), side_residuals(q)])
+
+        # per-side camera initialisation from the profile points (identity from stage 2)
+        qm = np.concatenate([qx, np.zeros(n_side * len(side_fits))])
+        L3s = L_T + L_S @ qx[idx_b0:idx_e0]
+        for k, sf in enumerate(side_fits):
+            o = base + k * n_side
+            yaw = np.pi / 2 if sf["facing"] == "right" else -np.pi / 2
+            qm[o:o + 3] = [0.0, yaw, 0.0]
+            R = rodrigues(qm[o:o + 3])
+            h3 = abs(L3s[27, 1] - L3s[8, 1])
+            hp = abs(sf["pts"]["nasion"][1] - sf["pts"]["menton"][1])
+            s_ = hp / max(h3, 1e-4)
+            qm[o + 3] = np.log(s_)
+            a = (L3s[27] @ R.T)
+            qm[o + 4] = sf["pts"]["nasion"][0] - s_ * a[0]
+            qm[o + 5] = sf["pts"]["nasion"][1] + s_ * a[1]
+        # rigid side cameras first (identity fixed), then everything jointly
+        cam_mask = np.zeros(len(qm), bool)
+        for k in range(len(side_fits)):
+            cam_mask[base + k * n_side: base + k * n_side + 6] = True
+
+        def res_cam(c):
+            q = qm.copy(); q[cam_mask] = c
+            return side_residuals(q)
+        qm[cam_mask] = least_squares(res_cam, qm[cam_mask], loss="soft_l1", f_scale=6.0, max_nfev=200).x
+        lb2 = np.concatenate([lb, np.full(n_side * len(side_fits), -np.inf)])
+        ub2 = np.concatenate([ub, np.full(n_side * len(side_fits), np.inf)])
+        for k in range(len(side_fits)):
+            o = base + k * n_side
+            lb2[o + 6:o + 16], ub2[o + 6:o + 16] = -2.5, 2.5
+        qm = np.clip(qm, lb2 + 1e-9, ub2 - 1e-9)
+        r_before = side_residuals(qm)
+        solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220)
+        qx = solm.x[:total_q]
+        r_after = side_residuals(solm.x)
+        mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
+                     "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx))}
+        print("multi-view fit:", json.dumps(mv_report), file=sys.stderr)
+        # diagnostic overlays: fitted midline (blue) + model profile points (red) on each side photo vs targets (green)
+        for k, sf in enumerate(side_fits):
+            o = base + k * n_side
+            R = rodrigues(solm.x[o:o + 3]); s_, tx_, ty_ = np.exp(solm.x[o + 3]), solm.x[o + 4], solm.x[o + 5]
+            L3, M3 = side_geometry(solm.x[idx_b0:idx_e0], solm.x[o + 6:o + 16])
+            proj = lambda P: np.stack([s_ * (P @ R.T)[:, 0] + tx_, -s_ * (P @ R.T)[:, 1] + ty_], axis=1)
+            img = side_views_data[k][0].copy()
+            for y, x in zip(sf["rows"].astype(int), sf["front"].astype(int)):
+                cv2.circle(img, (x, y), 2, (0, 255, 0), -1)
+            pm = proj(M3)
+            order = np.argsort(pm[:, 1])
+            cv2.polylines(img, [pm[order].astype(np.int32)], False, (255, 80, 0), 3)
+            for name, ids in PT_LMK.items():
+                if name in sf["pts"]:
+                    p = proj(L3[ids].mean(axis=0, keepdims=True))[0]
+                    cv2.circle(img, (int(p[0]), int(p[1])), 9, (0, 0, 255), 3)
+                    cv2.circle(img, (int(sf["pts"][name][0]), int(sf["pts"][name][1])), 6, (0, 255, 0), -1)
+            cv2.imwrite(str(out_dir / f"mv_fit_{sf['name']}.png"), img)
+
+    sc = float(np.exp(qx[0]))
+    R_cam = rodrigues(qx[1:4])
+    tx, ty = float(qx[4]), float(qx[5])
+    f_px = float(np.exp(qx[6]))
+    beta = qx[idx_b0:idx_e0]
+    psi = qx[idx_e0:total_q]
+
+    # Measure raw FLAME landmark RMS
+    L3_fit = L_T + L_S @ beta + L_E @ psi
+    X_fit = (R_cam @ L3_fit.T).T
+    px_fit, ps_fit = project_persp(X_fit, sc, f_px, tx, ty)
+    rms_px_raw = float(np.sqrt(np.mean(np.sum((px_fit - obs2d) ** 2, axis=1))))
+
+    # Legacy fallback left_path depth hint if no alignment.json side points were provided
+    if not side_ratios and left_path and left_path.exists():
+        _, lms_l, _, _ = detect_face(left_path)
+        if lms_l is not None:
+            profile_span = abs(float(lms_l[4, 0] - lms_l[133, 0]))
+            eye_ear_span = max(1e-4, abs(float(lms_l[133, 0] - lms_l[234, 0])))
+            ratio_nose = profile_span / eye_ear_span
+            if 0.25 < ratio_nose < 0.70:
+                target_dz = np.clip((ratio_nose - 0.36) * 1.2, -1.5, 1.5)
+                beta[4] = np.clip(0.5 * beta[4] + 0.5 * target_dz, -3.0, 3.0)
+
+    # Reconstruct clean NEUTRAL-POSED identity 3D head (discard temporary expression psi!)
+    V_neutral_5023 = vt + S50 @ beta
+    V_posed_5023 = V_neutral_5023 + E15 @ psi
+
+    # the subject's FLAME meshes (neutral identity and the photo pose) for the scan-base Headshot wrap (scan_wrap.py)
+    np.save(out_dir / "flame_neutral.npy", V_neutral_5023.astype(np.float32))
+    np.save(out_dir / "flame_posed.npy", V_posed_5023.astype(np.float32))
+    if DEBUG_STAGES:
+        write_flame_obj(out_dir / "stage_flame_neutral.obj", V_neutral_5023, F)
+    op = np.load(TRANSFER_NPZ)
+    masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+    eyeball_set = set(masks["left_eyeball"].tolist()) | set(masks["right_eyeball"].tolist())
+    verts_f5 = np.asarray(op["verts_f5"], dtype=np.float64)
+
+    V_obj = verts_f5 + apply_transfer(V_neutral_5023 - verts_f5[:5023], op)
+    V_obj_posed = verts_f5 + apply_transfer(V_posed_5023 - verts_f5[:5023], op)
+
+    if DEBUG_STAGES:
+        write_obj_like(out_dir / "stage_transfer.obj", V_obj)
+    # Stage 3: Regularized 3D Gaussian RBF landmark warp on high-res mesh (< 10 px RMS, smooth profile falloff)
+    # Find FLAME transfer landmark coordinates on V_obj_posed matching L3_fit
+    L_n_5023 = np.einsum("lk,lkc->lc", lmk_b, V_neutral_5023[F[lmk_f]])
+    L_p_5023 = np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]])
+    err_2d = obs2d - px_fit  # (68, 2) px
+    dx_cam = err_2d[:, 0] / np.maximum(ps_fit, 1e-3)
+    dy_cam = -err_2d[:, 1] / np.maximum(ps_fit, 1e-3)
+    d3_cam = np.stack([dx_cam, dy_cam, np.zeros_like(dx_cam)], axis=1)
+    d3_lmk = (R_cam.T @ d3_cam.T).T
+    # Phase 20 likeness: only landmarks whose MediaPipe and FLAME meanings agree may pull the mesh (brows, nose bridge,
+    # eyes), by at most RBF_CAP_M. The jaw contour (2D silhouette vs fixed 3D points), the nostrils / alae (different
+    # anatomical points) and the mouth (the photo smiles; the head is neutral) are held at zero - forcing them widened the
+    # nose, blew up the nostrils, widened the mouth and dented the cheeks.
+    trust = np.zeros(68, bool)
+    trust[17:31] = True     # brows + nose bridge / tip line
+    trust[36:48] = True     # eyes
+    d3_lmk[~trust] = 0.0
+    d3_norm = np.linalg.norm(d3_lmk, axis=1, keepdims=True)
+    d3_lmk *= np.minimum(1.0, RBF_CAP_M / np.maximum(d3_norm, 1e-9))
+
+    sigma_rbf = 0.022
+    diff_ll = L_p_5023[:, None, :] - L_p_5023[None, :, :]
+    K_ll = np.exp(-np.sum(diff_ll ** 2, axis=2) / (2.0 * sigma_rbf ** 2))
+    W_rbf = np.linalg.solve(K_ll + 0.022 * np.eye(68), d3_lmk)
+
+    # Evaluate smoothly across facial vertices (taper to 0 away from facial landmarks; shift eyeballs rigidly)
+    face_ctr = L_p_5023.mean(axis=0)
+    dist_ctr = np.linalg.norm(V_obj_posed - face_ctr[None, :], axis=1)
+    face_w = np.clip((0.115 - dist_ctr) / 0.030, 0.0, 1.0)
+    diff_vl = V_obj_posed[:, None, :] - L_p_5023[None, :, :]
+    K_vl = np.exp(-np.sum(diff_vl ** 2, axis=2) / (2.0 * sigma_rbf ** 2))
+    delta_v = (K_vl @ W_rbf) * face_w[:, None]
+    dv_n = np.linalg.norm(delta_v, axis=1, keepdims=True)
+    delta_v *= np.minimum(1.0, RBF_CAP_M / np.maximum(dv_n, 1e-9))
+    for eye_idx in (op["eye_l_v"], op["eye_r_v"]):
+        eye_shift = delta_v[eye_idx].mean(axis=0)
+        delta_v[eye_idx] = eye_shift
+    V_obj += delta_v
+    V_obj_posed += delta_v
+
+    # Measure post-RBF landmark RMS using RBF evaluation at L_p_5023
+    L_warped = L_p_5023 + (K_ll @ W_rbf)
+    X_after = (R_cam @ L_warped.T).T
+    px_after, _ = project_persp(X_after, sc, f_px, tx, ty)
+    rms_px = float(np.sqrt(np.mean(np.sum((px_after - obs2d) ** 2, axis=1))))
+
+    # Write reconstructed head.obj, head.mtl, rig.json, eye.png, skin.png
+    head_obj = out_dir / "head.obj"
+    head_mtl = out_dir / "head.mtl"
+    rig_json = out_dir / "rig.json"
+    skin_png = out_dir / "skin.png"
+    eye_png = out_dir / "eye.png"
+
+    lines_out = []
+    vi = 0
+    with open(NEUTRAL_OBJ, "r") as f:
+        for line in f:
+            if line.startswith("mtllib "):
+                lines_out.append("mtllib head.mtl\n")
+            elif line.startswith("v "):
+                x, y, z = V_obj[vi]
+                lines_out.append(f"v {x:.6f} {y:.6f} {z:.6f}\n")
+                vi += 1
+            else:
+                lines_out.append(line)
+    head_obj.write_text("".join(lines_out))
+
+    eye_ok = sample_iris_profile_and_make_eye(bgr, lms, P13 / "pipeline/eye_texture.py", eye_png)
+    mtl_txt = (P13 / "assets/heads/neutral_studio_head.mtl").read_text()
+    mtl_txt = mtl_txt.replace("../skin/skin_neutral_base.png", "skin.png")
+    if eye_ok:
+        mtl_txt = mtl_txt.replace("map_Kd eye_face5_opushp.png", "map_Kd eye.png")
+    else:
+        eye_tex_abs = (P13 / "assets/heads/eye_face5_opushp.png").resolve().as_posix()
+        mtl_txt = mtl_txt.replace("map_Kd eye_face5_opushp.png", f"map_Kd {eye_tex_abs}")
+    head_mtl.write_text(mtl_txt)
+
+    rig = json.load(open(NEUTRAL_RIG))
+    rig["eye_rig"]["left"]["center"] = [float(v) for v in V_obj[op["eye_l_v"]].mean(axis=0)]
+    rig["eye_rig"]["right"]["center"] = [float(v) for v in V_obj[op["eye_r_v"]].mean(axis=0)]
+    with open(rig_json, "w") as f:
+        json.dump(rig, f)
+
+    # Project frontal + optional side skin & extract eye/brow/hair appearance
+    uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
+    iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo = project_frontal_uv_skin(
+        bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
+        f_px=f_px, front_parsing=front_parse, side_views=side_views_data
+    )
+
+    g_blend = -0.85 if gender == "male" else (0.85 if gender == "female" else 0.0)
+    shape_pc = beta[:24].tolist()
+
+    meta = {
+        "ok": True,
+        "head_obj": str(head_obj),
+        "rig_json": str(rig_json),
+        "skin_png": str(skin_png),
+        "eye_png": str(eye_png) if eye_ok else "",
+        "front_photo": str(front_path.resolve()),
+        "img_width": int(W_img),
+        "img_height": int(H_img),
+        "landmarks_68_px": [[float(x), float(y)] for x, y in obs2d],
+        "gender": gender,
+        "gender_blend": g_blend,
+        "shape_pc": [float(x) for x in shape_pc],
+        "iris_tint": [1.0, 1.0, 1.0] if eye_ok else [float(x) for x in iris_tint],
+        "iris_brightness": 0.90 if eye_ok else iris_bright,
+        "brow_eumelanin": brow_eu,
+        "hair_eumelanin": hair_eu,
+        "hair_pheomelanin": hair_pheo,
+        "lmk_rms_px_raw": rms_px_raw,
+        "lmk_rms_px": rms_px,
+        "iod_px": iod_px,
+        "focal_px": f_px,
+        "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
+        "multiview": mv_report,
+        "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
+        "expression_psi": [float(x) for x in psi],
+    }
+    hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px)
+    meta.update(hints)
+    with open(out_dir / "character_meta.json", "w") as f:
+        json.dump(meta, f, indent=2)
+    print(json.dumps(meta, indent=2))
+    return meta
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build neutral 3D character from headshot photo(s)")
+    ap.add_argument("--front", default="", help="Front portrait image path (.jpg/.png)")
+    ap.add_argument("--left", default="", help="Optional left profile photo")
+    ap.add_argument("--right", default="", help="Optional right profile photo")
+    ap.add_argument("--alignment-dir", default="", help="Optional Photo Workspace directory with alignment.json & *_parsing.png")
+    ap.add_argument("--gender", default="auto", choices=["auto", "female", "male"])
+    ap.add_argument("--landmarks-json", default="", help="Optional JSON overriding 68 2D landmarks")
+    ap.add_argument("--detect-only", action="store_true", help="Fast detection-only pass writing detect_meta.json")
+    ap.add_argument("--scan-detail", default="on", choices=["on", "off"],
+                    help="on: wrap the scanned base head (assets/third_party/scanstore_female_head) onto the subject and bake its "
+                         "skin micro-detail + normal map into the FLAME head (scan_wrap.py + scan_detail_bake.py, ~2 min)")
+    ap.add_argument("--ears", default="real", choices=["real", "flame"],
+                    help="real: replace FLAME's auricles with real-scan AE-SSM ears (real_ears.py, ~5 min); flame: keep FLAME's")
+    ap.add_argument("--out", required=True, help="Output directory")
+    args = ap.parse_args()
+
+    al_dir = Path(args.alignment_dir) if args.alignment_dir else None
+    front_p = Path(args.front) if args.front else None
+
+    if args.detect_only:
+        res = detect_photo_only(front_p, Path(args.out)) if front_p else {"ok": False, "error": "Missing --front"}
+        return 0 if res.get("ok") else 1
+
+    res = fit_photo_3d(
+        front_p,
+        Path(args.left) if args.left else None,
+        Path(args.right) if args.right else None,
+        args.gender,
+        Path(args.out),
+        Path(args.landmarks_json) if args.landmarks_json else None,
+        al_dir,
+    )
+    if res.get("ok") and args.ears == "real":
+        attach_real_ears(Path(args.out), front_p)
+    if res.get("ok") and args.scan_detail == "on":
+        bake_scan_detail(Path(args.out))
+    return 0 if res.get("ok") else 1
+
+
+def bake_scan_detail(out_dir: Path) -> None:
+    """Scan detail into the editable FLAME head: wrap the registered scan base onto this subject, then bake its fine
+    colour detail, normal map, roughness and specular into the FLAME head's UVs (FLAME topology kept). Skipped (and
+    recorded) when the scan or its FLAME registration is missing; a failure keeps the photo-only skin."""
+    import os
+    import shutil
+    import tempfile
+    tools = Path(__file__).resolve().parent
+    emb = tools.parent / "assets/third_party/scanstore_female_head/flame_embedding.npz"
+    meta_p = out_dir / "character_meta.json"
+    meta = json.loads(meta_p.read_text())
+    if not emb.exists():
+        meta["scan_detail"] = {"skipped": "no registered scan base (run scan_wrap.py prepare)"}
+        meta_p.write_text(json.dumps(meta, indent=2)); return
+    work = Path(tempfile.mkdtemp(prefix="scan_", dir=str(out_dir)))
+    # Both steps run memory-capped (pipeline/safe_run.sh: own cgroup, no swap): with the editor open, an uncapped
+    # wrap / bake pushed this 8 GB machine into swap thrash and froze the desktop. Over the cap only the step dies.
+    safe = tools / "safe_run.sh"
+    cap = [str(safe)] if safe.exists() and shutil.which("systemd-run") else []
+    why = {75: "not enough free memory (close other heavy apps)", 137: "stopped at its memory cap"}
+    rc = subprocess.run(cap + [sys.executable, str(tools / "scan_wrap.py"), "wrap", str(out_dir), str(work / "wrap")],
+                        check=False).returncode
+    if rc == 0:
+        rc = subprocess.run(cap + [sys.executable, str(tools / "scan_detail_bake.py"), str(out_dir), str(work / "wrap"), str(work / "baked")],
+                            check=False).returncode
+    ok = rc == 0
+    if ok:
+        for fn in ("skin.png", "skin_normal.png", "skin_rough.png", "skin_spec.png", "head.mtl", "scan_bake_report.json"):
+            os.replace(work / "baked" / fn, out_dir / fn)
+        meta = json.loads(meta_p.read_text())
+        meta["scan_detail"] = json.loads((out_dir / "scan_bake_report.json").read_text())
+    else:
+        meta["scan_detail"] = {"error": f"scan wrap / bake failed ({why.get(rc, f'exit {rc}')}); photo-only skin kept"}
+    meta_p.write_text(json.dumps(meta, indent=2))
+    shutil.rmtree(work, ignore_errors=True)
+    print("scan detail:", "ok" if ok else "failed", file=sys.stderr)
+
+
+def attach_real_ears(out_dir: Path, front_path: Path | None) -> None:
+    """Real-scan ears (pipeline/real_ears.py) on the built head, in place. Ear SHAPE: the AE-SSM mean ear by default, or a
+    subject fitted by the ear research code (CC_EAR_FIT=<subject id>).
+    A failure keeps the FLAME ears and is recorded in character_meta.json."""
+    import os
+    import tempfile
+    fit = os.environ.get("CC_EAR_FIT", "mean")          # "mean" (AE-SSM mean ear) or a subject id fitted by the ear research code
+    tmp = Path(tempfile.mkdtemp(prefix="ears_", dir=str(out_dir)))
+    rc = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "real_ears.py"), str(out_dir), str(tmp), "--fit", fit],
+                        check=False).returncode
+    meta_p = out_dir / "character_meta.json"
+    meta = json.loads(meta_p.read_text())
+    if rc == 0 and (tmp / "head.obj").exists():
+        for fn in ("head.obj", "rig.json", "ears_report.json"):
+            os.replace(tmp / fn, out_dir / fn)
+        meta["real_ears"] = json.loads((out_dir / "ears_report.json").read_text())
+    else:
+        meta["real_ears"] = {"error": f"real_ears.py exited {rc}; FLAME ears kept"}
+    meta_p.write_text(json.dumps(meta, indent=2))
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+    print("real ears:", "ok (" + fit + ")" if rc == 0 else "failed", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

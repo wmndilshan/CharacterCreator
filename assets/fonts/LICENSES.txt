@@ -1,0 +1,14 @@
+Font Licensing & Provenance for FaceBuilder Studio 12
+======================================================
+
+1. OpenSans-Regular.ttf, OpenSans-Semibold.ttf, OpenSans-Bold.ttf
+   Source: /usr/share/fonts/truetype/open-sans/ (Ubuntu package: fonts-open-sans)
+   Copyright: Copyright (c) 2010-2011, Google Corporation.
+   License: Apache License, Version 2.0
+   Redistribution permitted in source and binary forms under the Apache-2.0 License
+   (full text on Debian/Ubuntu: /usr/share/common-licenses/Apache-2.0).
+
+2. DejaVuSansMono.ttf
+   Source: /usr/share/fonts/truetype/dejavu/ (Ubuntu package: fonts-dejavu-core)
+   License: Bitstream Vera Fonts License + Arev Fonts License (permissive free software font license).
+   Notice preserved with binary font bundle.

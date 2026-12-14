@@ -1,0 +1,418 @@
+#version 330 core
+// ZD-ECN Biophysical Body Skin + Body Hair + Skin Micro-Details + Studio Activewear Shader (GL 3.3 Core)
+// Combines Donner & Jensen spectral chromophore LUT, Penner sphere pre-integrated SSS LUT,
+// rest-space triplanar Langer/pore micro-relief with LBS deformation gain & Toksvig GGX,
+// veins/moles/freckles/scars, Kajiya-Kay vellus & terminal body hair, and rest-space studio apparel.
+// BODY_FAST (interactive tier) = dominant-axis relief/pigment taps, SSS LUT on the key light only, one specular
+// lobe on key + rim, no Kajiya-Kay sheen (HD 2000: 27.6 -> see docs/phase14_body_report.md).
+
+in vec3 vPos;
+in vec3 vNrm;
+in vec3 vRestPos;
+in vec3 vRestNrm;
+in vec3 vR0;
+in vec3 vR1;
+in vec3 vR2;
+in vec4 vAttr;       // x=AO, y=meanCurvature(1/mm), z=ln(bloodRatio), w=ln(melaninRatio)
+in float vStretch;
+in vec4 vRegionMask; // x=arm, y=leg, z=chestAbdomen, w=backShoulder
+in vec3 vToCam;
+in float vWeightViz;
+uniform int uWeightViz;   // 1 = skin-weight heat map of the inspected joint
+uniform int uClay;        // neutral clay (form review, CC-style)
+
+out vec4 FragColor;
+
+uniform sampler2D uSssLut;     // Penner sphere pre-integrated SSS LUT
+uniform sampler2D uDetailTex;  // Voronoi Langer furrows + pores normal (xyz) + cavity (a)
+uniform sampler2D uPigmentTex; // r=hemoglobin mottling, g=freckles/melanin, b=subdermal veins, a=moles
+uniform sampler2D uChromLUT;   // Donner & Jensen spectral chromophore albedo LUT
+uniform sampler2D uHairPatchTex; // ZD-ECN anatomical follicle strands (r), patch mask (g), LEADR var (b), tilt (a)
+
+// Spectral & Material Controls
+uniform float uBaseCh;
+uniform float uChMin, uChLogSpan, uMelMin, uMelLogSpan;
+uniform float uMaxCurv;
+uniform float uDetailTileM;
+uniform float uExposure;
+
+uniform vec4 uSkinCtrlA;   // x: melaninShift, y: hemoglobinShift, z: suntan, w: syncToFaceStrength
+uniform vec4 uSkinCtrlB;   // x: microReliefStrength, y: stretchWrinkleGain, z: roughnessScale, w: oiliness
+uniform vec4 uSkinCtrlC;   // x: freckles, y: mottling, z: moles, w: veins
+uniform vec4 uSkinCtrlD;   // x: scarsStretchMarks, y: muscleDef, z: sssStrength, w: euPheoTint
+uniform vec3 uFaceSkinLinear;
+uniform vec3 uBodyBaseLinear; // chromophore-LUT albedo at the base tone (unused since the seam calibration)
+uniform vec2 uSeamChromo;     // body ln(blood ratio), ln(melanin ratio) at the FLAME neck seam
+uniform sampler2D uPhotoDetail; // high-pass photo skin patch cut from the head atlas neck (ratio / 2)
+uniform int uHasPhotoDetail;
+uniform int uHasSeamCol;
+uniform vec3 uSeamCol[12];    // atlas albedo of the FLAME neck's lowest ring per angle (linear)
+uniform vec2 uSeamAxis;       // neck axis (x, z) in the SMPL rest frame
+uniform float uPhotoTileM;    // physical size of the patch (m)
+uniform float uPhotoDetailStrength;
+
+// Body Hair Controls
+uniform vec4 uBodyHairA;   // x: globalDensity, y: armHair, z: legHair, w: chestHair
+uniform vec4 uBodyHairB;   // x: backHair, y: vellusSheen, z: hairMelanin, w: fiberCoarseness
+
+// Studio Apparel Controls (mode: 0=Activewear, 1=Minimal Swimwear, 2=Bare Skin, 3=Shorts/trunks only)
+uniform int uApparelMode;
+uniform vec3 uApparelColor;
+
+// Lighting (matched cleanly to face_pbr_fast)
+uniform vec3 uKeyDir;
+uniform vec3 uKeyColor;
+uniform vec3 uFillDir;
+uniform vec3 uFillColor;
+uniform vec3 uRimDir;
+uniform vec3 uRimColor;
+uniform float uAmbientStrength;
+
+const float PI = 3.14159265359;
+
+const float INV_PI = 0.318309886;
+vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
+                     float a2, float a2Oil, float kG, float NdotV, float F0,
+                     float wrapSSS, float oilMix, float poreSpecAO, float maxFresnel) {   // verbatim from face_pbr_fast.frag
+    vec3 H = normalize(V + L);
+    float rawNdotL = dot(N, L);
+    float NdotL = max(rawNdotL, 0.0);
+    float wrappedDiffuse = clamp((rawNdotL + wrapSSS) / (1.0 + wrapSSS), 0.0, 1.0);
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float d1 = NdotH2 * (a2 - 1.0) + 1.0;
+    float d2 = NdotH2 * (a2Oil - 1.0) + 1.0;
+    float omH = clamp(1.0 - max(dot(H, V), 0.0), 0.0, 1.0);
+    float om2 = omH * omH;
+    float F = min(maxFresnel, F0 + (1.0 - F0) * (om2 * om2 * omH));
+    float Gterm = 4.0 * (NdotV * (1.0 - kG) + kG) * (NdotL * (1.0 - kG) + kG);
+    float Dsum = (a2 / (d1 * d1)) * (1.0 - oilMix) + (a2Oil / (d2 * d2)) * oilMix;
+    float spec = (Dsum * INV_PI * F * NdotL * poreSpecAO) / max(Gterm, 1e-6);
+    vec3 diff = (1.0 - F) * (albedo * INV_PI) * wrappedDiffuse;
+    vec3 sss = vec3(1.0, 0.35, 0.22) * (max(0.0, wrappedDiffuse - NdotL) * wrapSSS * 0.48) * albedo;
+    return (diff + vec3(spec) + sss) * lightColor;
+}
+
+vec3 ACESFilm(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+float D_GGX(float ndh, float a2) {
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-6);
+}
+
+float V_SmithJoint(float ndv, float ndl, float a2) {
+    float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+vec4 triplanar(sampler2D t, vec3 p, vec3 w, float scale) {
+    return texture(t, p.zy * scale) * w.x
+         + texture(t, p.xz * scale) * w.y
+         + texture(t, p.xy * scale) * w.z;
+}
+
+// garments are laid out relative to the shaped rest skeleton (uniforms below), so they follow height and
+// proportion changes; no repeating weave pattern (it read as a checkerboard at body scale).
+uniform vec4 uGarmentJ0;   // x: neck joint y, y: spine3 y, z: pelvis y, w: knee y
+uniform vec4 uGarmentJ1;   // x: shoulder joint |x|, y: shoulder joint y, z: hip joint y, w: spine1 y
+
+float band(float x, float lo, float hi, float soft) {
+    return smoothstep(lo - soft, lo + soft, x) * (1.0 - smoothstep(hi - soft, hi + soft, x));
+}
+
+void evalStudioApparel(vec3 rp, out float mask, out vec3 clothColor, out float clothRough) {
+    mask = 0.0;
+    clothColor = uApparelColor;
+    clothRough = 0.80;
+    if (uApparelMode == 2) return;
+
+    float ay = rp.y;
+    float ax = abs(rp.x);
+    float neckY = uGarmentJ0.x, sp3Y = uGarmentJ0.y, pelY = uGarmentJ0.z, kneeY = uGarmentJ0.w;
+    float shX = uGarmentJ1.x, shY = uGarmentJ1.y, hipY = uGarmentJ1.z;
+    float armpitY = shY - 0.065;
+    const float sw = 0.004;    // edge softness (m)
+    if (uApparelMode == 0 || uApparelMode == 3) {
+        // fitted tank: smooth U neckline (lower in front), armholes tapering into 4-5 cm shoulder straps
+        float torsoW = (ay < armpitY) ? 0.26 : mix(0.150, 0.152, smoothstep(armpitY, shY + 0.03, ay));
+        float holeW = 0.114;   // straps start outside the FLAME neck flare (|x| <= 0.107 m) so its seam never crosses fabric
+        float u = clamp(ax / holeW, 0.0, 1.0);
+        float u4 = u * u * u * u;
+        float holeBottom = (rp.z > 0.0) ? (neckY - 0.135 + 0.11 * u4) : (neckY - 0.075 + 0.05 * u4);
+        float inHole = (1.0 - smoothstep(holeW - sw, holeW + sw, ax)) * smoothstep(holeBottom - sw, holeBottom + sw, ay);
+        float top = band(ay, pelY + 0.035, neckY + 0.06, sw) * (1.0 - smoothstep(torsoW - sw, torsoW + sw, ax)) * (1.0 - inHole);
+        // bike shorts: waistband just above the pelvis joint down to mid-thigh
+        float legY = mix(hipY, kneeY, 0.48);
+        float shorts = band(ay, legY, pelY + 0.06, sw) * (1.0 - smoothstep(0.26, 0.27, ax));
+        if (uApparelMode == 3) top = 0.0;
+        mask = clamp(max(top, shorts), 0.0, 1.0);
+        float isShorts = step(top, shorts - 0.01) + step(ay, pelY + 0.035);
+        clothColor = mix(uApparelColor, uApparelColor * 0.55, clamp(isShorts, 0.0, 1.0));
+        // stitched hems and waistband (slightly darker, smoother)
+        float hem = max(max(band(ay, pelY + 0.035, pelY + 0.048, 0.002), band(ay, legY, legY + 0.012, 0.002)),
+                        band(ay, pelY + 0.045, pelY + 0.06, 0.002) * isShorts);
+        clothColor *= 1.0 - 0.18 * hem;
+        clothRough = mix(0.82, 0.62, hem);
+    } else if (uApparelMode == 1) {
+        // bandeau + high-cut brief
+        float chestY = sp3Y + 0.25 * (neckY - sp3Y);
+        float topBand = band(ay, chestY - 0.065, chestY + 0.035, sw) * (1.0 - smoothstep(0.155 - sw, 0.155 + sw, ax))
+                      * step(ax, shX * 0.95) ;
+        float hipCurve = pelY + 0.015 - 0.02 * smoothstep(0.04, 0.17, ax);
+        float lowCurve = pelY - 0.145 + 0.105 * smoothstep(0.035, 0.17, ax);
+        float brief = band(ay, lowCurve, hipCurve, sw) * (1.0 - smoothstep(0.19, 0.20, ax));
+        mask = clamp(max(topBand, brief), 0.0, 1.0);
+        clothRough = 0.58;
+    }
+}
+
+void main() {
+    vec3 N = normalize(vNrm);
+    if (!gl_FrontFacing) N = -N;
+    vec3 Nr = normalize(vRestNrm);
+    vec3 V = normalize(vToCam);
+
+    float ao = clamp(vAttr.x, 0.08, 1.0);
+    float curv = clamp(vAttr.y / max(uMaxCurv, 1e-4), 0.0, 1.0);
+    vec3 w = pow(abs(Nr), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-5);
+
+    // 1. Rest-space triplanar micro-relief (Langer's furrows + pores) transported by LBS rotation
+    vec3 Nd = N;
+    float cavity = 0.0;
+    float toks = 0.0;
+    float sc = 1.0 / max(uDetailTileM, 0.01);
+#ifdef BODY_FAST
+    vec4 sx = (w.x > w.y && w.x > w.z) ? texture(uDetailTex, vRestPos.zy * sc)
+            : ((w.y > w.z) ? texture(uDetailTex, vRestPos.xz * sc) : texture(uDetailTex, vRestPos.xy * sc));
+    vec4 sy = sx, sz = sx;
+#else
+    vec4 sx = texture(uDetailTex, vRestPos.zy * sc);
+    vec4 sy = texture(uDetailTex, vRestPos.xz * sc);
+    vec4 sz = texture(uDetailTex, vRestPos.xy * sc);
+#endif
+    vec3 tx = sx.xyz * 2.0 - 1.0;
+    vec3 ty = sy.xyz * 2.0 - 1.0;
+    vec3 tz = sz.xyz * 2.0 - 1.0;
+    float lenAvg = length(tx) * w.x + length(ty) * w.y + length(tz) * w.z;
+    toks = clamp((1.0 - lenAvg) / max(lenAvg, 1e-3), 0.0, 1.0);
+
+    // Areal deformation coupling: compressed skin deepens micro-wrinkles & triggers slight dermal flush
+    float stretchGain = mix(1.0, clamp(1.0 / max(vStretch * vStretch, 1e-3), 0.5, 2.5), uSkinCtrlB.y);
+    float compFlush = clamp(1.0 - vStretch, 0.0, 0.45) * uSkinCtrlB.y;
+    float dg = uSkinCtrlB.x * stretchGain;
+    if (dg > 1e-3) {
+        tx.xy *= dg; ty.xy *= dg; tz.xy *= dg;
+        vec3 bx = vec3(tx.xy + Nr.zy, abs(tx.z) * Nr.x);
+        vec3 by = vec3(ty.xy + Nr.xz, abs(ty.z) * Nr.y);
+        vec3 bz = vec3(tz.xy + Nr.xy, abs(tz.z) * Nr.z);
+        vec3 nRestDetail = normalize(bx.zyx * w.x + by.xzy * w.y + bz.xyz * w.z);
+        vec3 dlt = nRestDetail - Nr;
+        Nd = normalize(N + vec3(dot(vR0, dlt), dot(vR1, dlt), dot(vR2, dlt)));
+    }
+    cavity = (sx.a * w.x + sy.a * w.y + sz.a * w.z) * uSkinCtrlB.x;
+
+    // Subtle muscle definition micro-shading along convexity & arm/torso/thigh zones
+    float muscMask = clamp(vRegionMask.x + vRegionMask.y + 0.8 * vRegionMask.z + 0.9 * vRegionMask.w, 0.0, 1.0);
+    float muscleAO = mix(1.0, clamp(0.86 + 0.24 * curv, 0.72, 1.12), uSkinCtrlD.y * muscMask);
+    ao *= muscleAO;
+
+    // 2. Donner & Jensen Spectral Chromophore Albedo + Mottling, Freckles, Veins, Moles & Scars
+#ifdef BODY_FAST
+    vec2 puv = (w.x > w.y && w.x > w.z) ? vRestPos.zy : ((w.y > w.z) ? vRestPos.xz : vRestPos.xy);
+    vec4 pg = texture(uPigmentTex, puv * (1.0 / 0.28));
+    vec4 pf = texture(uPigmentTex, puv * (1.0 / 0.11));
+#else
+    vec4 pg = triplanar(uPigmentTex, vRestPos, w, 1.0 / 0.28);
+    vec4 pf = triplanar(uPigmentTex, vRestPos, w, 1.0 / 0.11);
+#endif
+
+    float lnCh = vAttr.z + uSkinCtrlA.y * 0.9 + compFlush * 0.55 + uSkinCtrlC.y * 1.15 * (pg.r - 0.45);
+    float lnCm = vAttr.w + uSkinCtrlA.x * 1.1 + uSkinCtrlA.z * 0.65 * (vRegionMask.x + vRegionMask.y + 0.4 * vRegionMask.w)
+               + uSkinCtrlC.x * 1.35 * max(0.0, pf.g - 0.42);
+    float ch = clamp(uBaseCh * exp(lnCh), uChMin, 0.2);
+    vec2 cuv = vec2(log(max(ch, 1e-6) / uChMin) / uChLogSpan,
+                    log(clamp(exp(lnCm), uMelMin, 2.5) / uMelMin) / uMelLogSpan);
+    vec3 albedo = texture(uChromLUT, clamp(cuv, 0.0, 1.0)).rgb;
+
+    // Warm/cool eu-vs-pheomelanin balance
+    albedo *= vec3(1.0 + 0.08 * uSkinCtrlD.w, 1.0 - 0.02 * uSkinCtrlD.w, 1.0 - 0.06 * uSkinCtrlD.w);
+
+    // Phase 14 seam calibration: the ratio is taken against the body's OWN chromophores at the neck seam, so the body albedo
+    // equals the head atlas there exactly and regional variation (hands, knees, sun) is relative to the neck
+    if (uSkinCtrlA.w > 1e-3 && dot(uFaceSkinLinear, vec3(1.0)) > 0.02) {
+        float chS = clamp(uBaseCh * exp(uSeamChromo.x + uSkinCtrlA.y * 0.9), uChMin, 0.2);
+        vec2 suv = vec2(log(chS / uChMin) / uChLogSpan,
+                        log(clamp(exp(uSeamChromo.y + uSkinCtrlA.x * 1.1), uMelMin, 2.5) / uMelMin) / uMelLogSpan);
+        vec3 seamRef = texture(uChromLUT, clamp(suv, 0.0, 1.0)).rgb
+                     * vec3(1.0 + 0.08 * uSkinCtrlD.w, 1.0 - 0.02 * uSkinCtrlD.w, 1.0 - 0.06 * uSkinCtrlD.w);
+        vec3 ratio = clamp(uFaceSkinLinear / max(seamRef, vec3(0.02)), vec3(0.3), vec3(3.0));
+        // approaching the seam the per-angle ring colour replaces the neck mean, so the tone is continuous all around
+        if (uHasSeamCol == 1) {
+            float th = atan(vRestPos.x - uSeamAxis.x, vRestPos.z - uSeamAxis.y);
+            float fb = (th + 3.14159265) / 6.2831853 * 12.0 - 0.5;
+            int b0 = int(mod(floor(fb), 12.0)), b1 = int(mod(floor(fb) + 1.0, 12.0));
+            vec3 ring = mix(uSeamCol[b0], uSeamCol[b1], fract(fb));
+            float near = smoothstep(uGarmentJ0.x - 0.24, uGarmentJ0.x - 0.05, vRestPos.y)
+                       * (1.0 - smoothstep(0.11, 0.18, length(vRestPos.xz - uSeamAxis)));
+            ratio = mix(ratio, clamp(ring / max(seamRef, vec3(0.02)), vec3(0.3), vec3(3.0)), near);
+        }
+        albedo = mix(albedo, albedo * ratio, clamp(uSkinCtrlA.w, 0.0, 1.0));
+    }
+    // photographic micro-variation from the subject's own neck skin, tiled at its physical scale
+    if (uHasPhotoDetail == 1 && uPhotoDetailStrength > 1e-3) {
+        float ps = 1.0 / max(uPhotoTileM, 0.005);
+#ifdef BODY_FAST
+        vec3 pd = texture(uPhotoDetail, puv * ps).rgb;
+#else
+        vec3 pd = texture(uPhotoDetail, vRestPos.zy * ps).rgb * w.x + texture(uPhotoDetail, vRestPos.xz * ps).rgb * w.y
+                + texture(uPhotoDetail, vRestPos.xy * ps).rgb * w.z;
+#endif
+        albedo *= mix(vec3(1.0), pd * 2.0, uPhotoDetailStrength);
+    }
+
+    // Subcutaneous veins (blue-green venous branching weighted toward forearms, wrists, calves, ankles)
+    float veinDistal = clamp(vRegionMask.x * 0.85 + vRegionMask.y * 0.65 + 0.25, 0.0, 1.0);
+    float veinAmt = clamp(pg.b * uSkinCtrlC.w * veinDistal, 0.0, 0.55);
+    albedo = mix(albedo, albedo * vec3(0.68, 0.80, 0.89), veinAmt);
+
+    // Melanocytic nevi (scattered discrete moles)
+    float moleAmt = clamp((pf.a - 0.35) * 1.55 * uSkinCtrlC.z, 0.0, 0.85);
+    albedo = mix(albedo, albedo * vec3(0.28, 0.19, 0.15), moleAmt);
+
+    // Subtle hypertrophic scar / stretch-mark striae
+    float roughMod = 1.0;
+    if (uSkinCtrlD.x > 1e-3) {
+        float striae = pow(max(0.0, sin((vRestPos.x * 185.0 + sin(vRestPos.y * 28.0) * 1.8))), 6.0);
+        float flankZone = smoothstep(0.04, 0.14, abs(vRestPos.x)) * (1.0 - smoothstep(0.06, 0.22, abs(vRestPos.y + 0.16)));
+        float scarZone = striae * flankZone * uSkinCtrlD.x;
+        albedo = mix(albedo, albedo * vec3(1.18, 0.96, 0.96) + vec3(0.04, 0.02, 0.02), scarZone * 0.55);
+        roughMod = mix(1.0, 0.62, scarZone);
+    }
+
+    // the SMPL AO was baked with the (hidden) SMPL head and chin in place, which shades the neck base the head covers;
+    // keep body AO gentle so chest/shoulders/limbs stay consistent with the head lighting.
+    {
+        float seamNear = smoothstep(uGarmentJ0.x - 0.22, uGarmentJ0.x - 0.06, vRestPos.y)
+                       * (1.0 - smoothstep(0.11, 0.18, length(vRestPos.xz - uSeamAxis)));
+        ao = mix(1.0, ao, 0.58);
+        ao = mix(ao, max(ao, 0.97), seamNear);
+        cavity *= 1.0 - 0.65 * seamNear;
+    }
+    albedo *= 1.0 - 0.14 * cavity;
+
+    // 3. Studio Activewear / Apparel Mask first so clothed pixels skip body hair & LEADR work on HD 2000
+    float clothMask = 0.0;
+    vec3 clothColor = uApparelColor;
+    float clothRough = 0.78;
+    evalStudioApparel(vRestPos, clothMask, clothColor, clothRough);
+    float neckBlendClean = smoothstep(uGarmentJ0.x + 0.04, uGarmentJ0.x + 0.07, vRestPos.y);
+    clothMask *= (1.0 - neckBlendClean);
+
+    // 4. ZD-ECN Anatomical Body Hair Patch Layer (follicle strands + organic patch mask + scar/mole suppression)
+    float regDensity = vRegionMask.x * uBodyHairA.y
+                     + vRegionMask.y * uBodyHairA.z
+                     + vRegionMask.z * uBodyHairA.w
+                     + vRegionMask.w * uBodyHairB.x;
+    float bodyHairCov = clamp(uBodyHairA.x * regDensity, 0.0, 1.5);
+    float hairSpecBoost = 0.0;
+    float leadrVar = 0.0;
+    vec3 tHair = vec3(0.0, -0.94, 0.34);
+    float fiberMask = 0.0;
+    float hairFree = 1.0 - clamp(moleAmt * 0.85 + clamp(uSkinCtrlD.x * 0.6, 0.0, 0.9), 0.0, 1.0);
+    if (clothMask < 0.98 && (bodyHairCov > 1e-3 || uBodyHairB.y > 1e-3)) {
+        float hpScale = mix(16.0, 9.5, clamp(uBodyHairB.w, 0.0, 1.0));
+#ifdef BODY_FAST
+        vec4 hp = texture(uHairPatchTex, puv * hpScale);
+#else
+        vec4 hp = triplanar(uHairPatchTex, vRestPos, w, hpScale);
+#endif
+        float tiltRad = 0.36 + (hp.a - 0.5) * 0.55;
+        tHair = normalize((vec3(0.0, -0.95, 0.12) + cross(vec3(0.0, 0.0, 1.0), N) * 0.22) * cos(tiltRad) + N * sin(tiltRad));
+        float strands = hp.r * (0.45 + 0.75 * hp.g);
+        fiberMask = clamp(strands * bodyHairCov * hairFree, 0.0, 0.72);
+        vec3 hairTint = mix(vec3(0.46, 0.38, 0.30), vec3(0.035, 0.025, 0.020), clamp(uBodyHairB.z, 0.0, 1.0));
+        albedo = mix(albedo, hairTint * (0.42 + 0.58 * albedo), fiberMask * 0.68);
+        hairSpecBoost = fiberMask * 0.22 + uBodyHairB.y * 0.16 * hp.g * hairFree;
+        leadrVar = hp.b * 0.045 * clamp(uSkinCtrlB.x, 0.0, 1.5);
+    }
+
+    vec3 surfAlbedo = mix(albedo, clothColor, clothMask);
+    float sssMul = clamp(uSkinCtrlD.z, 0.0, 2.0) * (1.0 - clothMask);
+
+    // 5+6. Lighting: the face's studio model (face_pbr_fast evalLightStudio + fill/rim wrap + sheen + hemispheric ambient),
+    // term for term, so equal albedo and normal shade identically on both sides of the neck seam.
+    vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
+    float rScale = clamp(uSkinCtrlB.z * roughMod, 0.4, 1.8);
+    float roughness = mix(clamp(0.60 * rScale, 0.25, 0.92), clothRough, clothMask);
+    float ra = roughness * roughness;
+    float a2 = ra * ra + leadrVar * (1.0 - clothMask);
+    float a2Oil = max(0.0020, a2 * 0.28);
+    float rr1 = roughness + 1.0;
+    float kG = rr1 * rr1 * 0.125;
+    float NdotV = max(dot(Nd, V), 0.0);
+    float specScale = 0.21 * (1.0 - 0.80 * clothMask);
+    float F0 = 0.04 * specScale;
+    float wrapSSS = 0.32 * sssMul;
+    float oilMix = clamp(uSkinCtrlB.w * 0.5, 0.0, 0.6) * (1.0 - clothMask);
+    vec3 Lo = evalLightStudio(dirs[0], uKeyColor, Nd, V, surfAlbedo, a2, a2Oil, kG, NdotV, F0, wrapSSS, oilMix,
+                              1.0 - 0.55 * cavity, 0.20);
+    vec3 diffTerm = surfAlbedo * 0.318309886;
+    vec3 sssTint = vec3(1.0, 0.35, 0.22) * (wrapSSS * 0.48);
+    vec2 rawFR = vec2(dot(Nd, dirs[1]), dot(Nd, dirs[2]));
+    vec2 wrapFR = clamp((rawFR + vec2(wrapSSS)) / (1.0 + wrapSSS), 0.0, 1.0);
+    vec2 sssFR = max(vec2(0.0), wrapFR - max(rawFR, vec2(0.0)));
+    float omV = 1.0 - NdotV;
+    float sheen = F0 * 1.8 + omV * omV * omV * omV * 0.03 * specScale;
+    Lo += (diffTerm * wrapFR.x + sssTint * surfAlbedo * sssFR.x) * uFillColor
+        + (diffTerm * wrapFR.y + sssTint * surfAlbedo * sssFR.y + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+    float hemi = 0.5 * Nd.y + 0.5;
+    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * surfAlbedo * uAmbientStrength * ao;
+    vec3 color = ambient + Lo * ao;
+    vec3 spec = vec3(0.0);
+    float ndv = max(NdotV, 1e-4);
+
+    // Kajiya-Kay body hair / vellus grazing sheen (optimized for both Full and BODY_FAST)
+    if (hairSpecBoost > 1e-4 && clothMask < 0.5) {
+#ifdef BODY_FAST
+        float peach = pow(1.0 - ndv, 2.2) * (0.40 + 0.60 * max(dot(N, dirs[2]), 0.0));
+        float hairLobe = pow(max(0.0, 1.0 - abs(dot(tHair, normalize(dirs[0] + V)))), 12.0) * 0.18;
+        vec3 vellusCol = mix(vec3(0.86, 0.78, 0.70), vec3(0.42, 0.35, 0.28), clamp(uBodyHairB.z, 0.0, 1.0));
+        spec += (hairLobe + peach * 0.18) * hairSpecBoost * vellusCol;
+#else
+        float tdl = clamp(dot(tHair, dirs[0]), -0.98, 0.98);
+        float tdv = clamp(dot(tHair, V), -0.98, 0.98);
+        float sinTH = max(0.0, sqrt(1.0 - tdl * tdl) * sqrt(1.0 - tdv * tdv) - tdl * tdv);
+        float peach = pow(1.0 - ndv, 2.2) * (0.45 + 0.55 * max(dot(N, dirs[2]), 0.0));
+        vec3 vellusCol = mix(vec3(0.86, 0.78, 0.70), vec3(0.42, 0.35, 0.28), clamp(uBodyHairB.z, 0.0, 1.0));
+        spec += (pow(sinTH, 16.0) * 0.20 + peach * 0.18) * hairSpecBoost * vellusCol;
+#endif
+    }
+
+    color += spec * (1.0 - 0.55 * cavity) * ao;
+    color *= uExposure;
+
+    // Match face_pbr_fast ACES + sRGB curve
+    vec3 mapped = ACESFilm(color);
+    vec3 s1 = sqrt(clamp(mapped, 0.0, 1.0));
+    FragColor = vec4(s1 * (1.135 - 0.135 * s1), 1.0);
+    if (uClay == 1) {   // Phase 20 clay: grey albedo, key + fill + soft rim, AO; no skin colour, no specular sheen
+        vec3 Nc = normalize(N);
+        float k = max(dot(Nc, normalize(uKeyDir)), 0.0);
+        float f = max(dot(Nc, normalize(uFillDir)), 0.0);
+        float r = pow(1.0 - max(dot(Nc, normalize(vToCam)), 0.0), 3.0);
+        vec3 c = vec3(0.62, 0.61, 0.59) * (0.18 + 0.72 * k + 0.22 * f) * mix(1.0, vAttr.x, 0.6) + vec3(0.10) * r;
+        FragColor = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);
+    }
+    if (uWeightViz == 1) {   // blue (0) -> green -> yellow -> red (1), lit by the key light
+        float w = clamp(vWeightViz, 0.0, 1.0);
+        vec3 heat = w < 0.33 ? mix(vec3(0.05, 0.10, 0.45), vec3(0.10, 0.70, 0.30), w / 0.33)
+                  : (w < 0.66 ? mix(vec3(0.10, 0.70, 0.30), vec3(0.95, 0.85, 0.10), (w - 0.33) / 0.33)
+                              : mix(vec3(0.95, 0.85, 0.10), vec3(0.90, 0.10, 0.05), (w - 0.66) / 0.34));
+        float lam = 0.45 + 0.55 * max(dot(N, normalize(uKeyDir)), 0.0);
+        FragColor = vec4(heat * lam, 1.0);
+    }
+}

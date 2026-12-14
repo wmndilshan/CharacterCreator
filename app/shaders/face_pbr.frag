@@ -1,0 +1,733 @@
+#version 330 core
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec2 vTexCoord;
+in float vSubunitId;
+in float vViewDepth;
+in float vResearch;
+in float vAO;
+uniform int uBakedAO; // 1 = per-vertex geometric AO replaces the world-space ear / ala / nostril boxes
+
+out vec4 FragColor;
+
+// Camera & Render Mode
+uniform vec3 uCamPos;
+uniform float uResearchScale; // N1.4: value mapped to the top of the heat ramp (mode 14: mm, mode 15: 1.0)
+uniform int uRenderMode; // 0=Full,1=Clay,2=Wire,3=Normals,4=Subunits,5=Depth,6=FlatNeutral,7=RawTexUnlit,8=DiffuseOnly,9=SpecOnly,10=NoNormalMap,11=NoAO,12=NoSSS,13=UVCoords
+
+// Material Properties (Linear RGB)
+uniform sampler2D uAlbedoTex;
+uniform int uHasTexture;
+uniform sampler2D uPoreNormalTex;
+uniform int uHasPoreNormal;
+uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scanned base head detail)
+uniform int uHasHeadNormal;
+uniform sampler2D uProvenanceTex;
+uniform int uHasProvenanceTex;
+uniform float uPoreStrength;
+uniform int uEnableSSS;
+uniform float uSSSStrength;
+uniform sampler2D uRegionMaskTex;
+uniform int uHasRegionMask;
+uniform int uStudioHD;
+uniform vec4 uSkinGradeA;
+uniform vec4 uSkinGradeB;
+uniform vec4 uSkinDetail;
+uniform vec4 uRegionCtrl;
+uniform vec3 uBlushColor;
+uniform vec4 uLipColor;
+uniform vec4 uLipSurface;
+uniform vec4 uEarCtrl;
+uniform float uGumPinkness;
+uniform float uLashDarkness;
+uniform int uSkinMode; // N1.8/N1.9: 0 = N1.7 baseline shader (C0), 1 = N1.8 refined PBR shader, 2 = N1.9 oral/vestibule, 3 = N1.10 full
+uniform int uMaterialId; // N1.10 deterministic flat material class: 1=Skin, 2=NasalVestibule, 3=TeethEnamel, 4=Gingiva, 5=Tongue, 6=OralCavity/Palate/Cheeks, 9=HairTie, 10=Eyelash, 11=ScalpCap
+uniform int uDentalMode; // N1.10: 0=baseline D0..D2, 1=N1.10 physical multi-lobe enamel/gingiva/corridor shader (D3/D5)
+uniform int uHairMode;   // N1.10: 0=N1.9 frosted ScalpCap alpha, 1=N1.10 feathered matte hairline tuck
+uniform vec3 uBaseColor;
+uniform float uRoughness;
+uniform float uMetallic;
+uniform float uMaterialAO;
+uniform float uWrapSSS;
+uniform float uSpecularStrength;
+uniform vec3 uWireframeColor;
+
+// 3-Point Studio Lighting
+uniform vec3 uKeyDir;
+uniform vec3 uKeyColor;
+uniform vec3 uFillDir;
+uniform vec3 uFillColor;
+uniform vec3 uRimDir;
+uniform vec3 uRimColor;
+uniform float uAmbientStrength;
+
+// V5.HAIR.2 Volumetric Hair-on-Skin Cast Shadow & Soft Scalp Hairline AO (1 single 3D texture fetch!)
+uniform int uEnableHairCastShadow;
+uniform int uFBHMode; // 1 = recovery hair system: no head-specific world-space zones
+uniform int uCleanTempleBake; // 1 = clean Girl's legacy baked dark temple smudge relative to uHeadCenter
+uniform vec3 uHeadCenter;
+uniform vec3 uEarToneScale;   // per-subject ER3 ear skin chromatic/luminance harmonization
+uniform sampler3D uHairLightVol;
+uniform vec3 uHairVolMin;
+uniform vec3 uHairVolMax;
+
+const float PI = 3.14159265359;
+
+float DistributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    denom = PI * denom * denom;
+    return a2 / max(denom, 1e-6);
+}
+
+float GeometrySchlickGGX(float NdotV, float roughness) {
+    float r = (roughness + 1.0);
+    float k = (r * r) / 8.0;
+    return NdotV / max(NdotV * (1.0 - k) + k, 1e-6);
+}
+
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    return GeometrySchlickGGX(NdotV, roughness) * GeometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 FresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 ACESFilm(vec3 x) {
+    float a = 2.51;
+    float b = 0.03;
+    float c = 2.43;
+    float d = 0.59;
+    float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float roughness, float metallic, float wrapSSS, float specScale) {
+    L = normalize(L);
+    vec3 H = normalize(V + L);
+
+    float rawNdotL = dot(N, L);
+    float NdotL = max(rawNdotL, 0.0);
+    // Subtle wrap diffuse to approximate epidermal subsurface scattering
+    float wrappedDiffuse = clamp((rawNdotL + wrapSSS) / (1.0 + wrapSSS), 0.0, 1.0);
+
+    vec3 F0 = mix(vec3(0.04 * specScale), albedo, metallic);
+    // Dual-lobe human skin micro-specular (84% broad epidermal lobe + 16% fine pore/sebum lobe)
+    float D = (metallic < 0.01)
+            ? (0.84 * DistributionGGX(N, H, roughness) + 0.16 * DistributionGGX(N, H, max(0.24, roughness * 0.62)))
+            : DistributionGGX(N, H, roughness);
+    float G = GeometrySmith(N, V, L, roughness);
+    vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
+    if (uStudioHD != 0 && metallic < 0.01 && wrapSSS > 0.15) {
+        F = min(F, vec3(0.28));
+    }
+
+    vec3 numerator = D * G * F;
+    float denom = 4.0 * max(dot(N, V), 0.0) * max(NdotL, 0.0) + 1e-4;
+    vec3 specular = (numerator / denom) * NdotL;
+
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 diffuse = kD * (albedo / PI) * wrappedDiffuse;
+
+    // Warm scatter tint in the terminator zone when wrapSSS > 0
+    vec3 scatterTint = vec3(1.0, 0.35, 0.22) * max(0.0, wrappedDiffuse - NdotL) * wrapSSS * 0.48 * albedo;
+
+    return (diffuse + specular + scatterTint) * lightColor;
+}
+
+vec3 subunitColor(int id) {
+    if (id == 1) return vec3(0.20, 0.50, 0.90); // Bridge / Radix
+    if (id == 2) return vec3(0.10, 0.78, 0.88); // Dorsum
+    if (id == 3) return vec3(0.95, 0.25, 0.20); // Tip / Pronasale
+    if (id == 4) return vec3(0.25, 0.82, 0.38); // Alae
+    if (id == 5) return vec3(0.96, 0.80, 0.16); // Columella
+    if (id == 6) return vec3(0.75, 0.20, 0.88); // Nostril Rim / Vestibule
+    if (id == 7) return vec3(0.86, 0.38, 0.45); // Lips
+    if (id == 8) return vec3(0.94, 0.92, 0.86); // Teeth
+    if (id == 9) return vec3(0.72, 0.30, 0.35); // Gingiva
+    if (id == 10) return vec3(0.80, 0.34, 0.38); // Tongue
+    if (id == 11) return vec3(0.45, 0.16, 0.20); // Oral Cavity
+    if (id == 12) return vec3(0.18, 0.72, 0.92); // 3D Eyes
+    if (id == 13) return vec3(0.18, 0.20, 0.24); // Hair Tie
+    if (id == 14) return vec3(0.85, 0.55, 0.25); // Eyelashes
+    if (id == 15) return vec3(0.16, 0.12, 0.10); // Scalp Cap Hair Base
+    return vec3(0.70, 0.68, 0.65);               // Cranium / Facial Skin
+}
+
+vec3 perturbNormalFromPoreMap(vec3 N, vec3 pos, vec2 uv, vec3 mapN, float strength) {
+    // Scale meters -> millimeters to avoid GPU float underflow in cross/dot products
+    vec3 dp1 = dFdx(pos) * 1000.0;
+    vec3 dp2 = dFdy(pos) * 1000.0;
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    float uvJump = max(dot(duv1, duv1), dot(duv2, duv2));
+    if (dot(dp1, dp1) < 1e-8 || dot(dp2, dp2) < 1e-8 || uvJump < 1e-10 || uvJump > 0.25) {
+        return N;
+    }
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float maxTB = max(dot(T, T), dot(B, B));
+    if (maxTB < 1e-14) {
+        return N;
+    }
+    float invmax = inversesqrt(maxTB);
+    mat3 TBN = mat3(T * invmax, B * invmax, N);
+    vec3 ts = normalize(vec3(mapN.xy * strength, max(mapN.z, 0.25)));
+    vec3 nOut = normalize(TBN * ts);
+    if (any(isnan(nOut)) || dot(nOut, N) < 0.30) {
+        return N;
+    }
+    return nOut;
+}
+
+vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thicknessMask, vec3 transTint) {
+    if (thicknessMask <= 1e-4) return vec3(0.0);
+    vec3 H = normalize(L + N * 0.45);
+    float VdotH = pow(clamp(dot(V, -H), 0.0, 1.0), 3.0);
+    float wrapBack = clamp(0.45 - dot(N, L) * 0.35, 0.0, 1.0);
+    return transTint * lightCol * (VdotH * 0.55 + wrapBack * 0.22) * thicknessMask;
+}
+
+// Auricle mask in UV space (shared FLAME-derived layout: right ear u 0.084-0.189, left ear u 0.804-0.910,
+// v 0.371-0.554). The former world-space box (|x| > 5.4-6.6 cm) also covered the skin behind the ear and gave
+// the whole side of the head the ear's red translucency: a vertical orange strip in rear/nape views (P4 X40).
+float earMaskUV(vec2 uv) {
+    const float f = 0.012;
+    vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.262, 0.620) - f, vec2(0.262, 0.620) + f, uv));
+    vec2 l = smoothstep(vec2(0.730, 0.345) - f, vec2(0.730, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.885, 0.620) - f, vec2(0.885, 0.620) + f, uv));
+    return max(r.x * r.y, l.x * l.y);
+}
+
+void main() {
+    vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing) {
+        N = -N;
+    }
+    vec3 V = normalize(uCamPos - vWorldPos);
+
+    if (uRenderMode == 2) {
+        FragColor = vec4(uWireframeColor, 1.0);
+        return;
+    }
+    if (uRenderMode == 3) {
+        vec3 nCol = N * 0.5 + 0.5;
+        FragColor = vec4(nCol, 1.0);
+        return;
+    }
+    if (uRenderMode == 5) {
+        float d = clamp(1.0 - (vViewDepth - 0.15) / 0.55, 0.0, 1.0);
+        FragColor = vec4(vec3(d), 1.0);
+        return;
+    }
+    if (uRenderMode >= 14 && uRenderMode <= 25 && uRenderMode != 20) {
+        // N1.4..N1.8 research visualisation:
+        // 14 = identity displacement (mm), 15 = evidence confidence, 16 = dynamic deformation heat (mm),
+        // 17 = engineering edge-strain heat (0..0.45), 18 = short-edge inspection (<0.50 mm),
+        // 19 = collision/safety clearance overlay, 21 = N1.8 G7 strain margin, 22 = Ear subunits,
+        // 23 = Ear protrusion/clearance, 24 = Nose subunits, 25 = Candidate delta diff vs N1.7 baseline (mm)
+        float rawRatio = vResearch / max(uResearchScale, 1e-6);
+        float t = clamp(rawRatio, 0.0, 1.0);
+        vec3 c0 = vec3(0.10, 0.12, 0.35);
+        vec3 c1 = vec3(0.10, 0.65, 0.75);
+        vec3 c2 = vec3(0.95, 0.85, 0.20);
+        vec3 c3 = vec3(0.90, 0.15, 0.10);
+        vec3 heat = (t < 0.333) ? mix(c0, c1, t / 0.333) : ((t < 0.666) ? mix(c1, c2, (t - 0.333) / 0.333) : mix(c2, c3, (t - 0.666) / 0.334));
+        if (uRenderMode == 22 || uRenderMode == 24) {
+            // Discrete subunit classification color ramp
+            int rIdx = int(floor(vResearch + 0.5));
+            if (rIdx <= 0) heat = vec3(0.28, 0.30, 0.34);
+            else if (rIdx == 1) heat = vec3(0.20, 0.55, 0.92);
+            else if (rIdx == 2) heat = vec3(0.15, 0.82, 0.85);
+            else if (rIdx == 3) heat = vec3(0.96, 0.72, 0.22);
+            else if (rIdx == 4) heat = vec3(0.92, 0.32, 0.55);
+            else if (rIdx == 5) heat = vec3(0.55, 0.88, 0.34);
+            else if (rIdx == 6) heat = vec3(0.92, 0.22, 0.22);
+            else if (rIdx == 7) heat = vec3(0.70, 0.45, 0.92);
+            else heat = vec3(0.98, 0.52, 0.20);
+        } else if ((uRenderMode == 17 || uRenderMode == 21) && rawRatio > 1.0) {
+            heat = vec3(1.0, 0.08, 0.85); // Highlight G7 > 0.45 strain violation in bright magenta
+        }
+        float shade = 0.55 + 0.45 * max(dot(normalize(vNormal), normalize(uCamPos - vWorldPos)), 0.0);
+        FragColor = vec4(heat * shade, 1.0);
+        return;
+    }
+    if (uRenderMode == 20) {
+        // Mode 20: N1.7 6-Class Texel Provenance Overlay on 3D mesh
+        vec3 pCol = (uHasProvenanceTex == 1) ? texture(uProvenanceTex, vTexCoord).rgb : subunitColor(int(vSubunitId + 0.5));
+        float shade = 0.62 + 0.38 * max(dot(normalize(vNormal), normalize(uCamPos - vWorldPos)), 0.0);
+        FragColor = vec4(pCol * shade, 1.0);
+        return;
+    }
+    if (uRenderMode == 13) {
+        FragColor = vec4(fract(vTexCoord.x), fract(vTexCoord.y), 0.15, 1.0);
+        return;
+    }
+    if (uRenderMode == 26) {
+        // Mode 26: Deterministic Per-Material ID Diagnostic (proves zero shared-vertex interpolation bleed!)
+        vec3 mc = vec3(0.55);
+        if (uMaterialId == 1) mc = vec3(0.22, 0.72, 0.88);      // Material_Skin
+        else if (uMaterialId == 2) mc = vec3(0.92, 0.18, 0.75); // Material_NasalVestibule
+        else if (uMaterialId == 3) mc = vec3(0.96, 0.94, 0.82); // Material_TeethEnamel
+        else if (uMaterialId == 4) mc = vec3(0.92, 0.36, 0.45); // Material_Gingiva
+        else if (uMaterialId == 5) mc = vec3(0.85, 0.22, 0.28); // Material_Tongue
+        else if (uMaterialId == 6) mc = vec3(0.96, 0.62, 0.18); // Material_InnerCheeks / Palate / Floor
+        else if (uMaterialId == 9) mc = vec3(0.20, 0.22, 0.26); // HairTie
+        else if (uMaterialId == 10) mc = vec3(0.95, 0.82, 0.20);// Eyelash
+        else if (uMaterialId == 11) mc = vec3(0.45, 0.30, 0.88);// ScalpCap
+        else if (uMaterialId == 12) mc = vec3(0.28, 0.88, 0.52);// Material_EarSkin (dedicated non-facial UV island)
+        float shade = 0.60 + 0.40 * max(dot(N, V), 0.0);
+        FragColor = vec4(mc * shade, 1.0);
+        return;
+    }
+    if (uRenderMode == 27) {
+        // Mode 27: Oral/Nasal Tangent & Curvature Stress Inspection
+        vec3 nCol = N * 0.5 + 0.5;
+        float rim = 1.0 - max(dot(N, V), 0.0);
+        FragColor = vec4(mix(nCol, vec3(1.0, 0.25, 0.10), pow(rim, 3.0) * 0.35), 1.0);
+        return;
+    }
+
+    vec3 albedo = uBaseColor;
+    float roughness = clamp(uRoughness, 0.06, 0.98);
+    float metallic = clamp(uMetallic, 0.0, 1.0);
+    float ao = clamp(uMaterialAO, 0.02, 1.0);
+    float wrapSSS = uWrapSSS;
+    float specScale = uSpecularStrength;
+    float thinTransMask = 0.0;
+
+    bool isPbrFamily = (uRenderMode == 0 || (uRenderMode >= 7 && uRenderMode <= 12));
+    if (uRenderMode == 1 || uRenderMode == 6) {
+        // Mode 1: Neutral Clay; Mode 6: Pure Flat Neutral (no texture, no normal map, no AO, no SSS)
+        albedo = (uRenderMode == 6) ? vec3(0.36, 0.36, 0.36) : vec3(0.32, 0.30, 0.29);
+        roughness = (uRenderMode == 6) ? 0.65 : 0.72;
+        metallic = 0.0;
+        wrapSSS = 0.0;
+        specScale = (uRenderMode == 6) ? 0.0 : 0.35;
+        ao = (uRenderMode == 1 && uMaterialId == 2) ? 0.35 : 1.0;
+    } else if (uRenderMode == 4) {
+        vec3 sc = subunitColor(int(vSubunitId + 0.5));
+        albedo = pow(sc, vec3(2.2));
+        roughness = 0.55;
+        wrapSSS = 0.05;
+        ao = 1.0;
+    } else if (isPbrFamily) {
+        // Modes 0, 7..12: PBR Textured & Skin Forensics Diagnostic Modes
+        if (uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) {
+            // Note: uAlbedoTex uploaded as GL_SRGB8_ALPHA8 so OpenGL hardware decodes sRGB -> Linear RGB automatically!
+            vec3 texSample = texture(uAlbedoTex, vTexCoord).rgb;
+            if (uMaterialId == 12) {
+                texSample *= uEarToneScale;
+            }
+            albedo = mix(texSample, texSample * uBaseColor, 0.12);
+            if (uRenderMode == 7) {
+                // Mode 7: Raw Texture Unlit (encode linear back to sRGB without lighting/AO/normals/SSS)
+                FragColor = vec4(pow(clamp(texSample, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+                return;
+            }
+            if (uMaterialId == 1 && uStudioHD != 0) {
+                vec4 rmask = (uHasRegionMask == 1) ? texture(uRegionMaskTex, vTexCoord) : vec4(0.0);
+                float lipUVd = length((vTexCoord - vec2(0.50, 0.402)) / vec2(0.085, 0.062));
+                float lipM = max(rmask.b, 1.0 - smoothstep(0.68, 1.10, lipUVd));
+                float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+                if (uSkinGradeB.y > 1e-3 && lipM < 0.35) {
+                    float shadowZ = clamp((0.30 - luma) / 0.22, 0.0, 1.0);
+                    albedo = mix(albedo, max(albedo, vec3(0.32, 0.23, 0.19)), shadowZ * uSkinGradeB.y * 0.60);
+                }
+                if (rmask.g > 0.02 && uRegionCtrl.x > 1e-3) {
+                    float darkOrb = clamp((0.28 - luma) / 0.20, 0.0, 1.0);
+                    albedo = mix(albedo, max(albedo, vec3(0.36, 0.26, 0.21)), rmask.g * darkOrb * uRegionCtrl.x);
+                }
+                albedo = mix(vec3(luma), albedo, clamp(uSkinGradeA.w, 0.65, 1.45));
+                albedo = pow(max(albedo, vec3(1e-4)), vec3(1.0 + uSkinGradeA.x * 0.75));
+                albedo *= uSkinGradeB.x * (vec3(1.0) + vec3(0.16, -0.04, -0.06) * uSkinGradeA.y + vec3(0.06, 0.04, -0.10) * uSkinGradeA.z);
+                if (abs(uSkinDetail.w - 1.0) > 0.02) {
+                    albedo *= 1.0 + (luma - 0.32) * (uSkinDetail.w - 1.0) * 0.45 * (1.0 - lipM);
+                }
+                albedo = mix(albedo, albedo * (0.5 + uBlushColor), rmask.a * clamp(uRegionCtrl.y, 0.0, 1.0) * 0.55);
+                vec2 dN = (vTexCoord - vec2(0.4965, 0.5677)) / vec2(0.056, 0.070);
+                float nM = 1.0 - smoothstep(0.65, 1.15, dot(dN, dN));
+                albedo *= mix(vec3(1.0), vec3(1.0 + 0.18 * uRegionCtrl.z, 1.0 - 0.05 * uRegionCtrl.z, 1.0 - 0.08 * uRegionCtrl.z), nM);
+                albedo = mix(albedo, mix(albedo * 0.45 + uLipColor.rgb * 0.55, uLipColor.rgb, 0.45), lipM * clamp(uLipColor.w, 0.0, 1.0));
+                float eM = (abs(vWorldPos.x - uHeadCenter.x) > 0.058) ? earMaskUV(vTexCoord) : 0.0;
+                if (eM > 0.02) {
+                    float el = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+                    vec3 ne = mix(albedo, vec3(el) * vec3(1.16, 0.94, 0.84), clamp(uEarCtrl.x, 0.0, 1.0) * 0.55);
+                    ne *= vec3(1.0 + 0.20 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
+                    albedo = mix(albedo, ne, eM);
+                }
+                albedo = clamp(albedo, vec3(0.0), vec3(1.5));
+            }
+            if (uMaterialId == 1 && uCleanTempleBake != 2) {
+                // Clean baked photographic hair-shadow smudge on bare lateral forehead/temple skin (brighten-only!)
+                vec3 relC = vWorldPos - uHeadCenter;
+                float templeArt = smoothstep(0.040, 0.052, abs(relC.x))
+                                * smoothstep(-0.055, -0.042, relC.y) * (1.0 - smoothstep(0.020, 0.036, relC.y))
+                                * smoothstep(0.015, 0.030, relC.z) * (1.0 - smoothstep(0.072, 0.088, relC.z));
+                float tLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+                float darkHairBake = templeArt * (1.0 - smoothstep(0.09, 0.22, tLuma));
+                vec3 cleanSkinLin = max(albedo, (uCleanTempleBake == 1) ? vec3(0.49, 0.32, 0.24) : vec3(0.32, 0.20, 0.14));
+                albedo = mix(albedo, cleanSkinLin, darkHairBake * 0.90);
+            }
+        } else if (uRenderMode == 7) {
+            FragColor = vec4(pow(clamp(albedo, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+            return;
+        }
+
+        float sssMul = (uEnableSSS == 1 && uRenderMode != 12 && uRenderMode != 8) ? clamp(uSSSStrength, 0.0, 2.0) : 0.0;
+
+        // Detect anatomical regions seamlessly in UV/world space using continuous C^inf masks
+        float lipUVDist = length((vTexCoord - vec2(0.50, 0.402)) / vec2(0.085, 0.062));
+        float lipMask = 1.0 - smoothstep(0.68, 1.10, lipUVDist);
+        float earMask = earMaskUV(vTexCoord);
+        float neckMask = smoothstep(-0.086, -0.125, vWorldPos.y);
+        float tZoneMask = smoothstep(0.030, 0.062, vWorldPos.y) * (1.0 - smoothstep(0.024, 0.056, abs(vWorldPos.x)));
+        float submentalAO = 1.0 - 0.14 * smoothstep(-0.072, -0.095, vWorldPos.y) * (1.0 - smoothstep(-0.095, -0.128, vWorldPos.y));
+
+        // Nasal pyramid & alar/tip masks in UV space (shared FLAME-derived layout). The former world-space boxes
+        // were tuned on one head: on a head with a more projecting upper lip they covered the lip and gave it the
+        // nose's thin-tissue translucency (a glowing box under the nose). Ellipses fitted to the tuned region.
+        vec2 dNose = (vTexCoord - vec2(0.4965, 0.5677)) / vec2(0.056, 0.070);
+        vec2 dAla  = (vTexCoord - vec2(0.4932, 0.5460)) / vec2(0.040, 0.026);
+        float noseMask = 1.0 - smoothstep(0.65, 1.15, dot(dNose, dNose));
+        float alaTipMask = 1.0 - smoothstep(0.65, 1.15, dot(dAla, dAla));
+
+        if (uMaterialId == 1) {
+            // Strict Material_Skin isolation: ZERO interpolated cross-material bleed onto lips or nostrils!
+            float baseSkinR = mix(0.472, 0.428, max(tZoneMask * 0.65, alaTipMask * 0.80));
+            baseSkinR = mix(baseSkinR, 0.495, earMask);
+            baseSkinR = mix(baseSkinR, 0.535, neckMask);
+            // Soften upper-lid rim specular glare slightly in periorbital zone; keep hydrated natural vermilion lips
+            float upperLidRim = (1.0 - smoothstep(0.014, 0.022, abs(abs(vWorldPos.x) - 0.0315)))
+                              * smoothstep(0.020, 0.0245, vWorldPos.y) * (1.0 - smoothstep(0.0275, 0.034, vWorldPos.y))
+                              * smoothstep(0.029, 0.035, vWorldPos.z);
+            roughness = mix(mix(baseSkinR, 0.365, lipMask * 0.90), 0.64, upperLidRim * (uSkinMode >= 2 ? 0.90 : 0.0));
+            if (uStudioHD != 0) {
+                roughness = clamp(mix(baseSkinR * uSkinGradeB.z, clamp(uLipSurface.x, 0.12, 0.78), lipMask * 0.90), 0.12, 0.88);
+                specScale = mix(uSkinDetail.z * 0.40, uSkinDetail.z * 0.42 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+            } else {
+                specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
+            }
+            specScale *= (1.0 - 0.52 * upperLidRim * (uSkinMode >= 2 ? 1.0 : 0.0));
+            wrapSSS = mix(mix(0.32, 0.35, noseMask), 0.40, lipMask) * sssMul;
+            if (lipMask > 0.05 && uRenderMode != 10) {
+                // Subtle natural vertical vermilion lip micro-sulci
+                float lipSulcus = sin(vWorldPos.x * 1380.0 + sin(vWorldPos.y * 420.0) * 1.4) * 0.026 * lipMask;
+                N = normalize(N + vec3(lipSulcus, 0.0, 0.0));
+            }
+
+            if (uSkinMode >= 1) {
+                // Refined pinna SSS & 3D anatomical concha/antihelix/scapha cartilage relief shading
+                float pinnaOuter = smoothstep(0.068, 0.088, abs(vWorldPos.x));
+                float conchaBowl = (1.0 - smoothstep(0.062, 0.077, abs(vWorldPos.x)))
+                                 * smoothstep(0.012, -0.014, vWorldPos.z)
+                                 * (1.0 - smoothstep(0.018, 0.032, abs(vWorldPos.y + 0.012)));
+                // Subtle cartilage cavity AO when normal faces medially/anteriorly inside concha & scapha sulcus
+                float cavNormal = clamp(0.45 - 0.55 * abs(dot(N, vec3(sign(vWorldPos.x), 0.0, 0.0))), 0.0, 1.0);
+                float earAO = 1.0 - earMask * (0.18 * conchaBowl + 0.12 * cavNormal * (1.0 - pinnaOuter * 0.5));
+                float alarSulcus = 1.0 - 0.08 * noseMask * smoothstep(0.012, 0.017, abs(vWorldPos.x)) * (1.0 - smoothstep(-0.005, 0.005, vWorldPos.y));
+                // Smooth deep-nostril entrance shadow only inside actual downward-facing nostril openings
+                float nostrilOpening = smoothstep(-0.011, -0.017, vWorldPos.y)
+                                     * (1.0 - smoothstep(-0.019, -0.023, vWorldPos.y))
+                                     * smoothstep(0.0035, 0.0055, abs(vWorldPos.x))
+                                     * (1.0 - smoothstep(0.0115, 0.0145, abs(vWorldPos.x)))
+                                     * smoothstep(0.052, 0.060, vWorldPos.z)
+                                     * clamp((-N.y - 0.25) / 0.55, 0.0, 1.0);
+                float nostrilAO = 1.0 - ((uSkinMode == 2) ? 0.38 : 0.52) * nostrilOpening;
+                thinTransMask = max(earMask * mix(0.22, 0.56, pinnaOuter), alaTipMask * 0.38) * sssMul;
+                // baked geometric occlusion (concha, scapha, helix fold, alar crease, nostril rim, lid crease) from the
+                // head's own geometry; the fixed world-space boxes were tuned for one head and one pose
+                // Subtle inner oral pouch mucosal darkening on recessed inner-mouth wall behind lips
+                if (uStudioHD == 1) {
+                    float oralPouch = (1.0 - smoothstep(0.35, 1.0, length((vTexCoord - vec2(0.500, 0.405)) / vec2(0.070, 0.055))))
+                                    * smoothstep(0.052, 0.044, vWorldPos.z)
+                                    * smoothstep(0.035, 0.024, abs(vWorldPos.x));
+                    albedo = mix(albedo, vec3(0.055, 0.020, 0.024), oralPouch * 0.94);
+                    ao *= (1.0 - 0.72 * oralPouch);
+                }
+                if (uBakedAO == 1) ao *= submentalAO * mix(1.0, vAO, 0.85);
+                else ao *= submentalAO * earAO * alarSulcus * nostrilAO;
+            } else {
+                thinTransMask = max(earMask * 0.44, alaTipMask * 0.38) * sssMul;
+                ao *= submentalAO * ((uBakedAO == 1) ? mix(1.0, vAO, 0.85) : 1.0);
+            }
+        } else if (uMaterialId == 2) {
+            // Internal Material_NasalVestibule mesh: smooth curved entrance-to-mucosa-to-airway falloff (~17mm deep)
+            if (vTexCoord.y > 0.5) {
+                float vd = vTexCoord.x;
+                vec3 vestWarm = mix(vec3(0.42, 0.24, 0.20), vec3(0.26, 0.10, 0.09), smoothstep(0.0, 0.36, vd));
+                albedo = mix(vestWarm, vec3(0.05, 0.02, 0.02), smoothstep(0.32, 0.78, vd));
+                ao *= mix(0.84, 0.03, smoothstep(0.0, 0.62, vd));
+            } else {
+                float vestEntrance = smoothstep(-0.002, -0.018, vWorldPos.y) * smoothstep(0.048, 0.064, vWorldPos.z);
+                ao *= mix(0.06, 0.56, vestEntrance);
+            }
+            roughness = 0.82;
+            specScale = 0.14;
+            wrapSSS = 0.06 * sssMul;
+        } else if (uMaterialId == 3) {
+            // Teeth Enamel (uDentalMode == 1 enables multi-lobe natural translucent enamel + subtle cervical warmth)
+            float oralFront = smoothstep(-0.006, 0.046, vWorldPos.z);
+            float cornerAO = mix(0.56, 1.0, smoothstep(0.028, 0.011, abs(vWorldPos.x)));
+            float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
+            if (uDentalMode >= 1) {
+                // Cervical ivory warmth -> pearl body -> delicate opalescent incisal translucency
+                // ivory enamel (photo-measured: inner mouth ~0.59 of cheek luminance, yellow-shifted)
+                vec3 colCerv = vec3(0.80, 0.70, 0.56);
+                vec3 colBody = vec3(0.87, 0.81, 0.69);
+                vec3 colInc  = vec3(0.83, 0.82, 0.78);
+                vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
+                // Delicate cervical embrasure & upper-lip shadow (without dark fake black bar stripes!)
+                float cervicalShadow = mix(0.76, 1.0, smoothstep(0.0, 0.28, sFrac));
+                float upperLipShadow = mix(0.66, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
+                albedo *= enamelGrad * (uStudioHD != 0 ? clamp(uLipSurface.w, 0.5, 1.6) : 1.0);
+                ao *= mix(0.28, 1.0, oralFront) * cornerAO * cervicalShadow * upperLipShadow;
+                roughness = 0.155;
+                specScale = 1.22 * (uStudioHD != 0 ? clamp(uRegionCtrl.w, 0.2, 2.0) : 1.0);
+                wrapSSS = 0.24 * sssMul;
+                // Subtle vertical developmental perikymata micro-break so specular looks wet rather than flat plastic
+                float perikym = sin(vWorldPos.x * 1650.0) * 0.018 + sin(vWorldPos.y * 2200.0) * 0.010;
+                N = normalize(N + vec3(perikym, 0.0, 0.0));
+            } else {
+                float interdental = 0.95 + 0.05 * cos(vWorldPos.x * 820.0);
+                float incisal = clamp((abs(vWorldPos.y + 0.041) - 0.001) / 0.006, 0.0, 1.0);
+                albedo *= mix(vec3(0.96, 0.92, 0.88), vec3(0.99, 0.98, 0.96), incisal);
+                ao *= mix(0.18, 1.0, oralFront) * cornerAO * interdental;
+                roughness = 0.19;
+                specScale = 1.12;
+                wrapSSS = 0.15 * sssMul;
+            }
+        } else if (uMaterialId == 4) {
+            // Gingiva: moist translucent capillary mucosa with scalloped cervical contact AO
+            float oralFront = smoothstep(-0.006, 0.044, vWorldPos.z);
+            float cornerAO = mix(0.42, 1.0, smoothstep(0.028, 0.012, abs(vWorldPos.x)));
+            float upperLipShadow = mix(0.58, 0.96, smoothstep(-0.032, -0.040, vWorldPos.y));
+            if (uDentalMode >= 1) {
+                float stipple = 0.96 + 0.04 * sin(vWorldPos.x * 1900.0) * cos(vWorldPos.y * 1900.0);
+                albedo *= vec3(0.98, 0.84, 0.86) * stipple;
+                ao *= mix(0.22, 1.0, oralFront) * cornerAO * upperLipShadow;
+                roughness = 0.175;
+                specScale = 1.12;
+                wrapSSS = 0.50 * sssMul;
+            } else {
+                albedo *= vec3(0.96, 0.87, 0.89);
+                ao *= mix(0.14, 1.0, oralFront) * cornerAO * upperLipShadow;
+                roughness = 0.22;
+                specScale = 1.02;
+                wrapSSS = 0.42 * sssMul;
+            }
+        } else if (uMaterialId == 5) {
+            // Tongue: moist papillary micro-bump + dorsal central sulcus AO
+            float oralFront = smoothstep(-0.006, 0.044, vWorldPos.z);
+            float sulcusAO = mix(0.82, 1.0, smoothstep(0.0, 0.007, abs(vWorldPos.x)));
+            ao *= mix(0.14, 1.0, oralFront) * sulcusAO;
+            roughness = 0.28;
+            specScale = 0.92;
+            wrapSSS = 0.36 * sssMul;
+            vec3 pap = vec3(
+                sin(vWorldPos.x * 950.0) * cos(vWorldPos.z * 880.0),
+                0.0,
+                cos(vWorldPos.x * 910.0 + vWorldPos.z * 830.0)
+            );
+            N = normalize(N + pap * 0.045);
+        } else if (uMaterialId == 6) {
+            // Oral Cavity (InnerCheeks, HardPalate, SoftPalate, OralFloor):
+            float oralFront = smoothstep(-0.010, 0.044, vWorldPos.z);
+            float buccalAO = mix(0.42, 0.92, smoothstep(0.035, 0.010, abs(vWorldPos.x)));
+            if (uStudioHD == 1) {
+                albedo = vec3(0.065, 0.024, 0.028);
+                ao *= mix(0.18, 0.55, smoothstep(0.035, 0.010, abs(vWorldPos.x))) * 0.45;
+                roughness = 0.52;
+                specScale = 0.25;
+                wrapSSS = 0.14 * sssMul;
+            } else {
+                albedo = (uDentalMode >= 1) ? mix(albedo, vec3(0.32, 0.11, 0.13), 0.42) : albedo;
+                ao *= mix(0.14, 0.72, oralFront) * buccalAO;
+                roughness = (uDentalMode >= 1) ? 0.36 : uRoughness;
+                specScale = (uDentalMode >= 1) ? 0.55 : uSpecularStrength;
+                wrapSSS = 0.22 * sssMul;
+            }
+        } else if (uMaterialId == 9) {
+            // Elastic hair tie
+            albedo = vec3(0.020, 0.020, 0.024);
+            roughness = 0.56;
+            specScale = 0.32;
+            wrapSSS = 0.0;
+        } else if (uMaterialId == 10) {
+            // Individual tapered keratin cilia: warm espresso-black with subtle cylindrical sheen
+            float cylCore = 1.0 - abs(vTexCoord.x - 0.5) * 2.0;
+            albedo = vec3(0.016, 0.011, 0.009) * (0.75 + 0.35 * max(cylCore, 0.0));
+            roughness = 0.34;
+            specScale = 0.34;
+            wrapSSS = 0.0;
+        } else if (uMaterialId == 11) {
+            // Conformal Scalp Cap: matte dark espresso root volume (eliminates frosted gray specular sheen!)
+            float az = atan(vWorldPos.x, vWorldPos.z - 0.015);
+            float strandGrain = 0.88 + 0.20 * sin(az * 140.0 + vWorldPos.y * 180.0);
+            albedo = vec3(0.011, 0.008, 0.007) * strandGrain;
+            roughness = (uHairMode >= 1) ? 0.88 : 0.64;
+            specScale = (uHairMode >= 1) ? 0.03 : 0.16;
+            wrapSSS = 0.0;
+        } else if (uMaterialId == 12) {
+            // Dedicated Material_EarSkin (ER3 local [0,1]^2 ear UV island):
+            // Zero facial lipMask UV contamination + 3D world-space cartilage cavity AO + helical translucency!
+            vec3 relP = vWorldPos - uHeadCenter;
+            float pinnaOuter = smoothstep(0.068, 0.090, abs(relP.x));
+            float cavNormal = clamp(0.45 - 0.55 * abs(dot(N, vec3(sign(relP.x), 0.0, 0.0))), 0.0, 1.0);
+            float earAO = 1.0 - (0.14 * cavNormal * (1.0 - pinnaOuter * 0.45));
+            roughness = 0.495;
+            specScale = 0.40;
+            wrapSSS = 0.31 * sssMul;
+            thinTransMask = mix(0.20, 0.52, pinnaOuter) * sssMul;
+            ao *= earAO;
+        }
+
+        // a scanned base head's own detail normal map (pores, wrinkles, ear folds) at the mesh UVs
+        if (uRenderMode != 10 && uHasHeadNormal == 1 && uMaterialId == 1) {
+            vec3 hn = texture(uHeadNormalTex, vTexCoord).xyz * 2.0 - 1.0;
+            N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, hn, 1.0);
+        }
+        // Apply seamless pore detail normal across external facial/nasal skin AND 3D-scaled pore detail on Material_EarSkin!
+        if (uRenderMode != 10 && uHasPoreNormal == 1 && uPoreStrength > 1e-3 && uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) {
+            if (uMaterialId == 1) {
+                vec2 poreUV = vTexCoord * (uStudioHD != 0 ? uSkinDetail.y : 14.0);
+                vec4 mapSample = texture(uPoreNormalTex, poreUV);
+                vec3 mapN = mapSample.xyz * 2.0 - 1.0;
+                float sillFade = 1.0 - 0.80 * smoothstep(-0.010, -0.017, vWorldPos.y)
+                                            * (1.0 - smoothstep(0.012, 0.018, abs(vWorldPos.x)))
+                                            * smoothstep(0.050, 0.058, vWorldPos.z);
+                float regionScale = mix(1.0, 0.12, lipMask) * mix(1.0, 0.55, neckMask) * sillFade;
+                float pEff = (uStudioHD != 0 ? uSkinDetail.x : uPoreStrength);
+                N = perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
+                if (uStudioHD != 0) ao *= mix(0.68, 1.0, mapSample.a);
+            } else {
+                // 3D sagittal world-space pore coordinates so local [0,1]^2 ear UVs never magnify pores 10x!
+                vec2 earPoreUV = vWorldPos.zy * (uStudioHD != 0 ? uSkinDetail.y * 2.6 : 38.0);
+                vec3 mapN = texture(uPoreNormalTex, earPoreUV).xyz * 2.0 - 1.0;
+                float pEff = (uStudioHD != 0 ? uSkinDetail.x : uPoreStrength);
+                N = perturbNormalFromPoreMap(N, vWorldPos, earPoreUV, mapN, pEff * 0.55);
+            }
+        }
+
+        // Backface of closed outer skin shell stays deeply shadowed; InnerCheeks seen obliquely stays warm-shaded
+        if (!gl_FrontFacing && (uMaterialId == 1 || uMaterialId == 12)) {
+            ao *= 0.04;
+        }
+        if (uRenderMode == 11) {
+            ao = 1.0;
+        }
+    }
+
+    if (uRenderMode == 8) {
+        specScale = 0.0;
+    }
+
+    vec3 Lo = vec3(0.0);
+    if (uRenderMode == 9) {
+        // Specular-only diagnostic: zero diffuse albedo contribution
+        vec3 specAlb = vec3(0.0);
+        Lo += evalLight(uKeyDir,  uKeyColor,  N, V, specAlb, roughness, 0.0, 0.0, specScale);
+        Lo += evalLight(uFillDir, uFillColor, N, V, specAlb, roughness, 0.0, 0.0, specScale);
+        Lo += evalLight(uRimDir,  uRimColor,  N, V, specAlb, roughness, 0.0, 0.0, specScale);
+        vec3 color = ACESFilm(Lo);
+        color = pow(color, vec3(1.0 / 2.2));
+        FragColor = vec4(color, 1.0);
+        return;
+    }
+
+    // V5.HAIR.2 Hair-on-Skin Volumetric Cast Shadow + Soft Hairline Follicle Root Shading!
+    float hairKeyShadow = 1.0;
+    float hairSkinAO = 1.0;
+    if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uEnableHairCastShadow != 0) {
+        vec3 hUvw = (vWorldPos - uHairVolMin) / max(uHairVolMax - uHairVolMin, vec3(1e-4));
+        if (all(greaterThanEqual(hUvw, vec3(0.0))) && all(lessThanEqual(hUvw, vec3(1.0)))) {
+            vec4 hlv = texture(uHairLightVol, hUvw);
+            // V5.HAIR.6 Clean Forehead-Safe Cast Shadow + Deep Follicle Scalp Root Undercoat!
+            // Gate bare pre-auricular lower-temple cast shadow by local hair density so the 32^3 voxel grid
+            // never casts a boxy diagonal shadow onto bare temple skin below the hairline in 3/4 views!
+            float bareTempleZone = smoothstep(0.046, 0.058, abs(vWorldPos.x))
+                                 * (1.0 - smoothstep(0.028, 0.044, vWorldPos.y))
+                                 * smoothstep(-0.028, -0.010, vWorldPos.z);
+            if (uFBHMode == 1) bareTempleZone = 0.0;
+            float castDensityGate = mix(1.0, smoothstep(0.06, 0.28, hlv.a), bareTempleZone);
+            float hairCastRaw = smoothstep(0.08, 0.85, 1.0 - hlv.r) * castDensityGate;
+            hairKeyShadow = mix(1.0, 0.56, hairCastRaw);
+            // V5.HAIR.7 Continuous Supra-Auricular & Retro-Auricular Follicle Root Undercoat:
+            // Eliminates the horizontal texture cutoff at y=0.035m above/behind the ear while keeping the ear pinna 100% untouched!
+            float scalpDens = smoothstep(0.02, 0.36, hlv.a);
+            float inEarPinna = smoothstep(0.074, 0.078, abs(vWorldPos.x))
+                             * (1.0 - smoothstep(0.022, 0.028, vWorldPos.y))
+                             * smoothstep(-0.062, -0.052, vWorldPos.z)
+                             * (1.0 - smoothstep(-0.022, -0.015, vWorldPos.z));
+            float crownScalp = (smoothstep(0.022, 0.068, vWorldPos.y) * smoothstep(0.022, -0.012, vWorldPos.z)
+                              + smoothstep(-0.010, -0.048, vWorldPos.z) * smoothstep(-0.022, 0.015, vWorldPos.y))
+                             * (1.0 - inEarPinna);
+            float rootUndercoat = clamp(scalpDens * clamp(crownScalp, 0.0, 1.0), 0.0, 1.0);
+            hairSkinAO = mix(0.68, 1.0, smoothstep(0.05, 0.88, hlv.b)) * (1.0 - 0.64 * rootUndercoat);
+            if (uFBHMode == 1) {
+                // recovery system: roots are drawn by the scalp base layer; skin only receives a soft
+                // light-volume shadow and a mild occlusion (no head-specific crown/temple zones)
+                rootUndercoat = 0.0;
+                hairKeyShadow = mix(1.0, 0.62, smoothstep(0.10, 0.90, 1.0 - hlv.r));
+                hairSkinAO = mix(0.86, 1.0, smoothstep(0.05, 0.85, hlv.b));
+            }
+            albedo *= (1.0 - 0.78 * rootUndercoat);
+            specScale *= (1.0 - 0.72 * rootUndercoat);
+        }
+    }
+
+    float vestDirect = 1.0;
+    if (isPbrFamily && uMaterialId == 2) {
+        vestDirect = (vTexCoord.y > 0.5) ? mix(0.72, 0.02, smoothstep(0.0, 0.46, vTexCoord.x)) : 0.30;
+    }
+    Lo += evalLight(uKeyDir,  uKeyColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * (hairKeyShadow * vestDirect);
+    Lo += evalLight(uFillDir, uFillColor, N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
+    Lo += evalLight(uRimDir,  uRimColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
+
+    if (thinTransMask > 1e-4) {
+        vec3 transTint = vec3(0.92, 0.28, 0.14) * albedo;
+        Lo += evalThinTransmission(uKeyDir, uKeyColor, N, V, thinTransMask, transTint) * hairKeyShadow;
+        Lo += evalThinTransmission(uRimDir, uRimColor, N, V, thinTransMask, transTint);
+    }
+
+    // Subtle hemisphere sky/ground ambient modulated by cavity AO and hair-cast scalp AO
+    float hemi = 0.5 * N.y + 0.5;
+    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (ao * hairSkinAO);
+    if (uRenderMode == 6) {
+        ambient = vec3(0.18) * albedo * uAmbientStrength;
+    }
+
+    vec3 color = ambient + Lo * (ao * hairSkinAO);
+
+    // Tone mapping & sRGB gamma encoding
+    color = ACESFilm(color);
+    color = pow(color, vec3(1.0 / 2.2));
+
+    float outAlpha = 1.0;
+    if (isPbrFamily && uMaterialId == 10) {
+        // Zero-discard feathered individual cilium opacity (root-grounded, soft lateral edges & tapered tip)
+        float edgeDist = abs(vTexCoord.x - 0.5) * 2.0;
+        float tipFade = 1.0 - smoothstep(0.58, 1.0, vTexCoord.y);
+        float rootGround = smoothstep(0.0, 0.07, vTexCoord.y);
+        outAlpha = clamp((1.0 - smoothstep(0.30, 1.0, edgeDist)) * (0.16 + 0.84 * tipFade) * (0.68 + 0.32 * rootGround), 0.0, 0.94);
+    } else if (isPbrFamily && uMaterialId == 11) {
+        if (uHairMode >= 1) {
+            // Keep ScalpCap strictly behind exposed forehead & temple skin without hardware early-Z discard penalty!
+            float crownCover = smoothstep(0.56, 0.84, vTexCoord.x);
+            float postFade = 1.0 - smoothstep(-0.004, 0.012, vWorldPos.z);
+            outAlpha = crownCover * postFade * 0.98;
+        } else {
+            outAlpha = smoothstep(0.02, 0.92, vTexCoord.x) * 0.94;
+        }
+    }
+    FragColor = vec4(color, outAlpha);
+}
+

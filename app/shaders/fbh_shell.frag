@@ -1,0 +1,18 @@
+#version 330 core
+// P10 X80 section shell: opaque, fibre-striated along the section (stripes run with the tangent: the place around
+// the section varies across it). Tone mapping matches the strand shaders.
+in vec3 vCol;
+in vec2 vStri;
+uniform float uStriate;
+out vec4 fragColor;
+
+vec3 ACESFilm(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+
+void main() {
+    float a = vStri.x * 6.2831853;
+    float s = 0.5 + 0.25 * sin(a * 23.0 + 9.0 * vStri.y) + 0.25 * sin(a * 41.0 + 3.0 * sin(a * 5.0) + 17.0 * vStri.y);
+    vec3 lin = vCol * mix(1.0 - uStriate, 1.0 + uStriate, s);
+    vec3 c = ACESFilm(max(lin, vec3(0.0)));
+    vec3 s1 = sqrt(clamp(c, 0.0, 1.0));
+    fragColor = vec4(s1 * (1.135 - 0.135 * s1), 1.0);
+}
