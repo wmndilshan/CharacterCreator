@@ -6,7 +6,7 @@ shutdown with captures in flight, and frame pacing while capturing.   -> artifac
 import json, os, socket, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from bridge_inventory import launch
-from bridge_client import Bridge, BridgeError
+from bridge_client import Bridge, BridgeError, _connect
 import numpy as np
 from PIL import Image
 
@@ -34,7 +34,7 @@ def valid_png(f, w, h):
 
 def send_raw(path, reqs):
     """pipeline several requests on one socket without waiting (true concurrency), return replies by id"""
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(path); s.settimeout(120)
+    s = _connect(path, 120)   # Unix socket or Windows named pipe
     for r in reqs: s.sendall((json.dumps(r) + "\n").encode())
     buf, out = b"", {}
     while len(out) < len([r for r in reqs if "id" in r]):
@@ -143,12 +143,12 @@ def main():
         res["idle"] = {"fps_mean": pf0["fps_mean"], "fps_1pct_low_mean": pf0["fps_1pct_low_mean"], "frame_ms_p99": pf0["frame_ms_p99"]}
         check("capture loop keeps >= 85 % of idle mean FPS (44 %)", pf["fps_mean"] >= 0.85 * pf0["fps_mean"], {"capture": res["capture_loop"], "idle": res["idle"]})
         # shutdown with captures in flight: the editor must exit cleanly and unlink its socket
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(b.path)
+        s = _connect(b.path, 120)
         for i in range(8): s.sendall((json.dumps({"jsonrpc": "2.0", "id": 900 + i, "method": "studio.capture_screenshot", "params": {"name": f"shut{i}"}}) + "\n").encode())
         b.call("session.close")
         p.terminate()
         rc = p.wait(30)
-        check("SIGTERM with captures in flight: clean exit (code 0) and socket removed", rc == 0 and not os.path.exists(b.path), {"rc": rc, "socket_left": os.path.exists(b.path)})
+        check("shutdown request (SIGTERM / studio.quit) with captures in flight: clean exit (code 0) and endpoint removed", rc == 0 and not os.path.exists(b.path), {"rc": rc, "socket_left": os.path.exists(b.path)})
         s.close()
         res["checks"] = checks
         res["pass"] = all(c["pass"] for c in checks)

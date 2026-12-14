@@ -4,16 +4,18 @@ inspector tab (labels, roles, ranges, panels). Output: artifacts/bridge_inventor
 workspace). Drives the UI only through studio.click_control (real input path)."""
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import cc_testenv
 from bridge_client import wait_for_socket, BridgeError
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "artifacts/bridge_inventory")
 
 def launch(out, extra=()):
     env = dict(os.environ, FB_UI_LAYOUT=os.path.join(out, "ui_layout.json"))
-    p = subprocess.Popen([os.path.join(ROOT, "app/build/bin/character-creator"), "--obj", os.path.join(ROOT, "assets/heads/girl_ohp_head.obj"),
+    p = cc_testenv.popen_editor([cc_testenv.editor_bin(), "--obj", cc_testenv.asset("heads/girl_ohp_head.obj"),
                           "--fbh-style", "ponytail_low", "--body", "--body-cam", "0", "--bridge", "--bridge-out", out] + list(extra),
                          cwd=ROOT, env=env, stdout=open(os.path.join(out, "app.log"), "w"), stderr=subprocess.STDOUT)
     b = wait_for_socket(pid=p.pid)
+    p.endpoint = b.path   # enables the graceful studio.quit shutdown in p.terminate() on Windows
     return p, b
 
 if __name__ == "__main__":

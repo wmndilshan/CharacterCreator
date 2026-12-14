@@ -7,6 +7,7 @@ Usage: test_accessories.py [girl|face5]
 """
 import json, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import cc_testenv
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +24,7 @@ def check(name, ok, detail=None):
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
-    extra = [] if SUBJ == "girl" else ["--obj", os.path.join(ROOT, "assets/heads/face5_ohp_head.obj")]
+    extra = [] if SUBJ == "girl" else ["--obj", cc_testenv.asset("heads/face5_ohp_head.obj")]
     p, b = launch(OUT, extra)
     b.s.settimeout(600)
     ap = lambda op, **a: b.call("cmd.apply", op=op, args=a, timeout_ms=120000)
