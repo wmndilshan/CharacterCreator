@@ -1,0 +1,77 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "generator": "Ninja",
+      "cacheVariables": { "CC_BUILD_TESTS": "ON" }
+    },
+    {
+      "name": "windows-mingw",
+      "hidden": true,
+      "inherits": "base",
+      "displayName": "Windows, MinGW-w64 GCC",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CC_FETCH_DEPS": "ON"
+      }
+    },
+    {
+      "name": "windows-mingw-release",
+      "inherits": "windows-mingw",
+      "displayName": "Windows MinGW-w64 GCC, Release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "windows-mingw-debug",
+      "inherits": "windows-mingw",
+      "displayName": "Windows MinGW-w64 GCC, Debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CC_NATIVE_ARCH": "OFF" }
+    },
+    {
+      "name": "linux",
+      "hidden": true,
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CC_FETCH_DEPS": "OFF" }
+    },
+    {
+      "name": "linux-release",
+      "inherits": "linux",
+      "displayName": "Linux GCC/Clang, Release (system GLFW/GLEW/GLM)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-debug",
+      "inherits": "linux",
+      "displayName": "Linux GCC/Clang, Debug (system GLFW/GLEW/GLM)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CC_NATIVE_ARCH": "OFF" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-mingw-release", "configurePreset": "windows-mingw-release" },
+    { "name": "windows-mingw-debug", "configurePreset": "windows-mingw-debug" },
+    { "name": "linux-release", "configurePreset": "linux-release" },
+    { "name": "linux-debug", "configurePreset": "linux-debug" }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-mingw-release",
+      "configurePreset": "windows-mingw-release",
+      "output": { "outputOnFailure": true },
+      "execution": { "timeout": 1800 }
+    },
+    {
+      "name": "windows-mingw-debug",
+      "configurePreset": "windows-mingw-debug",
+      "output": { "outputOnFailure": true }
+    },
+    { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true } },
+    { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true } }
+  ]
+}

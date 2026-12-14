@@ -1,15 +1,18 @@
 #pragma once
-// local automation bridge. A Unix domain socket (mode 0600, in a 0700 per-user directory) carrying
-// newline-delimited JSON-RPC 2.0. The socket thread only parses and queues; every request is executed by the editor's
-// main thread (ImGui/OpenGL ownership), which replies when the action has really completed (possibly frames later).
+// Local automation bridge: newline-delimited JSON-RPC 2.0 over a same-user local endpoint
+// (cc::platform::LocalIpcServer: a Unix socket on Linux, a named pipe on Windows).
+//
+// Threading: the transport's I/O thread only frames lines, parses them and queues requests. Every request is
+// executed by the editor's main thread (ImGui/OpenGL ownership), which calls reply() when the action has really
+// completed, possibly frames later. reply()/fail()/notify() may be called from any thread.
+#include <cc/platform/LocalIpcServer.hpp>
+
 #include <nlohmann/json.hpp>
 
-#include <atomic>
-#include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace fb {
@@ -26,11 +29,12 @@ class AutomationBridge {
 public:
     static constexpr const char* kProtocol = "fb-automation/1";
     ~AutomationBridge();
-    // path empty: $XDG_RUNTIME_DIR/facebuilder/<pid>.sock (fallback /tmp/character-creator-<uid>/<pid>.sock)
-    bool start(const std::string& path, std::string& err);
+    // endpoint empty: the per-user default (Linux $XDG_RUNTIME_DIR/character-creator/<pid>.sock,
+    // Windows \\.\pipe\character-creator-<user>-<pid>)
+    bool start(const std::string& endpoint, std::string& err);
     void stop();
-    bool running() const { return running_; }
-    const std::string& path() const { return path_; }
+    bool running() const { return server_.running(); }
+    const std::string& path() const { return server_.endpoint(); }
 
     bool pop(BridgeRequest& out);                                      // main thread
     void reply(int conn, const nlohmann::json& id, const nlohmann::json& result);
@@ -42,20 +46,15 @@ public:
     static double now();
 
 private:
-    void loop();
+    void onData(int conn, std::string_view bytes);   // I/O thread
     void send(int conn, const std::string& line);
-    std::string path_;
-    int listenFd_ = -1, wakeR_ = -1, wakeW_ = -1;
-    std::thread th_;
-    std::atomic<bool> running_{false};
+
+    cc::platform::LocalIpcServer server_;
     std::mutex mu_;
     std::deque<BridgeRequest> in_;
-    std::deque<std::pair<int, std::string>> out_;
     std::vector<int> closed_;
-    struct Conn { int fd; int id; std::string rbuf, wbuf; };
-    std::vector<Conn> conns_;          // socket thread only
-    std::vector<int> live_;            // guarded by mu_
-    int nextId_ = 1;
+    std::vector<int> live_;
+    std::map<int, std::string> rbuf_;   // partial request line per connection (I/O thread only)
 };
 
 }  // namespace fb
