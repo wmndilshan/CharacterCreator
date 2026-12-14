@@ -145,7 +145,9 @@ struct LocalIpcServer::Impl {
             if (c->readPending) GetOverlappedResult(c->pipe, &c->rov, &n, TRUE);
             if (c->writePending) GetOverlappedResult(c->pipe, &c->wov, &n, TRUE);
         }
-        FlushFileBuffers(c->pipe);
+        // No FlushFileBuffers: on a pipe server it blocks until the client has read everything, so a client that
+        // stopped reading would hang this I/O thread (and editor shutdown) forever. Output the client has not read
+        // yet is discarded by the disconnect.
         DisconnectNamedPipe(c->pipe);
         CloseHandle(c->pipe);
         CloseHandle(c->rov.hEvent);
