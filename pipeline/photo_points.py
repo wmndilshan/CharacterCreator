@@ -21,7 +21,8 @@ from scipy.ndimage import median_filter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REF_DIR = os.path.join(ROOT, "assets/ui/photo_ref")
+from cc_paths import asset   # noqa: E402
+REF_DIR = str(asset("ui/photo_ref"))
 
 MP_TO_IBUG68 = [
     162, 234, 93, 58, 172, 136, 149, 148, 152, 377, 378, 365, 397, 288, 323, 454, 389,

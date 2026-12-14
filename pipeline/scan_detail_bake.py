@@ -27,6 +27,7 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from real_ears import parse_obj_full
 from scan_wrap import load_obj_quads, vertex_normals
+from cc_paths import asset
 
 Image.MAX_IMAGE_PIXELS = None
 N = 2048
@@ -187,7 +188,7 @@ def main():
     # texture would land on the wrong folds: its detail and normals are damped there.
     import cv2
     old = np.asarray(Image.open(build / "skin.png").convert("RGB").resize((N, N)), np.float32)
-    reg = json.loads((Path(__file__).resolve().parents[1] / "assets/heads/neutral_studio_regions.json").read_text())
+    reg = json.loads(asset("heads/neutral_studio_regions.json").read_text())
     vr = np.asarray(reg["vertex_region"])
     if len(V) > len(vr):                                   # real-scan ears (real_ears.py) appended after the studio head
         vr = np.concatenate([vr, np.full(len(V) - len(vr), reg["names"].index("Ear"))])
