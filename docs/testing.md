@@ -1,5 +1,6 @@
 # Testing
-\nWindows: see [windows/TESTING.md](windows/TESTING.md) (`tests/run_all.py`, CTest presets, current results).
+
+Windows: see [windows/TESTING.md](windows/TESTING.md) (`tests/run_all.py`, CTest presets, current results).
 
 ## Native unit tests
 
