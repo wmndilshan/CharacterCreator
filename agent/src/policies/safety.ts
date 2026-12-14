@@ -1,6 +1,7 @@
 // Agent safety policy: bounded execution, approval rules and untrusted-content handling.
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeForCompare } from "../platform.js";
 
 export interface Budget {
   maxModelCalls: number;
@@ -28,9 +29,9 @@ export const DESTRUCTIVE_LABELS = new Set(["Reset All", "Clear", "New / Reset Ch
 
 // Paths: only inside approved roots (resolved, no symlink escape via "..")
 export function insideRoots(p: string, roots: string[]): boolean {
-  const abs = path.resolve(p);
+  const abs = normalizeForCompare(p);
   return roots.some((r) => {
-    const rr = path.resolve(r);
+    const rr = normalizeForCompare(r);
     return abs === rr || abs.startsWith(rr + path.sep);
   });
 }

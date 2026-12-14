@@ -10,6 +10,7 @@ import { BridgeError } from "../bridge/client.js";
 import { defineTool, ToolContext, ToolDef, ToolResult, ExecPath } from "./registry.js";
 import { insideRoots, pathExistsNonEmpty, untrusted } from "../policies/safety.js";
 import { visionAllowed } from "../image/vision.js";
+import { moduleDir, projectPython } from "../platform.js";
 
 export const HAIR_STYLES: Record<string, string> = {
   "Natural Afro": "short_afro", "Tapered Pixie": "pixie_short", "French Bob": "bob_bangs", "Wavy Lob": "wavy_shoulder",
@@ -995,8 +996,8 @@ const projectTools: ToolDef[] = [
     schema: z.object({ file: z.string().regex(/\.glb$/) }),
     run: (a, ctx) => guard(ctx, async () => {
       if (!insideRoots(a.file, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${a.file} is outside the approved roots`);
-      const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
-      const p = spawnSync("python3", [path.join(root, "pipeline/validate_glb.py"), path.resolve(a.file)], { encoding: "utf8", timeout: 120000 });
+      const root = path.resolve(moduleDir(import.meta.url), "../../../..");
+      const p = spawnSync(projectPython(root), [path.join(root, "pipeline/validate_glb.py"), path.resolve(a.file)], { encoding: "utf8", timeout: 120000 });
       const out = (p.stdout + p.stderr).slice(-3000);
       if (p.status !== 0) return { ok: false, summary: "validation failed", error: { code: "VALIDATION_FAILED", message: untrusted("validator", out, 1500) }, evidence: { path: "external", calls: [] } };
       return { ok: true, summary: "glb valid", data: { report: out }, evidence: { path: "external", calls: [] } };
