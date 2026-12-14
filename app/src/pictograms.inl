@@ -96,11 +96,7 @@ static GLuint paramIcon(const std::string& field) {
     static std::map<std::string, GLuint> cache;
     static std::string dir;
     if (dir.empty()) {
-        std::error_code ec;
-        const fs::path exe = fs::read_symlink("/proc/self/exe", ec);   // <project>/app/build/bin/character-creator
-        for (fs::path p = exe.parent_path(); !p.empty() && p != p.parent_path(); p = p.parent_path())
-            if (fs::exists(p / "assets/ui/param_icons")) { dir = (p / "assets/ui/param_icons").string(); break; }
-        if (dir.empty()) dir = "-";
+        dir = cc::assets::exists("ui/param_icons") ? cc::assets::resolve("ui/param_icons").string() : std::string("-");
     }
     auto it = cache.find(field);
     if (it != cache.end()) return it->second;

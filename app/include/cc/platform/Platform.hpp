@@ -18,6 +18,14 @@ namespace cc::platform {
 
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
+inline constexpr const char* kPlatformName = "windows";
+#elif defined(__APPLE__)
+inline constexpr const char* kPlatformName = "macos";
+#else
+inline constexpr const char* kPlatformName = "linux";
+#endif
+
 // ------------------------------------------------------------------------------------------------ identity / paths
 
 /// Absolute path of the running executable (Linux: /proc/self/exe, Windows: GetModuleFileNameW).
@@ -55,6 +63,19 @@ struct MemoryStatus {
 };
 /// Physical memory of the machine (Linux /proc/meminfo, Windows GlobalMemoryStatusEx).
 MemoryStatus memoryStatus();
+
+/// Resource counters of this process. Fields the OS does not provide stay at their defaults and the matching
+/// has* flag is false, so reports never present a missing counter as a measured zero.
+struct ProcessUsage {
+    double peakRssMiB = 0.0;           ///< peak resident set / peak working set
+    std::uint64_t majorFaults = 0;     ///< Linux: hard faults (disk); Windows: not separable (hasFaultSplit=false)
+    std::uint64_t minorFaults = 0;     ///< Linux: soft faults; Windows: total PageFaultCount
+    std::int64_t voluntaryCtxSwitches = 0;
+    std::int64_t involuntaryCtxSwitches = 0;
+    bool hasFaultSplit = false;
+    bool hasContextSwitches = false;
+};
+ProcessUsage processUsage();
 
 /// Run the calling thread below normal priority (background capture / bake workers must never steal frames).
 void lowerCurrentThreadPriority();

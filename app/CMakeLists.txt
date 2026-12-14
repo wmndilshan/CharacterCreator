@@ -102,6 +102,11 @@ add_executable(character_creator
     src/rendering/GpuInfo.cpp
 )
 set_target_properties(character_creator PROPERTIES OUTPUT_NAME "character-creator")
+if(WIN32)
+    # manifest (UTF-8 code page, per-monitor DPI, long paths) + version info
+    enable_language(RC)
+    target_sources(character_creator PRIVATE resources/windows/character-creator.rc)
+endif()
 if(WIN32 AND CC_WIN32_GUI)
     set_target_properties(character_creator PROPERTIES WIN32_EXECUTABLE ON)
 endif()
@@ -113,9 +118,7 @@ target_include_directories(character_creator PRIVATE
     "${CC_THIRD_PARTY}/stb"
 )
 target_link_libraries(character_creator PRIVATE imgui_native cc_automation cc_platform cc::glfw cc::glew cc::glm)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(character_creator PRIVATE OpenMP::OpenMP_CXX)
-endif()
+cc_link_openmp(character_creator)
 target_compile_options(character_creator PRIVATE ${CC_OPT_FLAGS})
 cc_target_arch_flags(character_creator)
 cc_target_warnings(character_creator)
@@ -142,9 +145,7 @@ target_link_libraries(hair_cli PRIVATE cc::glm)
 target_compile_options(hair_cli PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
 cc_target_arch_flags(hair_cli)
 cc_target_platform_defs(hair_cli)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(hair_cli PRIVATE OpenMP::OpenMP_CXX)
-endif()
+cc_link_openmp(hair_cli)
 if(MINGW)
     target_link_options(hair_cli PRIVATE -static-libgcc -static-libstdc++ -static)
 endif()
@@ -157,10 +158,8 @@ if(CC_BUILD_TESTS)
     target_include_directories(garment_engine_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/body"
         "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/clo3d")
-    target_link_libraries(garment_engine_test PRIVATE cc_platform cc::glm Threads::Threads)
-    if(OpenMP_CXX_FOUND)
-        target_link_libraries(garment_engine_test PRIVATE OpenMP::OpenMP_CXX)
-    endif()
+    target_link_libraries(garment_engine_test PRIVATE cc_platform cc::glm cc::glew Threads::Threads)
+    cc_link_openmp(garment_engine_test)
     target_compile_options(garment_engine_test PRIVATE ${CC_OPT_FLAGS} -w)
     cc_target_arch_flags(garment_engine_test)
     cc_target_platform_defs(garment_engine_test)
@@ -168,9 +167,24 @@ if(CC_BUILD_TESTS)
         target_compile_options(garment_engine_test PRIVATE -Wa,-mbig-obj)
         target_link_options(garment_engine_test PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
-    # needs the garment-engine avatar (assets/clo3d); the test locates it through cc::assets
-    add_test(NAME garment_engine COMMAND garment_engine_test)
-    set_tests_properties(garment_engine PROPERTIES LABELS "assets" TIMEOUT 1800)
+    # clo3d garment engine against the real avatar data: every style drapes, converges and stays out of the body
+    # It needs the runtime assets (assets/clo3d). Resolved like the editor's asset layers:
+    # FB_ASSET_ROOT, then the sibling CharacterCreatorAssets checkout, then the project's own assets/.
+    if(DEFINED ENV{FB_ASSET_ROOT})
+        set(_cc_asset_default "$ENV{FB_ASSET_ROOT}")
+    elseif(EXISTS "${CC_ROOT}/../CharacterCreatorAssets/assets/clo3d")
+        get_filename_component(_cc_asset_default "${CC_ROOT}/../CharacterCreatorAssets/assets" ABSOLUTE)
+    else()
+        set(_cc_asset_default "${CC_ROOT}/assets")
+    endif()
+    set(CC_TEST_ASSET_ROOT "${_cc_asset_default}" CACHE PATH "Runtime asset directory used by asset-dependent tests")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-output")
+    add_test(NAME garment_engine_quick
+             COMMAND garment_engine_test "${CC_TEST_ASSET_ROOT}/clo3d" "${CMAKE_BINARY_DIR}/test-output/garment_engine_quick.json" quick)
+    set_tests_properties(garment_engine_quick PROPERTIES LABELS "assets" TIMEOUT 1800)
+    add_test(NAME garment_engine_full
+             COMMAND garment_engine_test "${CC_TEST_ASSET_ROOT}/clo3d" "${CMAKE_BINARY_DIR}/test-output/garment_engine_full.json")
+    set_tests_properties(garment_engine_full PROPERTIES LABELS "assets;slow" TIMEOUT 3600)
 
     # animation model: interpolation, NLA, quaternion joints, JSON round trip
     add_executable(timeline_math_test "${CC_ROOT}/tests/native/timeline_math_test.cpp" src/Timeline.cpp)

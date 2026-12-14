@@ -93,7 +93,7 @@ add_library(cc::glew ALIAS cc_glew)
 add_library(cc_os_libs INTERFACE)
 if(WIN32)
     # advapi32: user SID + security descriptor for the bridge pipe; shell32/ole32: known folders.
-    target_link_libraries(cc_os_libs INTERFACE advapi32 shell32 ole32 OpenGL::GL)
+    target_link_libraries(cc_os_libs INTERFACE advapi32 shell32 ole32 psapi OpenGL::GL)
 else()
     find_package(X11 REQUIRED)
     target_link_libraries(cc_os_libs INTERFACE X11::X11 ${CMAKE_DL_LIBS} OpenGL::GL)

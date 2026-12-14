@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <shlobj.h>
+#include <psapi.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -276,6 +277,16 @@ MemoryStatus memoryStatus() {
         out.availableBytes = m.ullAvailPhys;
     }
     return out;
+}
+
+ProcessUsage processUsage() {
+    ProcessUsage u;
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        u.peakRssMiB = double(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+        u.minorFaults = pmc.PageFaultCount;   // Windows counts soft + hard faults together
+    }
+    return u;
 }
 
 void lowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }

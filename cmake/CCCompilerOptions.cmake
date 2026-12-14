@@ -36,3 +36,27 @@ function(cc_target_platform_defs target)
         target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _USE_MATH_DEFINES)
     endif()
 endfunction()
+
+# cc_link_openmp(<target>): OpenMP for the per-vertex skin/hair loops.
+# FindOpenMP hands MinGW the import library (libgomp.dll.a) by absolute path, which -static cannot override, so the
+# program would need libgomp-1.dll at run time. On MinGW, link the static archive instead: the executables stay
+# self-contained (no MinGW DLLs to ship).
+function(cc_link_openmp target)
+    if(NOT OpenMP_CXX_FOUND)
+        return()
+    endif()
+    if(MINGW)
+        # libgomp.a calls dlopen/dlsym (offload plugins); MinGW provides them in the static dlfcn-win32 archive,
+        # which in turn needs psapi.
+        find_library(CC_LIBGOMP_STATIC NAMES libgomp.a HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES})
+        find_library(CC_LIBDL_STATIC NAMES libdl.a HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES})
+        if(CC_LIBGOMP_STATIC AND CC_LIBDL_STATIC)
+            target_compile_options(${target} PRIVATE -fopenmp)
+            target_link_libraries(${target} PRIVATE "${CC_LIBGOMP_STATIC}" "${CC_LIBDL_STATIC}" psapi Threads::Threads)
+            return()
+        endif()
+        message(WARNING "cc_link_openmp(${target}): static libgomp.a/libdl.a not found; "
+                        "the program will need libgomp-1.dll (and its MinGW dependencies) at run time")
+    endif()
+    target_link_libraries(${target} PRIVATE OpenMP::OpenMP_CXX)
+endfunction()

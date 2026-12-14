@@ -6,6 +6,7 @@
 // Joint limits follow ZD-ECN zd_ecn_motion/generator/joint_limits.py (same pitch/roll/yaw ranges, applied to x/z/y).
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>

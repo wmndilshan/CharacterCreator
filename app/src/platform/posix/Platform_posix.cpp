@@ -133,6 +133,20 @@ MemoryStatus memoryStatus() {
     return m;
 }
 
+ProcessUsage processUsage() {
+    ProcessUsage u;
+    struct rusage ru{};
+    if (::getrusage(RUSAGE_SELF, &ru) == 0) {
+        u.peakRssMiB = double(ru.ru_maxrss) / 1024.0;   // Linux reports KiB
+        u.majorFaults = std::uint64_t(ru.ru_majflt);
+        u.minorFaults = std::uint64_t(ru.ru_minflt);
+        u.voluntaryCtxSwitches = ru.ru_nvcsw;
+        u.involuntaryCtxSwitches = ru.ru_nivcsw;
+        u.hasFaultSplit = u.hasContextSwitches = true;
+    }
+    return u;
+}
+
 void lowerCurrentThreadPriority() { ::setpriority(PRIO_PROCESS, pid_t(::syscall(SYS_gettid)), 10); }
 
 int runProcess(const ProcessSpec& spec, std::string* err) {
