@@ -82,6 +82,7 @@ target_compile_definitions(imgui_native PUBLIC IMGUI_IMPL_OPENGL_LOADER_GLEW IMG
 # ---------------------------------------------------------------- Character Creator editor
 add_executable(character_creator
     src/main.cpp
+    src/app/AppConfig.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp
@@ -223,6 +224,7 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME platform COMMAND platform_test)
     set_tests_properties(platform PROPERTIES LABELS "unit")
+
     # bridge shutdown hang regression (e5a3af9): stop() must not wait on clients that stopped reading
     add_executable(ipc_shutdown_test "${CC_ROOT}/tests/native/ipc_shutdown_test.cpp")
     target_link_libraries(ipc_shutdown_test PRIVATE cc_platform Threads::Threads)
