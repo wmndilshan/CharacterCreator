@@ -1,0 +1,727 @@
+// Typed manual-groom commands (see GroomOps.hpp). One implementation for the bridge / AI agent and the Groom panel.
+#include "GroomOps.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <filesystem>
+
+namespace fb {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct OpError {
+    std::string code, msg;
+};
+[[noreturn]] void fail(const std::string& code, const std::string& msg) { throw OpError{code, msg}; }
+
+std::string fmtRange(double lo, double hi) {
+    char b[96];
+    std::snprintf(b, sizeof(b), "[%g, %g]", lo, hi);
+    return b;
+}
+
+struct Args {
+    const nlohmann::json& j;
+    bool has(const char* k) const { return j.is_object() && j.contains(k) && !j[k].is_null(); }
+    double num(const char* k, double def, double lo, double hi) const {
+        if (!has(k)) return def;
+        if (!j[k].is_number()) fail("INVALID_ARGUMENTS", std::string(k) + " must be a number");
+        const double v = j[k].get<double>();
+        if (v < lo - 1e-9 || v > hi + 1e-9) fail("OUT_OF_RANGE", std::string(k) + " range is " + fmtRange(lo, hi));
+        return v;
+    }
+    int integer(const char* k, int def, int lo, int hi) const { return int(std::lround(num(k, def, lo, hi))); }
+    std::string str(const char* k, const std::string& def = std::string()) const {
+        if (!has(k)) return def;
+        if (!j[k].is_string()) fail("INVALID_ARGUMENTS", std::string(k) + " must be a string");
+        return j[k].get<std::string>();
+    }
+    bool boolean(const char* k, bool def) const {
+        if (!has(k)) return def;
+        if (!j[k].is_boolean()) fail("INVALID_ARGUMENTS", std::string(k) + " must be true or false");
+        return j[k].get<bool>();
+    }
+};
+
+struct GrowDefaults {
+    float lengthCm, lift, bendCm;
+    const char* flow;
+    glm::vec3 gravity;
+    float clearMm;
+    int cv;
+};
+GrowDefaults growDefaults(fbh::DescKind k) {
+    switch (k) {
+        case fbh::DescKind::Scalp: return {15.0f, 0.35f, 6.0f, "down", glm::vec3(0, -1, 0), 1.5f, 10};
+        case fbh::DescKind::Brows: return {0.9f, 0.08f, 40.0f, "lateral", glm::vec3(0, -1, 0), 0.3f, 5};
+        case fbh::DescKind::Lashes: return {0.9f, 0.25f, 1.4f, "forward", glm::vec3(0, 1, 0), 0.3f, 6};
+        case fbh::DescKind::Custom: return {3.0f, 0.3f, 10.0f, "out", glm::vec3(0, -1, 0), 0.8f, 6};
+    }
+    return {15.0f, 0.35f, 6.0f, "down", glm::vec3(0, -1, 0), 1.5f, 10};
+}
+
+const fbh::GroomSurface& surfaceOf(FBHairStudio& s) {
+    const fbh::GroomSurface* S = s.groomSurface();
+    if (!S || !S->valid()) fail("UNAVAILABLE", "no head surface (the hair studio has no head loaded)");
+    return *S;
+}
+
+fbh::GroomDescription& targetDesc(FBHairStudio& s, const Args& a) {
+    auto& doc = s.manualDoc;
+    if (a.has("description")) {
+        const int i = doc.find(a.str("description"));
+        if (i < 0) fail("UNKNOWN_DESCRIPTION", "no description '" + a.str("description") + "' (groom.state lists them)");
+        return doc.descs[size_t(i)];
+    }
+    fbh::GroomDescription* d = doc.activeDesc();
+    if (!d) fail("NO_DESCRIPTION", "the groom has no description; add one with groom.description.add");
+    return *d;
+}
+
+// a point on the head from {"az_deg","el_deg"} | {"point":[x,y,z]} | {"screen":[u,v]}
+void resolvePoint(GroomOpContext& c, const nlohmann::json& w, glm::vec3& p, glm::vec3& n, const char* what = "position") {
+    const fbh::GroomSurface& S = surfaceOf(*c.studio);
+    Args a{w};
+    if (!w.is_object()) fail("INVALID_ARGUMENTS", std::string(what) + " must be an object {az_deg, el_deg} | {point} | {screen}");
+    if (a.has("az_deg") || a.has("el_deg")) {
+        const float az = float(a.num("az_deg", 0.0, -360.0, 360.0)), el = float(a.num("el_deg", 0.0, -90.0, 90.0));
+        if (!S.surfacePoint(az, el, p, n)) fail("NO_SURFACE_HIT", std::string(what) + ": no head surface at az " + std::to_string(az) + " el " + std::to_string(el));
+        return;
+    }
+    if (a.has("point")) {
+        const auto& v = w["point"];
+        if (!v.is_array() || v.size() != 3 || !v[0].is_number() || !v[1].is_number() || !v[2].is_number())
+            fail("INVALID_ARGUMENTS", std::string(what) + ".point must be [x, y, z] in metres");
+        p = S.projectToSurface(glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>()));
+        n = S.normalAt(p);
+        return;
+    }
+    if (a.has("screen")) {
+        const auto& v = w["screen"];
+        if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) fail("INVALID_ARGUMENTS", std::string(what) + ".screen must be [u, v] in 0..1");
+        if (!c.viewRay) fail("UNAVAILABLE", "screen positions need the viewport (use az_deg / el_deg)");
+        glm::vec3 ro, rd;
+        if (!c.viewRay(v[0].get<double>(), v[1].get<double>(), ro, rd) || !S.raycast(ro, rd, p, n))
+            fail("NO_SURFACE_HIT", std::string(what) + ": the view ray misses the head");
+        return;
+    }
+    fail("INVALID_ARGUMENTS", std::string(what) + " needs az_deg/el_deg, point or screen");
+}
+
+glm::vec3 resolveDir(const fbh::GroomSurface& S, const nlohmann::json& v, const glm::vec3& root, const glm::vec3& n, const char* def) {
+    glm::vec3 d;
+    if (v.is_null()) { fbh::flowDirection(S, def, root, n, d); return d; }
+    if (v.is_string()) {
+        if (!fbh::flowDirection(S, v.get<std::string>(), root, n, d))
+            fail("INVALID_ARGUMENTS", "unknown flow '" + v.get<std::string>() + "' (down, back, forward, left, right, up, out, radial, lateral or [x,y,z])");
+        return d;
+    }
+    if (v.is_array() && v.size() == 3 && v[0].is_number() && v[1].is_number() && v[2].is_number()) {
+        d = glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+        if (glm::length(d) < 1e-6f) fail("INVALID_ARGUMENTS", "direction vector is zero");
+        return glm::normalize(d);
+    }
+    fail("INVALID_ARGUMENTS", "flow must be a name or [x, y, z]");
+}
+
+std::vector<int> resolveIds(const fbh::GroomDescription& d, const nlohmann::json& v) {
+    std::vector<int> ids;
+    if (v.is_null() || (v.is_string() && v.get<std::string>() == "all")) {
+        for (int i = 0; i < int(d.guides.size()); ++i) ids.push_back(i);
+        return ids;
+    }
+    auto one = [&](const nlohmann::json& x) {
+        if (!x.is_number_integer()) fail("INVALID_ARGUMENTS", "guide ids are integers (groom.guide.list)");
+        const int i = x.get<int>();
+        if (i < 0 || i >= int(d.guides.size())) fail("UNKNOWN_GUIDE", "guide " + std::to_string(i) + " does not exist (description has " + std::to_string(d.guides.size()) + ")");
+        ids.push_back(i);
+    };
+    if (v.is_array()) for (const auto& x : v) one(x);
+    else one(v);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
+fbh::GuideCurve growAt(const fbh::GroomSurface& S, const fbh::GroomDescription& d, const Args& a, const glm::vec3& p, const glm::vec3& n,
+                       float lengthCm) {
+    const GrowDefaults g = growDefaults(d.kind);
+    const glm::vec3 dir = resolveDir(S, a.has("flow") ? a.j["flow"] : nlohmann::json(), p, n, g.flow);
+    glm::vec3 grav = g.gravity;
+    if (a.has("gravity")) grav = resolveDir(S, a.j["gravity"], p, n, "down");
+    fbh::GuideCurve c;
+    c.n = n;
+    c.cv = fbh::growGuide(S, p, n, dir, lengthCm * 0.01f, a.integer("cv_count", g.cv, 2, 64), float(a.num("lift", g.lift, 0.0, 1.0)),
+                          float(a.num("bend_cm", g.bendCm, 0.3, 200.0)) * 0.01f, grav, g.clearMm * 1e-3f);
+    return c;
+}
+
+nlohmann::json guideJson(const fbh::GroomSurface& S, const fbh::GuideCurve& g, int id) {
+    float az, el, taz, tel;
+    S.toSph(g.cv.front(), az, el);
+    S.toSph(g.cv.back(), taz, tel);
+    return {{"id", id}, {"root_az_deg", std::round(az * 10.0f) / 10.0f}, {"root_el_deg", std::round(el * 10.0f) / 10.0f},
+            {"tip_az_deg", std::round(taz * 10.0f) / 10.0f}, {"tip_el_deg", std::round(tel * 10.0f) / 10.0f},
+            {"length_cm", std::round(fbh::polyLength(g.cv) * 1000.0f) / 10.0f}, {"cvs", g.cv.size()},
+            {"root", {g.cv.front().x, g.cv.front().y, g.cv.front().z}}};
+}
+
+// iBUG-68 landmark polyline -> spaced points
+std::vector<glm::vec3> landmarkLine(GroomOpContext& c, const std::vector<int>& ids, int count) {
+    if (!c.landmark) fail("LANDMARKS_UNAVAILABLE", "this head has no facial landmarks: place the guides with groom.guide.add / add_row");
+    std::vector<glm::vec3> pts;
+    for (int i : ids) {
+        glm::vec3 p;
+        if (!c.landmark(i, p)) fail("LANDMARKS_UNAVAILABLE", "this head has no facial landmarks: place the guides with groom.guide.add / add_row");
+        pts.push_back(p);
+    }
+    return fbh::resampleByArc(pts, std::max(2, count));
+}
+
+void modifierValues(const nlohmann::json& v, fbh::GroomModifier& m) {
+    if (v.is_null()) return;
+    if (!v.is_object()) fail("INVALID_ARGUMENTS", "values must be an object");
+    struct R { const char* k; double lo, hi; };
+    static const R kR[] = {{"clump", 0, 1}, {"density", 0.05, 100}, {"variance", 0, 1}, {"magnitude_cm", 0, 10}, {"magnitude", 0, 10},
+                           {"frequency", 0, 50}, {"correlation", 0, 1}, {"preserve_length", 0, 1}, {"amount", 0, 0.95}, {"random", 0, 1},
+                           {"radius_mm", 0, 30}, {"count", 0, 40}, {"seed", 0, 1e6}};
+    for (const auto& [k, x] : v.items()) {
+        if (k == "enabled") { if (!x.is_boolean()) fail("INVALID_ARGUMENTS", "enabled must be true or false"); continue; }
+        if (k == "clump_scale" || k == "magnitude_scale" || k == "curl_scale") {
+            fbh::Ramp r;
+            if (!fbh::rampFromJson(x, r)) fail("INVALID_ARGUMENTS", k + " must be [[pos, value], ...] with pos in 0..1");
+            continue;
+        }
+        const R* r = nullptr;
+        for (const auto& e : kR) if (k == e.k) r = &e;
+        if (!r) fail("UNKNOWN_FIELD", "'" + k + "' is not a " + std::string(fbh::modTypeName(m.type)) + " modifier parameter");
+        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number");
+        if (x.get<double>() < r->lo - 1e-9 || x.get<double>() > r->hi + 1e-9) fail("OUT_OF_RANGE", k + " range is " + fmtRange(r->lo, r->hi));
+    }
+    std::vector<std::string> unknown;
+    fbh::modifierFromJson(v, m, &unknown);
+}
+
+std::string safeName(const std::string& n) {
+    if (n.empty() || n.size() > 64) fail("INVALID_ARGUMENTS", "name must be 1-64 characters");
+    for (char ch : n)
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) fail("INVALID_ARGUMENTS", "name may contain only letters, digits, _ and -");
+    return n;
+}
+
+}  // namespace
+
+const std::vector<std::string>& groomOpNames() {
+    static const std::vector<std::string> k = {
+        "groom.state", "groom.begin", "groom.exit", "groom.generate", "groom.preview", "groom.save", "groom.load",
+        "groom.description.add", "groom.description.select", "groom.description.remove", "groom.description.set", "groom.width_ramp",
+        "groom.guide.add", "groom.guide.add_row", "groom.guide.auto", "groom.guide.list", "groom.guide.delete", "groom.guide.move_cv",
+        "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt",
+        "groom.modifier.add", "groom.modifier.set", "groom.modifier.remove", "groom.modifier.move",
+        "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear"};
+    return k;
+}
+
+nlohmann::json groomState(FBHairStudio& s, bool verbose) {
+    const auto& doc = s.manualDoc;
+    nlohmann::json ds = nlohmann::json::array();
+    const fbh::GroomSurface* S = s.manualMode() || verbose ? s.groomSurface() : nullptr;
+    for (size_t i = 0; i < doc.descs.size(); ++i) {
+        const auto& d = doc.descs[i];
+        nlohmann::json mods = nlohmann::json::array();
+        for (const auto& m : d.modifiers) mods.push_back(fbh::modifierToJson(m));
+        double maskMean = 1.0;
+        if (!d.mask.empty()) {
+            double acc = 0.0;
+            for (float m : d.mask) acc += m;
+            maskMean = acc / double(d.mask.size());
+        }
+        std::vector<int> regions;
+        for (uint8_t r : d.region) if (std::find(regions.begin(), regions.end(), int(r)) == regions.end()) regions.push_back(int(r));
+        std::sort(regions.begin(), regions.end());
+        nlohmann::json dj = {{"name", d.name}, {"collection", d.collection}, {"kind", fbh::descKindName(d.kind)}, {"visible", d.visible},
+                             {"active", int(i) == doc.active}, {"area", fbh::genAreaName(d.area)}, {"density", d.density},
+                             {"near_radius_mm", d.nearRadiusMm}, {"seed", d.seed}, {"max_strands", d.maxStrands}, {"cv_count", d.cvCount},
+                             {"length_scale", d.lengthScale}, {"width_mm", d.widthMm}, {"width_ramp", fbh::rampToJson(d.widthRamp)},
+                             {"stiffness", d.stiffness}, {"simulate", d.simulate}, {"eumelanin", d.eumelanin}, {"pheomelanin", d.pheomelanin},
+                             {"pigment_variation", d.pigmentVariation}, {"highlight_fraction", d.highlightFraction},
+                             {"guides", d.guides.size()}, {"modifiers", mods}, {"mask_mean", maskMean}, {"mask_painted", !d.mask.empty()},
+                             {"regions", regions}};
+        for (const auto& st : s.manualStats())
+            if (st.name == d.name) dj["built"] = {{"strands", st.strands}, {"points", st.points}, {"drivers", st.drivers}, {"area_cm2", st.areaCm2}};
+        if (verbose && S) {
+            nlohmann::json gl = nlohmann::json::array();
+            for (size_t g = 0; g < d.guides.size(); ++g) gl.push_back(guideJson(*S, d.guides[g], int(g)));
+            dj["guide_list"] = gl;
+        }
+        ds.push_back(dj);
+    }
+    const auto& g = s.groom();
+    nlohmann::json j = {{"manual", s.manualMode()}, {"name", doc.name}, {"descriptions", ds}, {"busy", s.busy()},
+                        {"preview_valid", s.manualPreviewValid()}, {"builds", s.manualBuildCount()}, {"warnings", s.manualWarnings()},
+                        {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up from the head centre; metres"}};
+    if (s.manualMode() && g.manual)
+        j["build"] = {{"strands", g.stats.strands}, {"drivers", g.stats.guides}, {"points", g.stats.points}, {"ms", g.stats.ms},
+                      {"penetrating_points", g.stats.penetratingPoints}, {"min_root_clearance_mm", g.stats.minRootClearanceMm}};
+    return j;
+}
+
+GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohmann::json& argsIn) {
+    GroomOpResult R;
+    const nlohmann::json args = argsIn.is_object() ? argsIn : nlohmann::json::object();
+    Args a{args};
+    try {
+        if (!c.studio) fail("UNAVAILABLE", "hair studio not active");
+        FBHairStudio& s = *c.studio;
+        auto& doc = s.manualDoc;
+        auto& data = R.data;
+        bool regen = false, guidesEdited = false;
+        auto requireManual = [&]() { if (!s.manualMode()) fail("NOT_IN_GROOM_MODE", "start a manual groom first with groom.begin"); };
+
+        if (op == "groom.state") {
+            data = groomState(s, a.boolean("verbose", false));
+            return R;
+        } else if (op == "groom.begin") {
+            const std::string from = a.str("from", "empty");
+            const fbh::GroomSurface& S = surfaceOf(s);
+            const bool reset = a.boolean("reset", !s.manualMode());
+            if (from == "style") {
+                if (s.groom().manual || s.groom().guideGroup.empty()) fail("UNAVAILABLE", "from=style needs a procedural style on the head (pick one with hair.style first)");
+                const float spacing = float(a.num("spacing_cm", 2.2, 0.8, 8.0)) * 0.01f;
+                fbh::ManualGroomDoc d;
+                d.name = a.str("name", "groom_" + s.spec.name);
+                auto desc = fbh::makeDescription(fbh::DescKind::Scalp, "HeadHair_desc", "Hair_coll");
+                desc.eumelanin = s.spec.eumelanin;
+                desc.pheomelanin = s.spec.pheomelanin;
+                desc.highlightFraction = s.spec.highlightFraction;
+                desc.guides = fbh::guidesFromGroom(s.groom(), S, spacing, 12);
+                d.descs.push_back(desc);
+                doc = d;
+            } else if (from == "empty") {
+                if (reset) doc = fbh::ManualGroomDoc{};
+                if (a.has("name")) doc.name = safeName(a.str("name"));
+            } else fail("INVALID_ARGUMENTS", "from must be 'empty' or 'style'");
+            s.enterManualMode();
+            data["guides"] = doc.activeDesc() ? doc.activeDesc()->guides.size() : 0;
+            regen = true;
+        } else if (op == "groom.exit") {
+            s.exitManualMode();
+            data["manual"] = false;
+            data["regenerating"] = true;
+            return R;
+        } else if (op == "groom.generate") {
+            requireManual();
+            regen = true;
+        } else if (op == "groom.preview") {
+            requireManual();
+            data["previewed"] = s.previewManualGuides();
+            data["preview_valid"] = s.manualPreviewValid();
+            return R;
+        } else if (op == "groom.save" || op == "groom.load") {
+            const std::string name = safeName(a.str("name"));
+            if (c.groomDir.empty()) fail("UNAVAILABLE", "no groom directory configured");
+            const std::string path = (fs::path(c.groomDir) / (name + ".json")).string();
+            std::string err;
+            if (op == "groom.save") {
+                requireManual();
+                if (!s.saveManualDoc(path, err)) fail("IO_ERROR", err);
+                data["saved"] = name;
+                data["path"] = path;
+                return R;
+            }
+            if (!fs::exists(path)) fail("NOT_FOUND", "no saved groom '" + name + "'");
+            if (!s.loadManualDoc(path, err)) fail("IO_ERROR", err);
+            data["loaded"] = name;
+            regen = true;
+        } else if (op == "groom.description.add") {
+            requireManual();
+            fbh::DescKind k;
+            if (!fbh::descKindFromName(a.str("kind", "scalp"), k)) fail("INVALID_ARGUMENTS", "kind is scalp, brows, lashes or custom");
+            const std::string defName = std::string(k == fbh::DescKind::Brows ? "Brows" : k == fbh::DescKind::Lashes ? "Lashes" : k == fbh::DescKind::Custom ? "Custom" : "HeadHair") + "_desc";
+            std::string name = a.has("name") ? safeName(a.str("name")) : defName;
+            if (doc.find(name) >= 0) {
+                if (a.has("name")) fail("NAME_EXISTS", "a description named '" + name + "' exists");
+                for (int i = 2; doc.find(name) >= 0; ++i) name = defName + std::to_string(i);
+            }
+            const std::string coll = a.str("collection", k == fbh::DescKind::Scalp || k == fbh::DescKind::Custom ? "Hair_coll" : "Face_coll");
+            doc.descs.push_back(fbh::makeDescription(k, name, coll));
+            doc.active = int(doc.descs.size()) - 1;
+            data["description"] = name;
+            data["kind"] = fbh::descKindName(k);
+        } else if (op == "groom.description.select") {
+            requireManual();
+            const int i = doc.find(a.str("name"));
+            if (i < 0) fail("UNKNOWN_DESCRIPTION", "no description '" + a.str("name") + "'");
+            doc.active = i;
+            data["description"] = doc.descs[size_t(i)].name;
+            return R;
+        } else if (op == "groom.description.remove") {
+            requireManual();
+            const int i = doc.find(a.str("name"));
+            if (i < 0) fail("UNKNOWN_DESCRIPTION", "no description '" + a.str("name") + "'");
+            doc.descs.erase(doc.descs.begin() + i);
+            doc.active = std::clamp(doc.active >= i ? doc.active - 1 : doc.active, 0, std::max(0, int(doc.descs.size()) - 1));
+            data["removed"] = a.str("name");
+            regen = true;
+        } else if (op == "groom.description.set") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const nlohmann::json v = args.contains("values") ? args["values"] : nlohmann::json::object();
+            if (!v.is_object() || v.empty()) fail("INVALID_ARGUMENTS", "groom.description.set needs values {field: value}");
+            Args va{v};
+            nlohmann::json applied = nlohmann::json::object();
+            for (const auto& [k, x] : v.items()) {
+                (void)x;
+                if (k == "density") d.density = float(va.num("density", d.density, 0.1, 3000.0));
+                else if (k == "near_radius_mm") d.nearRadiusMm = float(va.num("near_radius_mm", d.nearRadiusMm, 0.1, 30.0));
+                else if (k == "seed") d.seed = uint32_t(va.num("seed", d.seed, 0.0, 1e6));
+                else if (k == "max_strands") d.maxStrands = va.integer("max_strands", d.maxStrands, 1, 200000);
+                else if (k == "cv_count") d.cvCount = va.integer("cv_count", d.cvCount, 3, 96);
+                else if (k == "length_scale") d.lengthScale = float(va.num("length_scale", d.lengthScale, 0.05, 4.0));
+                else if (k == "width_mm") d.widthMm = float(va.num("width_mm", d.widthMm, 0.005, 0.6));
+                else if (k == "stiffness") d.stiffness = float(va.num("stiffness", d.stiffness, 0.0, 1.0));
+                else if (k == "simulate") d.simulate = va.boolean("simulate", d.simulate);
+                else if (k == "visible") d.visible = va.boolean("visible", d.visible);
+                else if (k == "eumelanin") d.eumelanin = float(va.num("eumelanin", d.eumelanin, 0.0, 14.0));
+                else if (k == "pheomelanin") d.pheomelanin = float(va.num("pheomelanin", d.pheomelanin, 0.0, 6.0));
+                else if (k == "pigment_variation") d.pigmentVariation = float(va.num("pigment_variation", d.pigmentVariation, 0.0, 0.6));
+                else if (k == "highlight_fraction") d.highlightFraction = float(va.num("highlight_fraction", d.highlightFraction, 0.0, 1.0));
+                else if (k == "highlight_eumelanin") d.highlightEumelanin = float(va.num("highlight_eumelanin", d.highlightEumelanin, 0.0, 14.0));
+                else if (k == "highlight_pheomelanin") d.highlightPheomelanin = float(va.num("highlight_pheomelanin", d.highlightPheomelanin, 0.0, 6.0));
+                else if (k == "area") {
+                    if (!fbh::genAreaFromName(va.str("area"), d.area)) fail("INVALID_ARGUMENTS", "area is surface, near_guides or along_guides");
+                } else if (k == "collection") d.collection = safeName(va.str("collection"));
+                else if (k == "name") {
+                    const std::string n = safeName(va.str("name"));
+                    if (n != d.name && doc.find(n) >= 0) fail("NAME_EXISTS", "a description named '" + n + "' exists");
+                    d.name = n;
+                } else fail("UNKNOWN_FIELD", "'" + k + "' is not a description field (groom.state shows them)");
+                applied[k] = v[k];
+            }
+            data["applied"] = applied;
+            data["description"] = d.name;
+            regen = true;
+        } else if (op == "groom.width_ramp") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            fbh::Ramp r;
+            if (!a.has("keys") || !fbh::rampFromJson(args["keys"], r)) fail("INVALID_ARGUMENTS", "keys must be [[pos, value], ...] with pos in 0..1");
+            for (const auto& k : r.keys) if (k.value < 0.0f || k.value > 1.5f) fail("OUT_OF_RANGE", "width ramp values range is [0, 1.5]");
+            d.widthRamp = r;
+            data["width_ramp"] = fbh::rampToJson(r);
+            regen = true;
+        } else if (op == "groom.guide.add") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            glm::vec3 p, n;
+            resolvePoint(c, args, p, n);
+            const float len = float(a.num("length_cm", growDefaults(d.kind).lengthCm, 0.1, 90.0));
+            d.guides.push_back(growAt(S, d, a, p, n, len));
+            data["id"] = int(d.guides.size()) - 1;
+            data["guide"] = guideJson(S, d.guides.back(), int(d.guides.size()) - 1);
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.add_row") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            if (!a.has("from") || !a.has("to")) fail("INVALID_ARGUMENTS", "add_row needs from and to positions");
+            const int count = a.integer("count", 8, 2, 200);
+            const float len0 = float(a.num("length_cm", growDefaults(d.kind).lengthCm, 0.1, 90.0));
+            const float len1 = float(a.num("length_end_cm", len0, 0.1, 90.0));
+            const Args fa{args["from"]}, ta{args["to"]};
+            const bool sph = (fa.has("az_deg") || fa.has("el_deg")) && (ta.has("az_deg") || ta.has("el_deg"));
+            glm::vec3 p0, n0, p1, n1;
+            resolvePoint(c, args["from"], p0, n0, "from");
+            resolvePoint(c, args["to"], p1, n1, "to");
+            const int first = int(d.guides.size());
+            for (int i = 0; i < count; ++i) {
+                const float t = float(i) / float(count - 1);
+                glm::vec3 p, n;
+                if (sph) {
+                    float az0 = float(fa.num("az_deg", 0, -360, 360)), az1 = float(ta.num("az_deg", 0, -360, 360));
+                    const float el0 = float(fa.num("el_deg", 0, -90, 90)), el1 = float(ta.num("el_deg", 0, -90, 90));
+                    if (!S.surfacePoint(az0 + (az1 - az0) * t, el0 + (el1 - el0) * t, p, n)) continue;
+                } else {
+                    p = S.projectToSurface(glm::mix(p0, p1, t));
+                    n = S.normalAt(p);
+                }
+                d.guides.push_back(growAt(S, d, a, p, n, len0 + (len1 - len0) * t));
+            }
+            data["ids"] = nlohmann::json::array();
+            for (int i = first; i < int(d.guides.size()); ++i) data["ids"].push_back(i);
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.auto") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            const std::string pattern = a.str("pattern", d.kind == fbh::DescKind::Brows ? "brows" : d.kind == fbh::DescKind::Lashes ? "lashes" : "scalp_grid");
+            const bool replace = a.boolean("replace", true);
+            std::vector<fbh::GuideCurve> made;
+            if (pattern == "scalp_grid") {
+                const float spacing = float(a.num("spacing_cm", 2.5, 0.6, 8.0)) * 0.01f;
+                const float len = float(a.num("length_cm", growDefaults(d.kind).lengthCm, 0.1, 90.0));
+                const std::vector<uint8_t>& elig = d.kind == fbh::DescKind::Scalp ? S.triScalp : S.triSkin;
+
+                std::vector<glm::vec3> cand;
+                for (size_t t = 0; t < S.T.size(); ++t) {
+                    if (!elig[t]) continue;
+                    if (fbh::maskAt(S, d, S.T[t].x) + fbh::maskAt(S, d, S.T[t].y) + fbh::maskAt(S, d, S.T[t].z) < 1.5f) continue;
+                    cand.push_back(S.triCent[t]);
+                }
+                for (int i : fbh::spacedSubset(cand, spacing, 17u + d.seed)) {
+                    const glm::vec3 p = S.projectToSurface(cand[size_t(i)]);
+                    made.push_back(growAt(S, d, a, p, S.normalAt(p), len));
+                }
+            } else if (pattern == "brows") {
+                const int per = a.integer("count", 9, 3, 30);
+                for (int side = 0; side < 2; ++side) {
+                    // iBUG-68: 17-21 subject's right brow (outer -> inner), 22-26 left brow (inner -> outer); run inner -> outer
+                    std::vector<int> ids = side == 0 ? std::vector<int>{21, 20, 19, 18, 17} : std::vector<int>{22, 23, 24, 25, 26};
+                    const auto line = landmarkLine(c, ids, per);
+                    for (int row = 0; row < 2; ++row) {
+                        const float lift = row == 0 ? 0.0022f : -0.0014f;   // upper / lower edge of the brow band
+                        for (int i = 0; i < per; ++i) {
+                            const float t = float(i) / float(per - 1);   // 0 inner .. 1 outer
+                            glm::vec3 p = line[size_t(i)];
+                            const glm::vec3 n0 = S.normalAt(p);
+                            p = S.projectToSurface(p + fbh::safeNorm(fbh::projT(glm::vec3(0, 1, 0), n0)) * lift);
+                            const glm::vec3 n = S.normalAt(p);
+                            const glm::vec3 lat(p.x >= S.C.x ? 1.0f : -1.0f, 0.0f, 0.0f);
+                            glm::vec3 dir = fbh::safeNorm(glm::mix(glm::vec3(0, 1, 0), lat, glm::smoothstep(0.05f, 0.55f, t)) +
+                                                          glm::vec3(0, -0.45f, 0) * glm::smoothstep(0.6f, 1.0f, t));
+                            const float lenCm = float(a.num("length_cm", 0.9, 0.2, 3.0)) * (0.75f + 0.35f * std::sin(t * fbh::kPi));
+                            fbh::GuideCurve gc;
+                            gc.n = n;
+                            gc.cv = fbh::growGuide(S, p, n, dir, lenCm * 0.01f, 5, 0.06f, 0.4f, glm::vec3(0, -1, 0), 0.0003f);
+                            made.push_back(gc);
+                        }
+                    }
+                }
+            } else if (pattern == "lashes") {
+                const int per = a.integer("count", 8, 3, 30);
+                for (int side = 0; side < 2; ++side) {
+                    // upper lids: 36-39 subject's right eye (outer -> inner), 42-45 left eye (inner -> outer)
+                    std::vector<int> ids = side == 0 ? std::vector<int>{36, 37, 38, 39} : std::vector<int>{42, 43, 44, 45};
+                    const auto line = landmarkLine(c, ids, per);
+                    for (int i = 0; i < per; ++i) {
+                        const float t = float(i) / float(per - 1);
+                        glm::vec3 p = line[size_t(i)];
+                        const glm::vec3 n = S.normalAt(p);
+                        p = p + n * 0.0004f + glm::vec3(0, 0.0003f, 0);
+                        const float mid = std::sin(t * fbh::kPi);
+                        const float outer = side == 0 ? 1.0f - t : t;    // 1 at the outer eye corner
+                        const glm::vec3 lat(p.x >= S.C.x ? 1.0f : -1.0f, 0.0f, 0.0f);
+                        // lashes fan out toward the outer corner and slightly inward at the inner corner
+                        glm::vec3 dir = fbh::safeNorm(glm::vec3(0, 0.3f, 1.0f) + lat * (0.55f * glm::smoothstep(0.5f, 1.0f, outer) -
+                                                                                      0.15f * glm::smoothstep(0.5f, 1.0f, 1.0f - outer)));
+                        const float lenCm = float(a.num("length_cm", 0.95, 0.2, 2.5)) * (0.6f + 0.4f * mid);
+                        fbh::GuideCurve gc;
+                        gc.n = n;
+                        gc.cv = fbh::growGuide(S, p, n, dir, lenCm * 0.01f, 6, 0.0f, 0.014f, glm::vec3(0, 1, 0), 0.0002f);
+                        made.push_back(gc);
+                    }
+                }
+            } else fail("INVALID_ARGUMENTS", "pattern is scalp_grid, brows or lashes");
+            if (made.empty()) fail("NO_SURFACE_HIT", "no guides could be placed (mask empty?)");
+            if (replace) d.guides.clear();
+            const int first = int(d.guides.size());
+            d.guides.insert(d.guides.end(), made.begin(), made.end());
+            data["added"] = int(made.size());
+            data["first_id"] = first;
+            data["guides"] = d.guides.size();
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.list") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            nlohmann::json gl = nlohmann::json::array();
+            for (size_t g = 0; g < d.guides.size(); ++g) gl.push_back(guideJson(S, d.guides[g], int(g)));
+            data["description"] = d.name;
+            data["guides"] = gl;
+            return R;
+        } else if (op == "groom.guide.delete") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            auto ids = resolveIds(d, args.contains("ids") ? args["ids"] : nlohmann::json());
+            for (auto it = ids.rbegin(); it != ids.rend(); ++it) d.guides.erase(d.guides.begin() + *it);
+            data["deleted"] = ids.size();
+            data["guides"] = d.guides.size();
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.move_cv") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            const auto ids = resolveIds(d, args.contains("id") ? args["id"] : nlohmann::json(-1));
+            auto& g = d.guides[size_t(ids[0])];
+            const int k = a.integer("cv", int(g.cv.size()) - 1, 0, int(g.cv.size()) - 1);
+            glm::vec3 to = g.cv[size_t(k)];
+            if (a.has("to")) {
+                const auto& v = args["to"];
+                if (!v.is_array() || v.size() != 3) fail("INVALID_ARGUMENTS", "to must be [x, y, z] (metres, head space)");
+                to = glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+            } else if (a.has("delta_cm")) {
+                const auto& v = args["delta_cm"];
+                if (!v.is_array() || v.size() != 3) fail("INVALID_ARGUMENTS", "delta_cm must be [dx, dy, dz]");
+                to += glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>()) * 0.01f;
+            } else fail("INVALID_ARGUMENTS", "move_cv needs to or delta_cm");
+            fbh::moveGuideCV(S, g, k, to);
+            data["guide"] = guideJson(S, g, ids[0]);
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.set_length") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const auto ids = resolveIds(d, args.contains("ids") ? args["ids"] : nlohmann::json());
+            if (!a.has("length_cm") && !a.has("scale")) fail("INVALID_ARGUMENTS", "set_length needs length_cm or scale");
+            for (int i : ids) {
+                auto& g = d.guides[size_t(i)];
+                const float L = a.has("length_cm") ? float(a.num("length_cm", 10, 0.1, 90)) * 0.01f : fbh::polyLength(g.cv) * float(a.num("scale", 1, 0.05, 5));
+                fbh::setCurveLength(g.cv, L);
+                fbh::collideCurve(surfaceOf(s), g.cv, growDefaults(d.kind).clearMm * 1e-3f);
+            }
+            data["changed"] = ids.size();
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.normalize" || op == "groom.guide.rebuild") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const auto ids = resolveIds(d, args.contains("ids") ? args["ids"] : nlohmann::json());
+            const int cv = op == "groom.guide.rebuild" ? a.integer("cv_count", 10, 2, 64) : -1;
+            for (int i : ids) {
+                auto& g = d.guides[size_t(i)];
+                g.cv = fbh::resampleByArc(g.cv, cv > 0 ? cv : int(g.cv.size()));
+            }
+            data["changed"] = ids.size();
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.mirror") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const std::string from = a.str("from", "left");
+            if (from != "left" && from != "right") fail("INVALID_ARGUMENTS", "from is left (subject's left, +x) or right");
+            data["mirrored"] = fbh::mirrorGuides(surfaceOf(s), d, from == "left");
+            data["guides"] = d.guides.size();
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.sculpt") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            fbh::GuideBrush b;
+            if (!fbh::guideBrushFromName(a.str("brush", "comb"), b)) fail("INVALID_ARGUMENTS", "brush is comb, length, cut, smooth or puff");
+            if (!a.has("center")) fail("INVALID_ARGUMENTS", "sculpt needs center {az_deg, el_deg} | {point} | {screen}");
+            glm::vec3 p, n;
+            resolvePoint(c, args["center"], p, n, "center");
+            const float radius = float(a.num("radius_cm", 3.0, 0.2, 30.0)) * 0.01f;
+            const float strength = float(a.num("strength", 0.5, 0.0, 1.0));
+            glm::vec3 vec(0.0f);
+            if (b == fbh::GuideBrush::Comb) {
+                const glm::vec3 dir = resolveDir(S, args.contains("direction") ? args["direction"] : nlohmann::json(), p, n, "back");
+                vec = dir * float(a.num("distance_cm", 3.0, 0.0, 40.0)) * 0.01f;
+            }
+            data["changed"] = fbh::sculptGuides(S, d, p, radius, b, vec, strength, a.boolean("symmetry", false), growDefaults(d.kind).clearMm * 1e-3f);
+            guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.modifier.add") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            fbh::ModType t;
+            if (!fbh::modTypeFromName(a.str("type"), t)) fail("INVALID_ARGUMENTS", "type is clump, noise, cut or curl");
+            std::string name = a.has("name") ? safeName(a.str("name")) : fbh::nextModifierName(d, t);
+            for (const auto& m : d.modifiers) if (m.name == name) fail("NAME_EXISTS", "modifier '" + name + "' exists");
+            auto m = fbh::makeModifier(t, name);
+            modifierValues(args.contains("values") ? args["values"] : nlohmann::json(), m);
+            d.modifiers.push_back(m);
+            data["modifier"] = fbh::modifierToJson(m);
+            regen = true;
+        } else if (op == "groom.modifier.set" || op == "groom.modifier.remove" || op == "groom.modifier.move") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const std::string name = a.str("name");
+            int mi = -1;
+            for (size_t i = 0; i < d.modifiers.size(); ++i) if (d.modifiers[i].name == name) mi = int(i);
+            if (mi < 0) fail("UNKNOWN_MODIFIER", "no modifier '" + name + "' on " + d.name + " (groom.state lists them)");
+            if (op == "groom.modifier.set") {
+                modifierValues(args.contains("values") ? args["values"] : nlohmann::json(), d.modifiers[size_t(mi)]);
+                data["modifier"] = fbh::modifierToJson(d.modifiers[size_t(mi)]);
+            } else if (op == "groom.modifier.remove") {
+                d.modifiers.erase(d.modifiers.begin() + mi);
+                data["removed"] = name;
+            } else {
+                const int to = a.integer("index", 0, 0, std::max(0, int(d.modifiers.size()) - 1));
+                auto m = d.modifiers[size_t(mi)];
+                d.modifiers.erase(d.modifiers.begin() + mi);
+                d.modifiers.insert(d.modifiers.begin() + to, m);
+                data["index"] = to;
+            }
+            regen = true;
+        } else if (op == "groom.mask.paint" || op == "groom.region.paint") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            if (!a.has("center")) fail("INVALID_ARGUMENTS", "paint needs center {az_deg, el_deg} | {point} | {screen}");
+            glm::vec3 p, n;
+            resolvePoint(c, args["center"], p, n, "center");
+            const float radius = float(a.num("radius_cm", 2.0, 0.1, 30.0)) * 0.01f;
+            if (op == "groom.mask.paint") {
+                const std::string mode = a.str("mode", "paint");
+                fbh::PaintMode pm = mode == "erase" ? fbh::PaintMode::Erase : mode == "smooth" ? fbh::PaintMode::Smooth : fbh::PaintMode::Paint;
+                if (mode != "paint" && mode != "erase" && mode != "smooth") fail("INVALID_ARGUMENTS", "mode is paint, erase or smooth");
+                data["vertices"] = fbh::paintMask(S, d, p, n, radius, float(a.num("value", 1.0, 0.0, 1.0)), pm, float(a.num("strength", 1.0, 0.0, 1.0)));
+            } else {
+                data["vertices"] = fbh::paintRegion(S, d, p, n, radius, a.integer("region", 1, 0, 255));
+            }
+            doc.surfaceVerts = S.V.size();
+            regen = true;
+        } else if (op == "groom.mask.fill") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            fbh::paintMask(S, d, glm::vec3(0.0f), glm::vec3(0, 1, 0), 0.0f, float(a.num("value", 1.0, 0.0, 1.0)), fbh::PaintMode::Flood);
+            doc.surfaceVerts = S.V.size();
+            regen = true;
+        } else if (op == "groom.mask.clear") {
+            requireManual();
+            targetDesc(s, a).mask.clear();
+            regen = true;
+        } else if (op == "groom.region.split") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            fbh::regionSplitX(S, d, float(a.num("offset_cm", 0.0, -8.0, 8.0)) * 0.01f);
+            doc.surfaceVerts = S.V.size();
+            data["regions"] = {1, 2};
+            regen = true;
+        } else if (op == "groom.region.clear") {
+            requireManual();
+            targetDesc(s, a).region.clear();
+            regen = true;
+        } else {
+            fail("UNKNOWN_OP", "unknown groom op '" + op + "' (cmd.catalog ops)");
+        }
+
+        if (guidesEdited) data["previewed"] = s.previewManualGuides();
+        if (regen && a.boolean("regenerate", true)) { s.requestRegenerate(); data["regenerating"] = true; }
+        else data["regenerating"] = false;
+        if (const auto* d = doc.activeDesc()) { data["active_description"] = d->name; data["active_guides"] = d->guides.size(); }
+    } catch (const OpError& e) {
+        R.ok = false;
+        R.code = e.code;
+        R.message = e.msg;
+    } catch (const std::exception& e) {
+        R.ok = false;
+        R.code = "INVALID_ARGUMENTS";
+        R.message = e.what();
+    }
+    return R;
+}
+
+}  // namespace fb

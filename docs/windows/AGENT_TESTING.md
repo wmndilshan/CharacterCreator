@@ -8,7 +8,7 @@ named-pipe bridge). Mouse-click control is not used as an editing API; scenario 
 ```powershell
 cd agent
 npm test                       # unit tests: schemas, agentic loop
-node dist\tests\e2e_agent.js   # scripted planner against the real editor; A B C D J by default
+node dist\tests\e2e_agent.js   # scripted planner against the real editor; every scenario by default (name some: ... K)
 ```
 
 | Suite | Result | Covers |
@@ -19,6 +19,7 @@ node dist\tests\e2e_agent.js   # scripted planner against the real editor; A B C
 | e2e C | PASS 5/5 | smile channels, blink, gaze, rendered close-up changes |
 | e2e D | PASS 7/7 | blouse and skirt through the garment engine, colours, a style parameter, dynamic cloth, project save |
 | e2e J | PASS 8/8 | approval-gated research export, project reload (hair, FACS, garments, timeline), two valid GLBs |
+| e2e K | PASS 6/6 | manual XGen-style guide groom through the `groom.*` tools: head hair with clump + noise, centre parting, brows and lashes from the face landmarks; internal commands only; rendered head changes (see `docs/architecture/manual_groom.md`) |
 
 ## What changed in this branch
 

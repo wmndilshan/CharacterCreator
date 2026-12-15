@@ -219,6 +219,45 @@ const tests: Record<string, () => Promise<Outcome>> = {
       return { test: "J", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: glbs };
     } finally { if (ed2) await ed2.close(); else await ed.close().catch(() => {}); }
   },
+
+  async K() {   // manual XGen-style guide groom through the groom.* tools: head hair + brows + lashes, modifiers, parting
+    const checks: Check[] = [];
+    const ed = await launchEditor("K");
+    try {
+      await ed.bridge.call("cmd.camera", { view: "face", yaw: -35 });
+      await ed.bridge.call("studio.wait_for_idle", { timeout_ms: 180000 });
+      const before = (await ed.bridge.call("studio.capture_viewport", { name: "K_before" })).file;
+      const model = scripted("K", ["Start an empty guide groom", "Scalp guides combed back, clumps and noise", "Centre parting", "Brows and lashes from the face", "Generate and capture"], [
+        { calls: [{ name: "groom__begin", args: { from: "empty", reset: true, name: "agent_groom" } }] },
+        { calls: [{ name: "groom__guides", args: { action: "auto", pattern: "scalp_grid", spacing_cm: 2.4, length_cm: 18, flow: "back" } }] },
+        { calls: [{ name: "groom__modifier", args: { action: "add", type: "clump", values: { clump: 0.6 } } },
+                  { name: "groom__modifier", args: { action: "add", type: "noise", values: { magnitude_cm: 0.4 } } }] },
+        { calls: [{ name: "groom__paint", args: { map: "region", action: "split", offset_cm: 0 } }] },
+        { calls: [{ name: "groom__description", args: { action: "add", kind: "brows" } }, { name: "groom__guides", args: { action: "auto", pattern: "brows" } }] },
+        { calls: [{ name: "groom__description", args: { action: "add", kind: "lashes" } }, { name: "groom__guides", args: { action: "auto", pattern: "lashes" } }] },
+        { calls: [{ name: "groom__generate", args: {} }, { name: "groom__state", args: {} }] },
+      ], "Guide groom built: combed-back head hair with clumps, a centre parting, brows and lashes.");
+      const s = await runAgent(ed, model, "Groom this character manually like in XGen: guides combed back, clumping, a centre parting, plus eyebrows and eyelashes.");
+      const state = await st(ed);
+      const g = state.hair.groom ?? {};
+      const per: Record<string, any> = Object.fromEntries((g.descriptions ?? []).map((d: any) => [d.name, d]));
+      check(checks, "manual groom active", g.manual === true, g.manual);
+      check(checks, "head hair, brows and lashes all generated strands",
+            ["HeadHair_desc", "Brows_desc", "Lashes_desc"].every((n) => (per[n]?.built?.strands ?? 0) > 50), Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v.built])));
+      check(checks, "agent clump + noise appended to the head-hair stack, and a two-region parting", (() => { const m = per.HeadHair_desc?.modifiers ?? []; const tail = m.slice(-2);   // the head-hair preset starts with its own clump + noise
+              return tail.map((x: any) => x.type).join(",") === "clump,noise" && Math.abs(tail[0].clump - 0.6) < 1e-3 && Math.abs(tail[1].magnitude_cm - 0.4) < 1e-3; })() &&
+            (per.HeadHair_desc?.regions ?? []).length >= 2,
+            per.HeadHair_desc);
+      check(checks, "all tool calls ok", s.toolLog.every((e) => e.ok), trace(s));
+      check(checks, "every edit used an internal command (no UI events)", s.toolLog.every((e) => e.path === "command" || e.path === "read"), s.toolLog.map((e) => `${e.name}:${e.path}`));
+      await ed.bridge.call("cmd.camera", { view: "face", yaw: -35 });
+      await ed.bridge.call("studio.wait_for_idle", { timeout_ms: 180000 });
+      const after = (await ed.bridge.call("studio.capture_viewport", { name: "K_after" })).file;
+      const d = pngDiff(before, after);
+      check(checks, "rendered head changed (mean |dRGB| > 1)", d > 1, d);
+      return { test: "K", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [before, after] };
+    } finally { await ed.close(); }
+  },
 };
 
 async function main() {

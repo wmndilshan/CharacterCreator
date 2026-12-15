@@ -1147,5 +1147,181 @@ export const photoTools: ToolDef[] = [
   }),
 ];
 
-export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
+// ------------------------------------------------------------------------------------------------ manual groom (XGen-style)
+// Typed groom.* commands (app/src/GroomOps.cpp): the same functions the Groom panel's buttons call. Edits regenerate the
+// strands asynchronously; every editing tool waits for /hair/busy to fall before answering.
+const groomPos = z.object({
+  az_deg: z.number().min(-360).max(360).optional().describe("head azimuth: 0 face (+z), 90 subject's left (+x), 180 back, -90 right"),
+  el_deg: z.number().min(-90).max(90).optional().describe("elevation above the head's equator (0 ear level, 90 crown)"),
+  point: z.array(z.number()).optional().describe("[x, y, z] head space, metres"),
+  screen: z.array(z.number()).optional().describe("[u, v] viewport 0..1, top-left origin"),
+});
+const groomDesc = z.string().min(1).max(64).optional().describe("description name (default: the active one)");
+async function groomCall(ctx: ToolContext, op: string, args: Record<string, unknown>) {
+  const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+  const r = await apply(ctx, op, clean);
+  if (r.regenerating !== false) await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+  return r;
+}
+async function groomSummary(ctx: ToolContext) {
+  const st = await ctx.studio.state();
+  return { strands: st.hair?.strands, groom: st.hair?.groom };
+}
+
+export const groomTools: ToolDef[] = [
+  defineTool({
+    name: "groom.begin", risk: "edit", scopes: ["Hair"],
+    description: "Enter manual (guide) groom mode. from=style converts the current procedural hairstyle into editable guides; from=empty starts a blank groom. Afterwards add descriptions, guides and modifiers, like XGen.",
+    schema: z.object({
+      from: z.enum(["empty", "style"]).default("empty"),
+      name: z.string().min(1).max(64).optional(),
+      spacing_cm: z.number().min(0.8).max(8).optional().describe("guide spacing when converting a style"),
+      reset: z.boolean().optional().describe("discard an existing manual groom document (default: only when not already in groom mode)"),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await groomCall(ctx, "groom.begin", a as any);
+      return ok(`manual groom started (${r.guides ?? 0} guides)`, ctx, "command", { data: { ...r, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.state", risk: "read", scopes: ["Hair"],
+    description: "Manual groom document: descriptions (kind, density, length, width, pigment, modifiers, guide count, mask/region painted), active description, last build stats and warnings.",
+    schema: z.object({ verbose: z.boolean().default(false) }),
+    run: (a, ctx) => guard(ctx, async () => ok("groom read", ctx, "read", { data: await apply(ctx, "groom.state", { verbose: a.verbose }) })),
+  }),
+  defineTool({
+    name: "groom.exit", risk: "edit", scopes: ["Hair"],
+    description: "Leave manual groom mode and return to the procedural style builder (the groom document is kept and can be resumed with groom.begin).",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { await groomCall(ctx, "groom.exit", {}); return ok("back to the style builder", ctx, "command"); }),
+  }),
+  defineTool({
+    name: "groom.description", risk: "edit", scopes: ["Hair"],
+    description: "Manage descriptions (one fibre type each: scalp head hair, brows, lashes, custom). add / select / remove, or set fields: density (strands per cm2; per cm along guides), area (surface | near_guides | along_guides), near_radius_mm, seed, max_strands, cv_count, length_scale, width_mm, stiffness, simulate, visible, eumelanin 0..14, pheomelanin 0..6, pigment_variation, highlight_fraction, highlight_eumelanin, highlight_pheomelanin, collection, name.",
+    schema: z.object({
+      action: z.enum(["add", "select", "remove", "set"]),
+      kind: z.enum(["scalp", "brows", "lashes", "custom"]).optional().describe("for add"),
+      name: z.string().min(1).max(64).optional().describe("new name (add) or the description to select/remove"),
+      collection: z.string().min(1).max(64).optional(),
+      description: groomDesc.describe("for set: the description to edit (default active)"),
+      values: z.record(z.string(), z.union([z.number(), z.boolean(), z.string()])).optional().describe("for set: {field: value}"),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const args: Record<string, unknown> = { kind: a.kind, name: a.name, collection: a.collection, description: a.description, values: a.values };
+      if (a.action === "set") delete args.name;
+      const r = await groomCall(ctx, `groom.description.${a.action}`, args);
+      return ok(`description ${a.action}: ${r.description ?? r.removed ?? ""}`, ctx, "command", { data: { ...r, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.guides", risk: "edit", scopes: ["Hair"],
+    description: "Edit guide curves of a description. auto (pattern scalp_grid | brows | lashes from face landmarks; replaces by default), add (one guide at a position), add_row (count guides between from and to), delete, set_length (length_cm or scale), normalize, rebuild (cv_count), mirror (from left|right), sculpt (brush comb|length|cut|smooth|puff at center; comb uses direction + distance_cm), move_cv (id, cv, to [x,y,z] | delta_cm [dx,dy,dz]), list. Flows: down, back, forward, left, right, up, out, radial, lateral.",
+    schema: z.object({
+      action: z.enum(["auto", "add", "add_row", "delete", "set_length", "normalize", "rebuild", "mirror", "sculpt", "move_cv", "list"]),
+      description: groomDesc,
+      pattern: z.enum(["scalp_grid", "brows", "lashes"]).optional(),
+      replace: z.boolean().optional(),
+      spacing_cm: z.number().min(0.6).max(8).optional(),
+      count: z.number().int().min(2).max(200).optional(),
+      position: groomPos.optional().describe("add: root position"),
+      from: z.union([groomPos, z.enum(["left", "right"])]).optional().describe("add_row: start position; mirror: source side"),
+      to: z.union([groomPos, z.array(z.number())]).optional().describe("add_row: end position; move_cv: [x, y, z]"),
+      center: groomPos.optional().describe("sculpt: brush centre"),
+      length_cm: z.number().min(0.1).max(90).optional(),
+      length_end_cm: z.number().min(0.1).max(90).optional(),
+      scale: z.number().min(0.05).max(5).optional(),
+      flow: z.enum(["down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"]).optional(),
+      lift: z.number().min(0).max(1).optional(),
+      bend_cm: z.number().min(0).max(80).optional(),
+      cv_count: z.number().int().min(2).max(64).optional(),
+      ids: z.union([z.array(z.number().int()), z.literal("all")]).optional(),
+      id: z.number().int().optional(),
+      cv: z.number().int().optional(),
+      delta_cm: z.array(z.number()).optional(),
+      brush: z.enum(["comb", "length", "cut", "smooth", "puff"]).optional(),
+      radius_cm: z.number().min(0.2).max(30).optional(),
+      strength: z.number().min(0).max(1).optional(),
+      direction: z.enum(["down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"]).optional(),
+      distance_cm: z.number().min(0).max(40).optional(),
+      symmetry: z.boolean().optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const { action, position, ...rest } = a as any;
+      const args: Record<string, unknown> = { ...rest, ...(position ?? {}) };
+      if (action === "list") return ok("guides listed", ctx, "read", { data: await apply(ctx, "groom.guide.list", { description: a.description }) });
+      const r = await groomCall(ctx, `groom.guide.${action}`, args);
+      const n = r.added ?? r.changed ?? r.deleted ?? r.mirrored ?? (Array.isArray(r.ids) ? r.ids.length : r.id !== undefined ? 1 : 0);
+      return ok(`guides ${action}: ${n} (description has ${r.guides ?? "?"} guides)`, ctx, "command", { data: { ...r, guide: undefined, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.modifier", risk: "edit", scopes: ["Hair"],
+    description: "Modifier stack of a description (applied in order). add type clump (clump 0..1, density clumps/cm2, variance, clump_scale ramp), noise (magnitude_cm, frequency, correlation, preserve_length, magnitude_scale ramp), cut (amount, random), curl (radius_mm, count turns, curl_scale ramp); set values; remove; move to index. Ramps are [[pos, value], ...] root->tip.",
+    schema: z.object({
+      action: z.enum(["add", "set", "remove", "move"]),
+      description: groomDesc,
+      type: z.enum(["clump", "noise", "cut", "curl"]).optional(),
+      name: z.string().min(1).max(64).optional().describe("modifier name (set/remove/move; optional for add)"),
+      index: z.number().int().min(0).optional(),
+      values: z.record(z.string(), z.any()).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await groomCall(ctx, `groom.modifier.${a.action}`, a as any);
+      return ok(`modifier ${a.action}: ${r.modifier?.name ?? r.removed ?? a.name ?? ""}`, ctx, "command", { data: { ...r, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.paint", risk: "edit", scopes: ["Hair"],
+    description: "Paint maps of a description. mask: where strands grow (paint value 0..1 | erase | smooth at center with radius_cm; fill value; clear = everywhere). region: region ids for clean partings (paint region id at center; split = left/right halves at offset_cm; clear).",
+    schema: z.object({
+      map: z.enum(["mask", "region"]),
+      action: z.enum(["paint", "fill", "clear", "split"]),
+      description: groomDesc,
+      center: groomPos.optional(),
+      radius_cm: z.number().min(0.1).max(30).optional(),
+      mode: z.enum(["paint", "erase", "smooth"]).optional(),
+      value: z.number().min(0).max(1).optional(),
+      strength: z.number().min(0).max(1).optional(),
+      region: z.number().int().min(0).max(255).optional(),
+      offset_cm: z.number().min(-10).max(10).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if ((a.map === "mask" && a.action === "split") || (a.map === "region" && a.action === "fill"))
+        return { ok: false, summary: `${a.map} has no ${a.action}`, error: { code: "INVALID_ARGUMENTS", message: `${a.map}.${a.action} does not exist`, recovery: "mask: paint/fill/clear; region: paint/split/clear" }, evidence: { path: "command", calls: ctx.studio.resetEvidence() } };
+      const { map, action, ...rest } = a as any;
+      const r = await groomCall(ctx, `groom.${map}.${action}`, rest);
+      return ok(`${map} ${action}${r.vertices !== undefined ? ` (${r.vertices} vertices)` : ""}`, ctx, "command", { data: { ...r, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.width_ramp", risk: "edit", scopes: ["Hair"],
+    description: "Strand width along the fibre, root (pos 0) to tip (pos 1), as a multiplier of width_mm: keys [[pos, value], ...], values 0..1.5.",
+    schema: z.object({ description: groomDesc, keys: z.array(z.array(z.number()).min(2).max(2)).min(2).max(16) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await groomCall(ctx, "groom.width_ramp", a as any);
+      return ok("width ramp set", ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "groom.generate", risk: "edit", scopes: ["Hair"],
+    description: "Regenerate the strands (primitives) of every visible description from the guides now and report the counts.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      await groomCall(ctx, "groom.generate", {});
+      const st = await apply(ctx, "groom.state", {});
+      return ok(`generated ${st.build?.strands ?? "?"} strands`, ctx, "command", { data: st });
+    }),
+  }),
+  defineTool({
+    name: "groom.file", risk: "edit", scopes: ["Hair"],
+    description: "Save the manual groom document under a name (cache/grooms/<name>.json), or load one (enters groom mode and regenerates).",
+    schema: z.object({ action: z.enum(["save", "load"]), name: z.string().regex(/^[A-Za-z0-9_\-]{1,48}$/) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await groomCall(ctx, `groom.${a.action}`, { name: a.name });
+      return ok(`groom ${a.action === "save" ? "saved" : "loaded"}: ${a.name}`, ctx, "command", { data: { ...r, path: undefined } });
+    }),
+  }),
+];
+
+export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...groomTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
 export const toolByName = (n: string) => ALL_TOOLS.find((t) => t.name === n);

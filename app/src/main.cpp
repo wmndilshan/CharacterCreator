@@ -16,6 +16,7 @@
 #include "FBBrowRenderer.hpp"
 #include "HairRenderer.hpp"
 #include "FBHairStudio.hpp"
+#include "GroomOps.hpp"
 #include "HairProductionEngine.hpp"
 #include "Mesh.hpp"
 #include "MeshLoader.hpp"

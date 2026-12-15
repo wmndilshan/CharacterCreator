@@ -158,7 +158,8 @@
         if (gFBH) {
             nlohmann::json hs = gFBH->spec;
             st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
-                          {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"}};
+                          {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"},
+                          {"groom", gFBH->manualMode() ? fb::groomState(*gFBH) : nlohmann::json{{"manual", false}}}};
         }
         st["light"] = {{"preset", light.presetIdx}, {"key", light.keyIntensity}, {"keyAz", light.keyAzimuthDeg}};
         st["history"] = {{"depth", fb::studioHistoryDepth()}, {"cursor", fb::studioHistoryCursor()}};

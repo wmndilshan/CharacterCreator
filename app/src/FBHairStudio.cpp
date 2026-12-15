@@ -113,6 +113,7 @@ bool FBHairStudio::loadSubjectHead(const std::string& headObjPath, std::string& 
 
     head_ = std::move(tmpHead);
     subject_ = matched;
+    surfaceDirty_ = true;
     renderer_.uploadHeadSDF(head_);
     headSdfUploaded_ = true;
     applyPreset(subject_.defaultStyle);
@@ -130,6 +131,7 @@ void FBHairStudio::updateDeformedHead(const std::vector<glm::vec3>& verts, const
     head_.loadFromBuffers(verts, faces, regions, "");
     head_.meshHash = canonicalHash;
     head_.sourcePath = canonicalSource;
+    surfaceDirty_ = true;
     renderer_.uploadHeadSDF(head_);
     headSdfUploaded_ = true;
     if (renderer_.loaded()) {
@@ -163,7 +165,7 @@ void FBHairStudio::applySubjectPigment(fbh::StyleSpec& s) const {
 
 bool FBHairStudio::applyPreset(const std::string& name) {
     for (const auto& p : fbh::builtinPresets()) {
-        if (p.name == name) { spec = p; applySubjectPigment(spec); return true; }
+        if (p.name == name) { spec = p; applySubjectPigment(spec); manualMode_ = false; return true; }
     }
     return false;
 }
@@ -181,7 +183,24 @@ bool FBHairStudio::applyPresetOrFile(const std::string& nameOrPath) {
 void FBHairStudio::requestRegenerate() {
     // a request while a groom is still generating is queued and runs when it lands, with the spec as it is then.
     // Before, it was dropped: a style picked during generation never appeared (found by the 13-style GUI catalog test).
-    if (pending_.valid()) { regenQueued_ = true; status = "Queued " + spec.name + " ..."; return; }
+    if (pending_.valid()) { regenQueued_ = true; status = "Queued " + (manualMode_ ? "groom " + manualDoc.name : spec.name) + " ..."; return; }
+    if (manualMode_) {
+        if (!groomSurface()) { status = "Cannot generate: no head surface"; return; }
+        std::shared_ptr<fbh::GroomSurface> surf = surface_;   // keeps the surface alive for the job
+        auto doc = std::make_shared<fbh::ManualGroomDoc>(manualDoc);
+        const float lodFrac = renderer_.lodPointFraction;
+        const uint64_t gen = ++generation_;
+        status = "Generating groom " + doc->name + " ...";
+        pending_ = std::async(std::launch::async, [surf, doc, lodFrac, gen]() {
+            GenResult r;
+            r.manual = std::make_shared<fbh::ManualBuildResult>(fbh::buildManualGroom(*surf, *doc));
+            r.groom = std::move(r.manual->groom);
+            r.prep = FBHairRenderer::prepare(r.groom, lodFrac);   // GL-free renderer arrays, off the render thread
+            r.generation = gen;
+            return r;
+        });
+        return;
+    }
     auto issues = fbh::validate(spec);
     for (const auto& is : issues) if (is.fatal) { status = "Cannot generate: " + is.message; return; }
     fbh::StyleSpec s = spec;
@@ -200,6 +219,16 @@ void FBHairStudio::requestRegenerate() {
 }
 
 bool FBHairStudio::regenerateBlocking() {
+    if (manualMode_) {
+        if (!groomSurface()) { status = "Cannot generate: no head surface"; return false; }
+        regenQueued_ = false;
+        auto m = std::make_shared<fbh::ManualBuildResult>(fbh::buildManualGroom(*surface_, manualDoc));
+        groom_ = std::move(m->groom);
+        lastGenMs = groom_.stats.ms;
+        uploadGroom();
+        adoptManualResult(m);
+        return groom_.stats.strands > 0;
+    }
     auto issues = fbh::validate(spec);
     for (const auto& is : issues) if (is.fatal) { status = "Cannot generate: " + is.message; return false; }
     regenQueued_ = false;   // this builds the current spec already
@@ -216,7 +245,101 @@ void FBHairStudio::pollAsync() {
     groom_ = std::move(r.groom);
     lastGenMs = groom_.stats.ms;
     uploadGroom(std::move(r.prep));
+    if (r.manual) adoptManualResult(r.manual);
+    else manualBinding_ = fbh::ManualBinding{};
     if (regenQueued_) { regenQueued_ = false; requestRegenerate(); }
+}
+
+// ---------------------------------------------------------------------------
+// manual (guide-driven) grooming
+// ---------------------------------------------------------------------------
+const fbh::GroomSurface* FBHairStudio::groomSurface() {
+    if (head_.bvh.tris.empty()) return nullptr;
+    if (!surface_ || surfaceDirty_ || surfaceHeadHash_ != head_.meshHash || surfaceHeadVerts_ != head_.bvh.V.size()) {
+        if (pending_.valid()) pending_.wait();   // a running build reads the head through the old surface
+        surface_ = fbh::makeHeadSurface(head_);
+        surfaceHeadHash_ = head_.meshHash;
+        surfaceHeadVerts_ = head_.bvh.V.size();
+        surfaceDirty_ = false;
+    }
+    return surface_.get();
+}
+
+void FBHairStudio::enterManualMode() {
+    const fbh::GroomSurface* S = groomSurface();
+    if (manualDoc.descs.empty()) {
+        manualDoc = fbh::ManualGroomDoc{};
+        manualDoc.descs.push_back(fbh::makeDescription(fbh::DescKind::Scalp, "HeadHair_desc", "Hair_coll"));
+        // pigment from the current style / subject, so a new groom starts in the character's colour
+        manualDoc.descs[0].eumelanin = spec.eumelanin;
+        manualDoc.descs[0].pheomelanin = spec.pheomelanin;
+    }
+    if (S) manualDoc.surfaceVerts = S->V.size();
+    manualMode_ = true;
+}
+
+void FBHairStudio::exitManualMode() {
+    if (!manualMode_) return;
+    manualMode_ = false;
+    manualBinding_ = fbh::ManualBinding{};
+    requestRegenerate();
+}
+
+void FBHairStudio::adoptManualResult(const std::shared_ptr<fbh::ManualBuildResult>& m) {
+    if (!m) return;
+    manualBinding_ = m->binding;
+    manualStats_ = m->descStats;
+    manualWarnings_ = m->warnings;
+    ++manualBuilds_;
+    for (const auto& w : manualWarnings_) status += "\nNote: " + w;
+}
+
+bool FBHairStudio::manualPreviewValid() const {
+    if (!manualMode_ || !manualBinding_.valid() || manualBinding_.guideCounts.size() != manualDoc.descs.size()) return false;
+    for (size_t i = 0; i < manualDoc.descs.size(); ++i)
+        if (manualDoc.descs[i].guides.size() != manualBinding_.guideCounts[i]) return false;
+    return true;
+}
+
+bool FBHairStudio::previewManualGuides() {
+    if (!manualMode_ || pending_.valid() || !renderer_.loaded()) return false;
+    const fbh::GroomSurface* S = groomSurface();
+    if (!S) return false;
+    std::vector<glm::vec3> cur;
+    if (!fbh::manualDriverCurves(*S, manualDoc, manualBinding_, cur) || cur.size() != groom_.guideRest.size()) return false;
+    joinSim();
+    if (!sim_.poseTo(cur, headM_)) return false;
+    renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
+    renderer_.invalidateSortCache();
+    volumeDirty_ = true;
+    return true;
+}
+
+bool FBHairStudio::saveManualDoc(const std::string& path, std::string& err) const {
+    std::error_code ec;
+    if (fs::path(path).has_parent_path()) fs::create_directories(fs::path(path).parent_path(), ec);
+    std::ofstream f(path);
+    if (!f) { err = "cannot write " + path; return false; }
+    f << fbh::docToJson(manualDoc).dump(1);
+    if (!f.good()) { err = "write failed: " + path; return false; }
+    return true;
+}
+
+bool FBHairStudio::loadManualDoc(const std::string& path, std::string& err) {
+    nlohmann::json j;
+    try {
+        std::ifstream f(path);
+        if (!f) { err = "cannot read " + path; return false; }
+        j = nlohmann::json::parse(f);
+    } catch (const std::exception& e) { err = e.what(); return false; }
+    fbh::ManualGroomDoc d;
+    if (!fbh::docFromJson(j, d, err)) return false;
+    const fbh::GroomSurface* S = groomSurface();
+    if (S && d.surfaceVerts != 0 && d.surfaceVerts != S->V.size())
+        status = "Note: the groom's density masks / region maps were painted on another head; they are ignored here";
+    manualDoc = std::move(d);
+    manualMode_ = true;
+    return true;
 }
 
 void FBHairStudio::uploadGroom(std::shared_ptr<HairUploadPrep> prep) {
@@ -592,6 +715,8 @@ bool FBHairStudio::saveBundle(const std::string& dir, const nlohmann::json& appS
     j["animation"] = {{"mode", anim.mode}, {"amplitude_deg", anim.amplitudeDeg}, {"frequency_hz", anim.frequencyHz},
                       {"yaw", anim.manualYawDeg}, {"pitch", anim.manualPitchDeg}, {"roll", anim.manualRollDeg}};
     j["app"] = appState;
+    j["manual_groom"] = manualMode_;
+    if (manualMode_ && !saveManualDoc((fs::path(dir) / "manual_groom.json").string(), err)) return false;
     std::ofstream f(fs::path(dir) / "character.json");
     f << j.dump(2);
     if (!f.good()) { err = "cannot write character.json"; return false; }
@@ -617,7 +742,12 @@ bool FBHairStudio::loadBundle(const std::string& dir, nlohmann::json& appStateOu
     spec = j.at("style").get<fbh::StyleSpec>();
     settings.seed = j.value("groom_seed", settings.seed);
     settings.targetStrands = j.value("groom_target_strands", settings.targetStrands);
-    if (st == fbh::LoadStatus::Ok) {
+    manualMode_ = false;
+    if (j.value("manual_groom", false)) {
+        // manual grooms are rebuilt from their document (width ramps / facial fibres are not in hair.fbhg)
+        if (!loadManualDoc((fs::path(dir) / "manual_groom.json").string(), err)) { err = "manual_groom.json: " + err; return false; }
+        if (!regenerateBlocking()) { err = "manual groom rebuild produced no strands"; return false; }
+    } else if (st == fbh::LoadStatus::Ok) {
         groom_ = std::move(g);
         groom_.spec = spec;
         uploadGroom();
