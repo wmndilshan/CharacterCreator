@@ -142,6 +142,15 @@ set_source_files_properties(src/main.cpp src/GarmentEngine.cpp src/BodySystem.cp
     INCLUDE_DIRECTORIES "${CC_THIRD_PARTY}/clo3d"
     COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-variable;-Wno-unused-function")
 
+# main.cpp is one ~15k-line translation unit (main() with the UI loop, bridge dispatch and scripted modes inlined from
+# the .inl files). GCC's -O3 is superlinear on it: measured alone on the i7-6700HQ, -O1 326 s, -O2 647 s, -O3 1059 s.
+# Its per-frame work is glue: the per-vertex hot paths live in their own -O3 translation units (AnatomyController,
+# BodySystem, Mesh, FBHair*, clo3d). docs/windows/BUILD_OPTIMIZATION.md has the runtime A/B behind this default.
+set(CC_MAIN_TU_OPT "-O1" CACHE STRING "Optimisation flag for app/src/main.cpp only (empty = the build type's flags)")
+if(CC_MAIN_TU_OPT AND NOT MSVC)
+    set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_OPTIONS "${CC_MAIN_TU_OPT}")
+endif()
+
 # Shaders and fonts are read at run time from the source tree (see cc::assets / docs/windows/ASSETS.md), so a
 # rebuilt shader needs no re-link.
 
