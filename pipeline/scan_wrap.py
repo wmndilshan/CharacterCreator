@@ -31,7 +31,7 @@ Image.MAX_IMAGE_PIXELS = None
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-from cc_paths import SCAN_HEAD_DIR as SCAN, flame_model   # noqa: E402
+from cc_paths import SCAN_HEAD_DIR as SCAN, flame_model as flame_model_path   # noqa: E402
 EMB = SCAN / "flame_embedding.npz"
 MP_TO_IBUG68 = [
     162, 234, 93, 58, 172, 136, 149, 148, 152, 377, 378, 365, 397, 288, 323, 454, 389,
@@ -70,7 +70,7 @@ def vertex_normals(V, F):
 def flame_model(gender="female"):
     import photo_to_character as pc
     pc.install_chumpy_shim()
-    fd = pickle.load(open(flame_model(f"{gender}_model.pkl"), "rb"), encoding="latin1")
+    fd = pickle.load(open(flame_model_path(f"{gender}_model.pkl"), "rb"), encoding="latin1")
     vt = np.asarray(fd["v_template"], float)
     sd = np.asarray(fd["shapedirs"], float)
     F = np.asarray(fd["f"], np.int64)

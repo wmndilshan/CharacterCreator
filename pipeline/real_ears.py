@@ -30,12 +30,18 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cc_paths import EAR_RESEARCH_SRC, asset   # noqa: E402
-if not EAR_RESEARCH_SRC.is_dir():
-    sys.exit(f"real_ears: ear research code not found at {EAR_RESEARCH_SRC} (set CC_EAR_RESEARCH_SRC); FLAME ears are kept")
-sys.path.insert(0, str(EAR_RESEARCH_SRC))
-from er1_common import ASSETS, ER2_DIR    # noqa: E402
-import er2_attach as s4                    # noqa: E402
-import aessm, aeshell                      # noqa: E402
+
+
+def _ear_research():
+    """The optional AE-SSM ear research modules, imported only by main(): parse_obj_full and the other helpers here are
+    shared by scan_detail_bake.py and head_render.py, which must keep working on a machine without that code."""
+    if not EAR_RESEARCH_SRC.is_dir():
+        sys.exit(f"real_ears: ear research code not found at {EAR_RESEARCH_SRC} (set CC_EAR_RESEARCH_SRC); FLAME ears are kept")
+    sys.path.insert(0, str(EAR_RESEARCH_SRC))
+    from er1_common import ASSETS, ER2_DIR
+    import er2_attach as s4
+    import aessm, aeshell
+    return ASSETS, ER2_DIR, s4, aessm, aeshell
 
 SIDES = ("right", "left")
 
@@ -125,6 +131,7 @@ def enhance_relief(V, F, amt, big=30, small=3):
 
 
 def main():
+    ASSETS, ER2_DIR, s4, aessm, aeshell = _ear_research()
     build, out = Path(sys.argv[1]), Path(sys.argv[2])
     fit = sys.argv[sys.argv.index("--fit") + 1] if "--fit" in sys.argv else "girl"
     relief = float(sys.argv[sys.argv.index("--relief") + 1]) if "--relief" in sys.argv else 1.5
