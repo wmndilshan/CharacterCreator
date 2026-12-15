@@ -83,6 +83,7 @@ target_compile_definitions(imgui_native PUBLIC IMGUI_IMPL_OPENGL_LOADER_GLEW IMG
 add_executable(character_creator
     src/main.cpp
     src/app/AppConfig.cpp
+    src/StbImageWrite.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp
@@ -145,9 +146,10 @@ set_source_files_properties(src/main.cpp src/GarmentEngine.cpp src/BodySystem.cp
 
 # main.cpp is one ~15k-line translation unit (main() with the UI loop, bridge dispatch and scripted modes inlined from
 # the .inl files). GCC's -O3 is superlinear on it: measured alone on the i7-6700HQ, -O1 326 s, -O2 647 s, -O3 1059 s.
-# Its per-frame work is glue: the per-vertex hot paths live in their own -O3 translation units (AnatomyController,
-# BodySystem, Mesh, FBHair*, clo3d). docs/windows/BUILD_OPTIMIZATION.md has the runtime A/B behind this default.
-set(CC_MAIN_TU_OPT "-O1" CACHE STRING "Optimisation flag for app/src/main.cpp only (empty = the build type's flags)")
+# The per-vertex hot paths live in their own -O3 translation units (AnatomyController, BodySystem, Mesh, FBHair*,
+# clo3d, StbImageWrite). -O2 measured equal to -O3 on FPS, hairstyle switch and capture latency; -O1 kept the FPS but
+# made hairstyle switches ~4.5 % slower. docs/windows/BUILD_OPTIMIZATION.md has the A/B behind this default.
+set(CC_MAIN_TU_OPT "-O2" CACHE STRING "Optimisation flag for app/src/main.cpp only (empty = the build type's flags)")
 if(CC_MAIN_TU_OPT AND NOT MSVC)
     set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_OPTIONS "${CC_MAIN_TU_OPT}")
 endif()
