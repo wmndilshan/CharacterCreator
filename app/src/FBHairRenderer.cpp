@@ -1006,7 +1006,10 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
             float tail = h[k];
             if (pendingBudget_ == 0) pendingBudget_ = indexBudget;
             if (tail > tailTargetMs || tail < tailTargetMs - 3.0f) {
-                float step = glm::clamp(1.0f + 0.6f * (tailTargetMs - 1.5f - tail) / tail, 0.93f, 1.03f);
+                // grow up to 15% a step while the tail is under half the target (a fast GPU reaches its level in
+                // seconds), 3% near it; shrinking is unchanged
+                const float up = tail < 0.5f * tailTargetMs ? 1.15f : 1.03f;
+                float step = glm::clamp(1.0f + 0.6f * (tailTargetMs - 1.5f - tail) / tail, 0.93f, up);
                 pendingBudget_ = std::clamp(uint32_t(float(pendingBudget_) * step), bMin, bMax);
             }
             framePeriods_.clear();

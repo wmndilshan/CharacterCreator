@@ -93,7 +93,10 @@ public:
     int framesSinceBudgetApply_ = 0;
     float tailTargetMs = 28.2f;
     float targetFrameMs = 27.2f;
-    uint32_t budgetMin = 121500u, budgetMax = 165000u;
+    // budgetMax was 165k (calibrated on an Intel HD 2000, where it is ~18 ms of hair): on a faster GPU it capped the
+    // interactive tier at ~2k of 60k curly strands while the frame had 4x headroom. The ceiling now covers a full
+    // groom and the p99 tail controller alone decides how far the budget grows.
+    uint32_t budgetMin = 121500u, budgetMax = 12000000u;
     float effectiveLodFraction(bool activeUseLines) const;
     static uint32_t strandsDrawn(int gi, uint32_t count, float f);
 
