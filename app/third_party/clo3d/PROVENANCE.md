@@ -17,3 +17,11 @@ The vendored headers equal clo3d `8dc35d5` except for 8 headers with CharacterCr
 are recorded as `patches/charactercreator-local-changes.patch` (applies cleanly to `8dc35d5`). 18 further headers
 differed from `D:\clo3d\cpp` only in line endings. The branch `facebuilder/phase19-blouse-placket` named above does
 not exist in `D:\clo3d`. Details and the update procedure: `docs/architecture/clo3d_integration.md`.
+
+## Change 2026-12-15 (Windows production hardening)
+
+`scene/DeformableBodyCollider.h`: `updateExteriorMask` (candidate classification, buried-vertex and triangle-cull
+loops) and `updateArmFacing` run as OpenMP loops. Each iteration writes only its own element and reads the BVH
+through `treeOverride` (no lazy refit), so results are identical for any thread count
+(`tests/native/body_collider_test.cpp`). Marked `CharacterCreator:` in the file; the patch above was regenerated
+and still lists the same 8 headers. `D:\clo3d` was only read (no checkout, reset or write).

@@ -37,11 +37,7 @@ static bool mouseRay(CharacterCreatorContext& ctx, const ViewportMetrics& vm, gl
     const float ny = 1.0f - (mp.y - top) / float(vm.vh) * 2.0f;
     if (nx < -1.0f || nx > 1.0f || ny < -1.0f || ny > 1.0f) return false;
     const float aspect = float(vm.vw) / float(std::max(1, vm.vh));
-    const glm::mat4 inv = glm::inverse(ctx.camera->projectionMatrix(aspect) * ctx.camera->viewMatrix() * ctx.headModel);
-    glm::vec4 a = inv * glm::vec4(nx, ny, -1.0f, 1.0f), b = inv * glm::vec4(nx, ny, 1.0f, 1.0f);
-    a /= a.w; b /= b.w;
-    ro = glm::vec3(a);
-    rd = glm::normalize(glm::vec3(b - a));
+    MeshEditor::viewRay(ctx.camera->projectionMatrix(aspect), ctx.camera->viewMatrix(), ctx.headModel, double(nx), double(ny), ro, rd);
     if (ndcOut) *ndcOut = glm::vec2(nx, ny);
     return true;
 }
@@ -124,7 +120,8 @@ static void drawMeshEditViewport(CharacterCreatorContext& ctx, CharacterCreatorA
     glm::vec3 ro, rd;
     const bool overUi = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) || gGizmoHot;
     const bool inVp = mouseRay(ctx, vm, ro, rd);
-    S.hover = (inVp && !overUi) ? me.pick(pos, ro, rd, ui.meshSkinOnly) : MeshPickHit{};
+    // half a pixel of silhouette snap: a click on the very edge of an eyelid / ear rim selects that rim vertex
+    S.hover = (inVp && !overUi) ? me.pick(pos, ro, rd, ui.meshSkinOnly, 0.5f * MeshEditor::pixelAngle(ctx.camera->fovDeg(), vm.vh)) : MeshPickHit{};
     if (S.hover.hit) { me.overlay.hoverVertex = S.hover.vertex; me.overlay.hoverTri = S.hover.tri; }
     const bool orbitMod = io.KeyAlt;
     // the cursor over the head belongs to the editor (camera: Alt+drag, or drag off the head, or RMB/MMB)

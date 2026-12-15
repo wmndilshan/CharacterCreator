@@ -644,17 +644,22 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
     // ---- colour ----
     ui20::sectionTitle(fbicon::kPalette, "Colour", ctx.fontBold);
     {
+        // Pigment is baked per strand when the groom is generated (fbhair/Groom.hpp), so a committed colour edit regenerates
+        // the groom like a shape edit; before, these only changed the spec and the rendered hair kept its old colour.
         if (ui20::melaninPicker("Hair colour", &sp.eumelanin, &sp.pheomelanin, 12.0f, 3.0f, &sp.gray)) colourEdit = true;
-        studioSlider("Darkness (Eumelanin)", &sp.eumelanin, 0.2f, 12.0f, 8.0f, "%.2f", nullptr, ctx.fontMono); commitIf(false);
-        studioSlider("Warmth (Pheomelanin)", &sp.pheomelanin, 0.0f, 3.0f, 0.30f, "%.2f", nullptr, ctx.fontMono); commitIf(false);
-        hair20::pSlider("tips", "Lighter ends", &sp.tipLighten, 0.0f, 0.6f, 0.10f, "%.2f", ctx.fontMono); commitIf(false);
-        hair20::pSlider("density", "Strand variation", &sp.pigmentVariation, 0.0f, 0.5f, 0.12f, "%.2f", ctx.fontMono); commitIf(false);
-        hair20::pSlider("density", "Highlights", &sp.highlightFraction, 0.0f, 0.6f, 0.0f, "%.2f", ctx.fontMono); commitIf(false);
-        if (sp.highlightFraction > 0.001f) ui20::melaninPicker("Highlight colour", &sp.highlightEumelanin, &sp.highlightPheomelanin, 12.0f, 6.0f);
-        hair20::pSlider("density", "Grey", &sp.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(false);
+        studioSlider("Darkness (Eumelanin)", &sp.eumelanin, 0.2f, 12.0f, 8.0f, "%.2f", nullptr, ctx.fontMono); commitIf(true);
+        studioSlider("Warmth (Pheomelanin)", &sp.pheomelanin, 0.0f, 3.0f, 0.30f, "%.2f", nullptr, ctx.fontMono); commitIf(true);
+        hair20::pSlider("tips", "Lighter ends", &sp.tipLighten, 0.0f, 0.6f, 0.10f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("density", "Strand variation", &sp.pigmentVariation, 0.0f, 0.5f, 0.12f, "%.2f", ctx.fontMono); commitIf(true);
+        hair20::pSlider("density", "Highlights", &sp.highlightFraction, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono);   // subject profiles reach 0.92 commitIf(true);
+        if (sp.highlightFraction > 0.001f && ui20::melaninPicker("Highlight colour", &sp.highlightEumelanin, &sp.highlightPheomelanin, 12.0f, 6.0f))
+            colourEdit = true;
+        hair20::pSlider("density", "Grey", &sp.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(true);
         studioSlider("Specular sheen", &hr.specularScale, 0.2f, 2.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
         studioSlider("Volume shadow", &hr.shadowStrength, 0.2f, 1.6f, 1.0f, "%.2f", nullptr, ctx.fontMono);
-        (void)colourEdit;
+        // picker drags request a regeneration per change; requests made while one runs coalesce into one queued rebuild
+        // (history is untouched here: the picker reports every drag step, and the studio history records committed edits)
+        if (colourEdit) regen = true;
     }
 
     // ---- dynamics ----

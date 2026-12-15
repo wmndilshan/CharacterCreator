@@ -19,7 +19,9 @@ static const std::vector<FloatField>& morphFields() {
 
 static float* morphPtr(fb::HeadSculptParams& s, fb::NoseParams& n, const std::string& k) { return fb::featurePtr(s, n, k); }
 
-// hair spec fields the agent may set (geometry ones regenerate the groom)
+// hair spec fields the agent may set. Every one of them regenerates the groom: the pigment is baked per strand when the
+// groom is generated (fbhair/Groom.hpp, strandSigma), so a colour field that only changed the spec left the rendered hair
+// unchanged (agent e2e test B, tools/hair_tone.py). `geometry` marks the fields that also move strands.
 struct HairField { const char* name; float lo, hi; bool geometry; };
 static const std::vector<HairField>& hairFields() {
     static const std::vector<HairField> f = {
@@ -28,7 +30,10 @@ static const std::vector<HairField>& hairFields() {
         {"rootLift", 0, 1, true}, {"bulk", 0, 1, true}, {"curlPattern", 0.5f, 4.15f, true}, {"curlIrregularity", 0, 1, true},
         {"clumping", 0, 1, true}, {"flyaways", 0, 0.8f, true}, {"frizz", 0, 0.6f, true},
         {"eumelanin", 0.2f, 12, false}, {"pheomelanin", 0, 3, false}, {"tipLighten", 0, 0.6f, false}, {"pigmentVariation", 0, 0.5f, false},
-        {"gray", 0, 1, false}};
+        {"gray", 0, 1, false},
+        // highlight strands: their lengths shift to the highlight pigment (subject profiles use up to 0.92; the Girl
+        // default is auburn highlights over a darker base, so a solid colour needs highlightFraction 0)
+        {"highlightFraction", 0, 1, false}, {"highlightEumelanin", 0.2f, 12, false}, {"highlightPheomelanin", 0, 3, false}};
     return f;
 }
 

@@ -142,6 +142,16 @@
         const auto& sc = exprParams.sculpt;
         st["sculpt"] = {{"headWidthMm", sc.headWidthMm}, {"jawWidthMm", sc.jawWidthMm}, {"chinProjectionMm", sc.chinProjectionMm},
                         {"cheekFullnessMm", sc.cheekFullnessMm}, {"eyeSizePct", sc.eyeSizePct}, {"mouthWidthMm", sc.mouthWidthMm}};
+        {   // features: every editable facial-feature parameter by its command name, from the ONE shared table
+            // (include/FeatureFields.hpp) behind the Feature Editor's sliders and handles, face.morph and face.brow. The
+            // values are the live fields (sculpt / nose / brow params), so they round-trip through the project bundle,
+            // which stores those structs. "sculpt" above is the older 6-field subset, kept for existing clients.
+            nlohmann::json fe = nlohmann::json::object();
+            for (const auto& f : fb::featureFields())
+                if (const float* fp = fb::featurePtr(exprParams.sculpt, noseParams, f.name)) fe[f.name] = *fp;
+            for (const auto& bf : fb::browFields()) fe[bf.name] = gResearch.browParams.*(bf.ptr);
+            st["features"] = fe;
+        }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
                       {"hemoglobinWarmth", sg.hemoglobinWarmth}};
@@ -863,8 +873,23 @@
             }
         }
     };
+    // CPU frame stages (cc::perf): flat sections of the loop below, charged with Lap::lap()
+    cc::perf::setMainThread();
+    cc::perf::reset();
+    const int kPsInput = cc::perf::stageId("frame.input_bridge");
+    const int kPsFaceDirty = cc::perf::stageId("face.blink_and_dirty");
+    const int kPsHairLive = cc::perf::stageId("hair.live_physics");
+    const int kPsTimeline = cc::perf::stageId("timeline_and_view");
+    const int kPsBody = cc::perf::stageId("body.sync_and_face_coupling");
+    const int kPsHair = cc::perf::stageId("hair.update");
+    const int kPsPreviews = cc::perf::stageId("previews");
+    const int kPsRender = cc::perf::stageId("render.scene");
+    const int kPsUi = cc::perf::stageId("ui");
+    const int kPsPost = cc::perf::stageId("frame.post_bridge_capture");
+    const int kPsSwap = cc::perf::stageId("present.swap");
     while (!glfwWindowShouldClose(window)) {
         auto tFrameStart = std::chrono::high_resolution_clock::now();
+        cc::perf::Lap perfLap;
         glfwPollEvents();
         if (gTermRequested) glfwSetWindowShouldClose(window, GLFW_TRUE);
         replayStep();
@@ -908,6 +933,7 @@
                 }
             }
         }
+        perfLap.lap(kPsInput);
         if (liveProf && frameCount == 60) { fbprof::st().on = true; fbprof::reset(); }
         fbprof::frameBegin();
         if (ccUi.vsyncEnabled != prevVsync) {
@@ -950,6 +976,7 @@
             dirtyGeometry = false;
         }
 
+        perfLap.lap(kPsFaceDirty);
         // Live Interactive Hair Physics Step inside the desktop GUI loop when enabled!
         if (prodStudio.livePhysicsEnabled && prodStudio.simInitialized && hairRenderer.isLoaded()) {
             int curLod = (gResearch.hairQualityTier == 0) ? 2 : ((gResearch.hairQualityTier == 1) ? 1 : 0);
@@ -984,6 +1011,7 @@
             hairRenderer.uploadSplitStreamPose(prodStudio.dynStageBuf, curLod, (frameCount % 4 == 0), kDir, rDir);
         }
 
+        perfLap.lap(kPsHairLive);
         if (istate.triggerExport) {
             lastExport = fb::ExportManager::exportCurrentAssembly(
                 meshData, noseParams, exprParams, cfg.exportDir, "phase_n16_exported_face", true);
@@ -1006,6 +1034,7 @@
             timeline.advance(std::min(dtSec, 0.1));
             if (applyTimelineNow()) evaluateAndUpload(lastDeformMs, lastUploadMs);
         }
+        perfLap.lap(kPsTimeline);
         {   // FB_FIXED_DT=<seconds> steps the body/motion/cloth with a fixed timestep (deterministic replays)
             static const double kFixedDt = std::getenv("FB_FIXED_DT") ? std::atof(std::getenv("FB_FIXED_DT")) : 0.0;
             const double stepDt = kFixedDt > 0.0 ? kFixedDt : std::min(dtSec, 0.1);
@@ -1041,6 +1070,7 @@
                 }
             }
         }
+        perfLap.lap(kPsBody);
         if (gFBH) {
             if (ccUi.timelinePlaying) {
                 ccUi.timelineFrame = std::fmod(ccUi.timelineFrame + float(std::min(dtSec, 0.1) * 30.0), 240.0f);
@@ -1056,6 +1086,7 @@
             gResearch.useFastHeadShader = (gFBH->quality() == 0);
             syncTies();
         }
+        perfLap.lap(kPsHair);
         int vx = 0, vy = 0, vw = fbw, vh = fbh;
         {   // preview jobs (~0.3-0.5 s each on HD 2000) run only while the user is not interacting
             static double lastPreviewT = 0.0, lastBusyT = 0.0;
@@ -1070,6 +1101,7 @@
                 lastPreviewT = nowT;
             }
         }
+        perfLap.lap(kPsPreviews);
         const bool ccUiActive = !istate.hideUi && !useLegacyUiGlobal;
         gResearch.ccBackdropMode = ccUiActive ? (ccUi.backdropMode + 1) : 0;
         if (ccUiActive) {
@@ -1193,6 +1225,7 @@
         }
         glDisable(GL_SCISSOR_TEST);
         glViewport(0, 0, fbw, fbh);
+        perfLap.lap(kPsRender);
 
         if (!istate.hideUi) {
             auto tUi0 = std::chrono::high_resolution_clock::now();
@@ -2512,6 +2545,7 @@
             lastUiMs = 0.0;
         }
 
+        perfLap.lap(kPsUi);
         if (!cfg.screenshotWithUiPath.empty() && frameCount >= cfg.screenshotDelay) {
             glFinish();
             saveFramebufferPNG(cfg.screenshotWithUiPath, fbw, fbh);
@@ -2570,10 +2604,13 @@
         }
         replaySnapshot();
         bridgeFramePost();
+        perfLap.lap(kPsPost);
         glfwSwapBuffers(window);
+        perfLap.lap(kPsSwap);
         auto afterSwap = std::chrono::high_resolution_clock::now();
         double swapDtMs = std::chrono::duration<double, std::milli>(afterSwap - prevSwapTime).count();
         prevSwapTime = afterSwap;
+        cc::perf::frameEnd(swapDtMs);
         telemetry.recordFrame(frameCount, swapDtMs, preSwapAppMs, lastUiMs, lastDrawMs, lastSimMs, lastGpuHeadMs, lastGpuHairMs);
         if (guiBenchActive) {
             if (frameCount == guiBenchWarm - 1) {

@@ -16,6 +16,7 @@
 #include "Mesh.hpp"
 #include <GL/glew.h>
 #include <glm/glm.hpp>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@ struct MeshPickHit {
     glm::vec3 normal{0.0f};    // geometric normal of the hit triangle (head-local)
     float t = 0.0f;
     int region = -1;
+    bool snapped = false;      // landed on a silhouette / rim vertex the ray passed within snapTolRad (MeshEditor::pick)
 };
 
 enum class MeshSelMode : int { Vertex = 0, Edge = 1, Face = 2, Region = 3 };
@@ -73,7 +75,19 @@ public:
 
     // picking (positions = current deformed head-local mesh; call refit when they changed)
     void refit(const std::vector<glm::vec3>& pos);
-    MeshPickHit pick(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly) const;
+    // snapTolRad > 0 (about half a pixel, see pixelAngle) lets a ray that passes a silhouette / rim vertex by less than that
+    // angle select it when nothing nearer was hit and the vertex is visible; 0 = exact ray / triangle test only.
+    MeshPickHit pick(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly,
+                     float snapTolRad = 0.0f) const;
+    // view ray through NDC (x, y) of proj * view * model, in model (head-local) space, computed in double precision
+    static void viewRay(const glm::mat4& proj, const glm::mat4& view, const glm::mat4& model, double ndcX, double ndcY,
+                        glm::vec3& ro, glm::vec3& rd);
+    // NDC x, y and clip w of a model-space point (double precision)
+    static glm::dvec3 projectNdc(const glm::mat4& proj, const glm::mat4& view, const glm::mat4& model, const glm::vec3& p);
+    // angle subtended by one pixel at the centre of a viewport of heightPx with vertical field of view fovYDeg
+    static float pixelAngle(float fovYDeg, int heightPx) {
+        return 2.0f * std::tan(0.5f * fovYDeg * 0.017453292f) / float(heightPx > 0 ? heightPx : 1);
+    }
 
     // selection
     MeshSelMode mode = MeshSelMode::Vertex;
@@ -152,6 +166,8 @@ private:
     std::vector<Node> nodes_;
     std::vector<uint32_t> triOrder_;
     void buildBVH(const std::vector<glm::vec3>& pos);
+    int intersect(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly, float tMax,
+                  int excludeV, float& tOut, glm::vec3& baryOut) const;
     int buildNode(const std::vector<glm::vec3>& cent, int start, int count, int depth);
 
     // stroke state

@@ -223,26 +223,32 @@ void MeshEditor::refit(const std::vector<glm::vec3>& pos) {
     }
 }
 
-MeshPickHit MeshEditor::pick(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly) const {
-    MeshPickHit best;
-    if (!ready_ || pos.size() != nV_ || nodes_.empty()) return best;
-    float tBest = std::numeric_limits<float>::max();
+// Nearest ray / triangle intersection through the BVH. excludeV >= 0 skips the triangles incident to that vertex (the
+// visibility test of a vertex); skinOnly skips see-through triangles (lashes, hair cap). Returns the triangle index or -1.
+int MeshEditor::intersect(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly, float tMax,
+                          int excludeV, float& tOut, glm::vec3& baryOut) const {
+    float tBest = tMax;
+    int triBest = -1;
     const glm::vec3 inv(1.0f / (std::abs(rd.x) > 1e-12f ? rd.x : 1e-12f), 1.0f / (std::abs(rd.y) > 1e-12f ? rd.y : 1e-12f),
                         1.0f / (std::abs(rd.z) > 1e-12f ? rd.z : 1e-12f));
-    std::vector<int> stack{0};
-    stack.reserve(64);
-    while (!stack.empty()) {
-        const Node& n = nodes_[size_t(stack.back())];
-        stack.pop_back();
+    int stack[128];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp > 0) {
+        const Node& n = nodes_[size_t(stack[--sp])];
         const glm::vec3 t0 = (n.lo - ro) * inv, t1 = (n.hi - ro) * inv;
         const glm::vec3 tmin = glm::min(t0, t1), tmax = glm::max(t0, t1);
         const float tn = std::max(std::max(tmin.x, tmin.y), std::max(tmin.z, 0.0f));
         const float tf = std::min(std::min(tmax.x, tmax.y), tmax.z);
         if (tn > tf || tn > tBest) continue;
-        if (n.left >= 0) { stack.push_back(n.left); stack.push_back(n.right); continue; }
+        if (n.left >= 0) {
+            if (sp + 2 <= 128) { stack[sp++] = n.left; stack[sp++] = n.right; }
+            continue;
+        }
         for (int i = n.start; i < n.start + n.count; ++i) {
             const uint32_t t = triOrder_[size_t(i)];
             if (skinOnly && triClass_[t] == 2) continue;   // lashes / hair cap: click through to the skin
+            if (excludeV >= 0 && (int(tris_[t].x) == excludeV || int(tris_[t].y) == excludeV || int(tris_[t].z) == excludeV)) continue;
             // Moller-Trumbore in double precision: the ray starts ~0.6 m away and triangles are sub-millimetre, so float
             // barycentrics err by ~1e-4 and a ray through a shared vertex slipped between all its triangles (Phase 20 test)
             const glm::dvec3 a(pos[tris_[t].x]), bb(pos[tris_[t].y]), c(pos[tris_[t].z]), rdd(rd), rod(ro);
@@ -260,18 +266,84 @@ MeshPickHit MeshEditor::pick(const std::vector<glm::vec3>& pos, const glm::vec3&
             const float tt = float(glm::dot(e2, q) * id);
             if (tt <= 1e-6f || tt >= tBest) continue;
             tBest = tt;
-            best.hit = true;
-            best.tri = int(t);
-            best.t = tt;
-            best.bary = glm::vec3(float(1.0 - u - v), float(u), float(v));
+            triBest = int(t);
+            baryOut = glm::vec3(float(1.0 - u - v), float(u), float(v));
         }
     }
-    if (!best.hit) return best;
-    // skin-only: an eyeball / mouth-interior surface in front blocks the ray (never select skin hidden behind it)
-    if (skinOnly && triClass_[size_t(best.tri)] == 1) return MeshPickHit{};
+    tOut = tBest;
+    return triBest;
+}
+
+MeshPickHit MeshEditor::pick(const std::vector<glm::vec3>& pos, const glm::vec3& ro, const glm::vec3& rd, bool skinOnly,
+                             float snapTolRad) const {
+    MeshPickHit best;
+    if (!ready_ || pos.size() != nV_ || nodes_.empty()) return best;
+    float tHit = 0.0f;
+    glm::vec3 bary(0.0f);
+    int tri = intersect(pos, ro, rd, skinOnly, std::numeric_limits<float>::max(), -1, tHit, bary);
+    // skin-only: an eyeball / mouth-interior surface in front blocks the ray (never select skin hidden behind it); only a
+    // skin vertex in front of that surface (the lid margin over the eye) can still be snapped to below
+    const bool blocked = tri >= 0 && skinOnly && triClass_[size_t(tri)] == 1;
+
+    // Silhouette snap: a vertex on a silhouette fold or an open rim (eyelid margin, ear helix, nostril) is the edge of the
+    // visible surface, and a ray aimed exactly at it can pass a hair outside its triangles: float viewport coordinates
+    // place it ~1e-8 m off the vertex, more than the barycentric tolerance on a sub-millimetre triangle. The ray then
+    // goes on to a surface far behind (Girl upper eyelid v815 hit the socket 7 mm deeper). A vertex within snapTolRad
+    // (about half a pixel) of the ray that is NEARER than whatever the ray hit, or hit when the ray hit nothing, and that
+    // nothing occludes from the camera, is the visible surface point there. Interior vertices never qualify: the ray hits
+    // their own triangles at the vertex, not behind it.
+    int snapV = -1;
+    float snapT = 0.0f;
+    if (snapTolRad > 0.0f) {
+        const float tLimit = tri >= 0 ? tHit * (1.0f - 1e-4f) : std::numeric_limits<float>::max();
+        float bestAng = snapTolRad;
+        for (size_t v = 0; v < nV_; ++v) {
+            const glm::vec3 d = pos[v] - ro;
+            const float tv = glm::dot(d, rd);
+            if (tv <= 1e-4f || tv >= tLimit) continue;
+            const float ang = glm::length(d - rd * tv) / tv;
+            if (ang >= bestAng) continue;
+            bool usable = false;   // part of a pickable surface (skin-only: a skin triangle uses it)
+            for (uint32_t t : vTris_[v]) usable |= !skinOnly || triClass_[t] == 0;
+            if (!usable) continue;
+            bestAng = ang;
+            snapV = int(v);
+            snapT = tv;
+        }
+        if (snapV >= 0) {   // visibility: nothing between the camera and the vertex except its own triangles
+            const glm::vec3 to = pos[size_t(snapV)] - ro;
+            const float dist = glm::length(to);
+            float tOcc = 0.0f;
+            glm::vec3 bOcc(0.0f);
+            const int occ = intersect(pos, ro, to / dist, skinOnly, dist * (1.0f - 1e-4f), snapV, tOcc, bOcc);
+            if (occ >= 0) snapV = -1;
+        }
+    }
+    if (snapV >= 0) {
+        // the incident triangle that faces the camera most is the one the click lands on
+        int bt = -1;
+        float bf = -1.0f;
+        for (uint32_t t : vTris_[size_t(snapV)]) {
+            if (skinOnly && triClass_[t] != 0) continue;
+            const glm::vec3 n = triNormal(pos[tris_[t].x], pos[tris_[t].y], pos[tris_[t].z]);
+            const float f = std::abs(glm::dot(n, rd));
+            if (f > bf) { bf = f; bt = int(t); }
+        }
+        if (bt < 0) bt = int(vTris_[size_t(snapV)].front());
+        tri = bt;
+        tHit = snapT;
+        const auto& f = tris_[size_t(tri)];
+        bary = glm::vec3(int(f.x) == snapV ? 1.0f : 0.0f, int(f.y) == snapV ? 1.0f : 0.0f, int(f.z) == snapV ? 1.0f : 0.0f);
+    }
+    if (tri < 0 || (blocked && snapV < 0)) return best;
+    best.hit = true;
+    best.tri = tri;
+    best.t = tHit;
+    best.bary = bary;
+    best.snapped = snapV >= 0;
     const auto& f = tris_[size_t(best.tri)];
     const glm::vec3 &a = pos[f.x], &b = pos[f.y], &c = pos[f.z];
-    best.pos = ro + rd * best.t;
+    best.pos = snapV >= 0 ? pos[size_t(snapV)] : ro + rd * best.t;
     best.normal = triNormal(a, b, c);
     if (glm::dot(best.normal, rd) > 0.0f) best.normal = -best.normal;   // facing the viewer
     const uint32_t v[3] = {f.x, f.y, f.z};
@@ -287,6 +359,23 @@ MeshPickHit MeshEditor::pick(const std::vector<glm::vec3>& pos, const glm::vec3&
     best.edgeB = int(v[(m + 2) % 3]);
     best.region = vRegion_[size_t(best.vertex)];
     return best;
+}
+
+void MeshEditor::viewRay(const glm::mat4& proj, const glm::mat4& view, const glm::mat4& model, double ndcX, double ndcY,
+                         glm::vec3& ro, glm::vec3& rd) {
+    // double precision: in float, inverse(P * V * M) and the far-plane point (tens of metres away) put sub-millimetre
+    // errors on a ray that has to pass through sub-millimetre triangles
+    const glm::dmat4 inv = glm::inverse(glm::dmat4(proj) * glm::dmat4(view) * glm::dmat4(model));
+    glm::dvec4 a = inv * glm::dvec4(ndcX, ndcY, -1.0, 1.0), b = inv * glm::dvec4(ndcX, ndcY, 1.0, 1.0);
+    a /= a.w;
+    b /= b.w;
+    ro = glm::vec3(glm::dvec3(a));
+    rd = glm::vec3(glm::normalize(glm::dvec3(b) - glm::dvec3(a)));
+}
+
+glm::dvec3 MeshEditor::projectNdc(const glm::mat4& proj, const glm::mat4& view, const glm::mat4& model, const glm::vec3& p) {
+    const glm::dvec4 c = glm::dmat4(proj) * glm::dmat4(view) * glm::dmat4(model) * glm::dvec4(glm::dvec3(p), 1.0);
+    return glm::dvec3(c.x / c.w, c.y / c.w, c.w);
 }
 
 // ------------------------------------------------------------------ selection

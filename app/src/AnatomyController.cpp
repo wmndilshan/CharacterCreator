@@ -1,8 +1,14 @@
 #include "AnatomyController.hpp"
+#include "cc/perf/CpuProfiler.hpp"
 
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -49,9 +55,64 @@ glm::vec3 rotateAroundAxisPoint(const glm::vec3& p, const glm::vec3& pivot, cons
     return pivot + v * c + glm::cross(k, v) * s + k * (glm::dot(k, v) * (1.0f - c));
 }
 
+
+// Identity/sculpt stage cache (base identity + variants + parametric basis + head sculpt + mesh sculpt + teeth).
+// Those stages depend only on the inputs compared below; per-frame expression, blink, gaze and jaw changes re-run the
+// later stages from the cached result, which is byte-identical to recomputing it. Loaders bump gRigDataEpoch.
+std::atomic<uint64_t> gRigDataEpoch{1};
+
+// sameSculpt() compares contiguous float runs; these pin the layout it relies on. A new field breaks one of them.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+static_assert(offsetof(HeadSculptParams, useParametricBase) == offsetof(HeadSculptParams, philtrumDepthMm) + sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, genderBlend) == offsetof(HeadSculptParams, useParametricBase) + sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, shapePC) == offsetof(HeadSculptParams, weightFactor) + sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, meshIdx) == (offsetof(HeadSculptParams, teethLowerProtrusionMm) + sizeof(float) + alignof(std::vector<uint32_t>) - 1)
+                                                     / alignof(std::vector<uint32_t>) * alignof(std::vector<uint32_t>), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, meshDelta) == offsetof(HeadSculptParams, meshIdx) + sizeof(std::vector<uint32_t>), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, philtrumDepthMm) == 28 * sizeof(float), "HeadSculptParams changed: update sameSculpt");
+static_assert(offsetof(HeadSculptParams, weightFactor) == offsetof(HeadSculptParams, genderBlend) + 2 * sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, teethSizePct) == offsetof(HeadSculptParams, shapePC) + 24 * sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, teethLowerProtrusionMm) == offsetof(HeadSculptParams, teethSizePct) + 4 * sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, featurePresetW) == offsetof(HeadSculptParams, meshDelta) + sizeof(std::vector<glm::vec3>), "update sameSculpt");
+static_assert(sizeof(HeadSculptParams) == offsetof(HeadSculptParams, featurePresetW) + 16 * sizeof(float), "HeadSculptParams changed: update sameSculpt");
+#pragma GCC diagnostic pop
+
+bool sameSculpt(const HeadSculptParams& a, const HeadSculptParams& b) {
+    // Field groups compared by value (no padding bytes). Adding a field to HeadSculptParams changes its size and trips
+    // the static_assert in evaluate(): extend this comparison then.
+    const auto floatsEqual = [](const float* x, const float* y, size_t n) { return std::memcmp(x, y, n * sizeof(float)) == 0; };
+    return floatsEqual(&a.headWidthMm, &b.headWidthMm, 29) && a.useParametricBase == b.useParametricBase &&
+           floatsEqual(&a.genderBlend, &b.genderBlend, 3) && floatsEqual(a.shapePC, b.shapePC, 24) &&
+           floatsEqual(&a.teethSizePct, &b.teethSizePct, 5) && a.meshIdx == b.meshIdx &&
+           a.meshDelta.size() == b.meshDelta.size() &&
+           (a.meshDelta.empty() || std::memcmp(a.meshDelta.data(), b.meshDelta.data(), a.meshDelta.size() * sizeof(glm::vec3)) == 0) &&
+           floatsEqual(a.featurePresetW, b.featurePresetW, 16);
+}
+
+struct SculptStageCache {
+    bool valid = false;
+    const void* owner = nullptr;
+    const void* mesh = nullptr;
+    uint64_t epoch = 0;
+    std::array<const void*, 6> memberData{};
+    int variants[5]{};
+    float identityBlend = 0.0f;
+    HeadSculptParams sc;
+    std::vector<glm::vec3> rest;
+    std::vector<float> subunits;
+    std::vector<glm::vec3> out;
+    glm::vec3 leftEye{0.0f}, rightEye{0.0f};
+};
+SculptStageCache gSculptCache;   // evaluate() runs on the main thread (it already writes the mutable eye centres)
+
+template <class V> bool sameVec(const std::vector<V>& a, const std::vector<V>& b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(V)) == 0);
+}
 } // namespace
 
 bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshData& meshData, std::string& outError) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     std::ifstream ifs(jsonPath);
     if (!ifs.is_open()) {
         outError = "Cannot open rig JSON: " + jsonPath;
@@ -797,6 +858,7 @@ void AnatomyController::applyViseme(int visemeIdx, float strength, ExpressionPar
 }
 
 bool AnatomyController::loadParametricBasis(const std::string& binPath, std::string& outError) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     std::ifstream ifs(binPath, std::ios::binary);
     if (!ifs.is_open()) {
         outError = "Cannot open parametric basis: " + binPath;
@@ -864,6 +926,7 @@ bool AnatomyController::outsideValidatedEnvelope(const ExpressionParams& p) cons
 }
 
 bool AnatomyController::loadVariantsJSON(const std::string& jsonPath, const FaceMeshData& meshData, std::string& outError) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     std::ifstream ifs(jsonPath);
     if (!ifs.is_open()) {
         outError = "Cannot open variants JSON: " + jsonPath;
@@ -916,6 +979,7 @@ bool AnatomyController::loadVariantsJSON(const std::string& jsonPath, const Face
 }
 
 bool AnatomyController::loadDentalCandidatesJSON(const std::string& jsonPath, const FaceMeshData& meshData, std::string& outError) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     std::ifstream ifs(jsonPath);
     if (!ifs.is_open()) {
         outError = "Cannot open dental candidates JSON: " + jsonPath;
@@ -1008,6 +1072,7 @@ bool AnatomyController::loadDentalCandidatesJSON(const std::string& jsonPath, co
 }
 
 bool AnatomyController::applyDentalCandidate(int dentalIdx, FaceMeshData& meshData, GPUMesh* gpuMesh) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     if (dentalCandidates_.empty() || baseNonDentalVertCount_ == 0) return false;
     int idx = std::clamp(dentalIdx, 0, static_cast<int>(dentalCandidates_.size()) - 1);
     const auto& dc = dentalCandidates_[static_cast<size_t>(idx)];
@@ -1137,6 +1202,7 @@ bool AnatomyController::applyDentalCandidate(int dentalIdx, FaceMeshData& meshDa
 }
 
 bool AnatomyController::loadN17FallbackRig(const std::string& n17RigPath, const FaceMeshData& meshData) {
+    ++gRigDataEpoch;   // invalidates the identity/sculpt stage cache
     std::ifstream ifs(n17RigPath);
     if (!ifs.is_open()) return false;
     nlohmann::json j;
@@ -1180,35 +1246,56 @@ bool AnatomyController::loadN17FallbackRig(const std::string& n17RigPath, const 
 void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose, const ExpressionParams& expr) const {
     const size_t nVerts = meshData.restPositions.size();
     if (nVerts == 0) return;
+    // CPU stages (cc::perf; main thread only). The per-vertex passes below are OpenMP-parallel: each writes only its own
+    // vertex from constant inputs, so the result is identical to the serial evaluation.
+    static const int kPsBase = cc::perf::stageId("face.rig.base_identity");
+    static const int kPsSculpt = cc::perf::stageId("face.rig.sculpt");
+    static const int kPsExpr = cc::perf::stageId("face.rig.expression_jaw");
+    static const int kPsNose = cc::perf::stageId("face.rig.nose");
+    static const int kPsLids = cc::perf::stageId("face.rig.brow_lids_gaze");
+    static const int kPsNormals = cc::perf::stageId("face.rig.normals_gpu_sync");
+    cc::perf::Lap perfLap;
 
-    meshData.currentPositions = meshData.restPositions;
+    // identity/sculpt stage cache: identical inputs -> reuse the cached positions and eye centres (see gSculptCache)
+    const std::array<const void*, 6> memberData{identityDelta_.data(), basisNeutral_.data(), basisShape_.data(),
+                                                earVariants_.data(), noseVariants_.data(), faceVariants_.data()};
+    const int variants[5] = {expr.earVariant, expr.noseVariant, expr.eyeVariant, expr.faceVariant, expr.hairVariant};
+    SculptStageCache& cache = gSculptCache;
+    static const bool kCacheOff = std::getenv("FB_NO_SCULPT_CACHE") != nullptr;   // A/B check: recompute every evaluation
+    const bool cacheHit = !kCacheOff && cache.valid && cache.owner == this && cache.mesh == &meshData && cache.epoch == gRigDataEpoch.load() &&
+                          cache.memberData == memberData && std::memcmp(cache.variants, variants, sizeof variants) == 0 &&
+                          std::memcmp(&cache.identityBlend, &expr.identityBlend, sizeof(float)) == 0 &&
+                          sameSculpt(cache.sc, expr.sculpt) && cache.out.size() == nVerts &&
+                          sameVec(cache.rest, meshData.restPositions) && sameVec(cache.subunits, meshData.vertexSubunitIds);
+    if (cacheHit) meshData.currentPositions = cache.out;
+    else meshData.currentPositions = meshData.restPositions;
 
     // N1.8/N1.9 sparse Ear (E0..E6), Nose (N0..N7), Eye (Eye0..Eye19) & Face (Face0..Face19) rest geometry variants
-    if (expr.earVariant > 0 && static_cast<size_t>(expr.earVariant) < earVariants_.size()) {
+    if (!cacheHit && expr.earVariant > 0 && static_cast<size_t>(expr.earVariant) < earVariants_.size()) {
         const auto& ed = earVariants_[static_cast<size_t>(expr.earVariant)];
         for (size_t k = 0; k < ed.indices.size(); ++k) {
             meshData.currentPositions[ed.indices[k]] += ed.deltas[k];
         }
     }
-    if (expr.noseVariant > 0 && static_cast<size_t>(expr.noseVariant) < noseVariants_.size()) {
+    if (!cacheHit && expr.noseVariant > 0 && static_cast<size_t>(expr.noseVariant) < noseVariants_.size()) {
         const auto& nd = noseVariants_[static_cast<size_t>(expr.noseVariant)];
         for (size_t k = 0; k < nd.indices.size(); ++k) {
             meshData.currentPositions[nd.indices[k]] += nd.deltas[k];
         }
     }
-    if (expr.eyeVariant > 0 && static_cast<size_t>(expr.eyeVariant) < eyeVariants_.size()) {
+    if (!cacheHit && expr.eyeVariant > 0 && static_cast<size_t>(expr.eyeVariant) < eyeVariants_.size()) {
         const auto& yd = eyeVariants_[static_cast<size_t>(expr.eyeVariant)];
         for (size_t k = 0; k < yd.indices.size(); ++k) {
             meshData.currentPositions[yd.indices[k]] += yd.deltas[k];
         }
     }
-    if (expr.faceVariant > 0 && static_cast<size_t>(expr.faceVariant) < faceVariants_.size()) {
+    if (!cacheHit && expr.faceVariant > 0 && static_cast<size_t>(expr.faceVariant) < faceVariants_.size()) {
         const auto& fd = faceVariants_[static_cast<size_t>(expr.faceVariant)];
         for (size_t k = 0; k < fd.indices.size(); ++k) {
             meshData.currentPositions[fd.indices[k]] += fd.deltas[k];
         }
     }
-    if (expr.hairVariant > 0 && static_cast<size_t>(expr.hairVariant) < hairVariants_.size()) {
+    if (!cacheHit && expr.hairVariant > 0 && static_cast<size_t>(expr.hairVariant) < hairVariants_.size()) {
         const auto& hd = hairVariants_[static_cast<size_t>(expr.hairVariant)];
         for (size_t k = 0; k < hd.indices.size(); ++k) {
             meshData.currentPositions[hd.indices[k]] += hd.deltas[k];
@@ -1224,7 +1311,8 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
 
     // 0) N1.4 identity A/B: the OBJ stores the refined identity; (1 - blend) * delta walks back to N1.3.
     const float idBack = hasIdentityDelta_ ? (1.0f - std::clamp(expr.identityBlend, 0.0f, 1.0f)) : 0.0f;
-    if (idBack > 1e-6f && identityDelta_.size() == nVerts) {
+    if (!cacheHit && idBack > 1e-6f && identityDelta_.size() == nVerts) {
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) {
             meshData.currentPositions[i] -= identityDelta_[i] * idBack;
         }
@@ -1235,14 +1323,16 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
 
     // 0.25) Generalized Parametric Human Identity Construction (FLAME 2020 26805-v basis)
     const HeadSculptParams& sc = expr.sculpt;
-    if (sc.useParametricBase && hasParametricBasis_ && basisNumVerts_ == nVerts) {
+    if (!cacheHit && sc.useParametricBase && hasParametricBasis_ && basisNumVerts_ == nVerts) {
         meshData.currentPositions = basisNeutral_;
         const float gb = std::clamp(sc.genderBlend, -1.0f, 1.0f);
         if (gb < -1e-4f) {
             const float mw = -gb;
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += basisMaleDelta_[i] * mw;
         } else if (gb > 1e-4f) {
             const float fw = gb;
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += basisFemaleDelta_[i] * fw;
         }
         const uint32_t nS = std::min<uint32_t>(24u, basisNumShape_);
@@ -1250,17 +1340,20 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             const float w = std::clamp(sc.shapePC[k], -3.0f, 3.0f);
             if (std::abs(w) <= 1e-4f) continue;
             const auto& d = basisShape_[k];
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += d[i] * w;
         }
         // Intuitive macro sliders (Age & Facial Weight mapped cleanly onto low-order FLAME PCs)
         const float age = std::clamp(sc.ageFactor, -0.5f, 1.0f);
         if (std::abs(age) > 1e-4f && basisNumShape_ > 5u) {
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) {
                 meshData.currentPositions[i] += basisShape_[2][i] * (0.35f * age) + basisShape_[5][i] * (0.25f * age);
             }
         }
         const float wt = std::clamp(sc.weightFactor, -1.0f, 1.0f);
         if (std::abs(wt) > 1e-4f && basisNumShape_ > 3u) {
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) {
                 meshData.currentPositions[i] += basisShape_[1][i] * (0.75f * wt) - basisShape_[3][i] * (0.25f * wt);
             }
@@ -1277,6 +1370,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         rightEyeCenterEff_ = centroidOf(eyeRightRange_, rightEyeCenterEff_);
     }
 
+    perfLap.lap(kPsBase);
     // 0.5) Universal Character Creator Head, Jaw, Ear, Eye/Orbital & Mouth Sculpting
     const bool hasHeadSculpt =
         std::abs(sc.headWidthMm) > 1e-4f || std::abs(sc.craniumHeightMm) > 1e-4f ||
@@ -1295,7 +1389,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         std::abs(sc.lowerLipVolume) > 1e-4f || std::abs(sc.cupidsBow) > 1e-4f ||
         std::abs(sc.lipCornerLiftMm) > 1e-4f || std::abs(sc.philtrumDepthMm) > 1e-4f;
 
-    if (hasHeadSculpt) {
+    if (!cacheHit && hasHeadSculpt) {
         const float earProtRad = glm::radians(sc.earProtrusionDeg);
         const float earTiltRad = glm::radians(sc.earTiltDeg);
         const float earScale = 1.0f + sc.earSizePct * 0.01f;
@@ -1307,6 +1401,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
 
         // Classify non-skin internal components quickly from vertex index / subunit
         const bool hasSub = (meshData.vertexSubunitIds.size() == nVerts);
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) {
             const int vi = static_cast<int>(i);
             const bool isLeftEye = (vi >= eyeLeftRange_[0] && vi < eyeLeftRange_[1]);
@@ -1494,7 +1589,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     const glm::vec3& rightEyeC = rightEyeCenterEff_;
 
     // 0.75) Phase 20 direct mesh sculpt layer (sparse per-vertex offsets from the Face Mesh editor)
-    if (sc.meshIdx.size() == sc.meshDelta.size()) {
+    if (!cacheHit && sc.meshIdx.size() == sc.meshDelta.size()) {
         for (size_t k = 0; k < sc.meshIdx.size(); ++k) {
             const uint32_t vi = sc.meshIdx[k];
             if (vi < nVerts) meshData.currentPositions[vi] += sc.meshDelta[k];
@@ -1504,7 +1599,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     // 0.8) Phase 20 teeth geometry (subunit 8 = enamel, 9 = gingiva). Arches split at the occlusal plane (median tooth
     // height); size scales each arch about its centre, length stretches the incisal edges away from the gum line, arch width
     // scales laterally, protrusion moves the arch forward. Gums take the arch width / protrusion so teeth stay seated.
-    if ((std::abs(sc.teethSizePct) + std::abs(sc.teethLengthPct) + std::abs(sc.teethArchWidthMm) + std::abs(sc.teethUpperProtrusionMm) +
+    if (!cacheHit && (std::abs(sc.teethSizePct) + std::abs(sc.teethLengthPct) + std::abs(sc.teethArchWidthMm) + std::abs(sc.teethUpperProtrusionMm) +
          std::abs(sc.teethLowerProtrusionMm)) > 1e-4f && meshData.vertexSubunitIds.size() == nVerts) {
         std::vector<uint32_t> teeth, gums;
         for (size_t i = 0; i < nVerts; ++i) {
@@ -1551,10 +1646,30 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         }
     }
 
+    if (cacheHit) {
+        leftEyeCenterEff_ = cache.leftEye;
+        rightEyeCenterEff_ = cache.rightEye;
+    } else {
+        cache.valid = true;
+        cache.owner = this;
+        cache.mesh = &meshData;
+        cache.epoch = gRigDataEpoch.load();
+        cache.memberData = memberData;
+        std::memcpy(cache.variants, variants, sizeof variants);
+        cache.identityBlend = expr.identityBlend;
+        cache.sc = expr.sculpt;
+        cache.rest = meshData.restPositions;
+        cache.subunits = meshData.vertexSubunitIds;
+        cache.out = meshData.currentPositions;
+        cache.leftEye = leftEyeCenterEff_;
+        cache.rightEye = rightEyeCenterEff_;
+    }
+    perfLap.lap(kPsSculpt);
     // 1) Apply expression blendshape deltas (purely oral/midface; masked below forehead hairline)
     const float eyeMidYMask = 0.5f * (leftEyeC.y + rightEyeC.y);
     auto addDelta = [&](const RigDeltaField& field, float weight) {
         if (std::abs(weight) < 1e-6f || field.deltaPositions.size() != nVerts) return;
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) {
             float foreheadMask = smoothFalloff(std::max(0.0f, meshData.restPositions[i].y - (eyeMidYMask + 0.022f)), 0.018f);
             if (foreheadMask > 1e-5f) {
@@ -1575,6 +1690,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             const float w = e.au[k];
             const auto& auVec = (!useN18Rig && n17AuDelta_[k].size() == nVerts) ? n17AuDelta_[k] : auDelta_[k];
             if (std::abs(w) < 1e-8f || auVec.size() != nVerts) continue;
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) {
                 meshData.currentPositions[i] += auVec[i] * w;
             }
@@ -1594,6 +1710,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             const float w = expr.facs[k] * eff;
             if (std::abs(w) <= 1e-5f) continue;
             const auto& d = basisFacs_[k];
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += d[i] * w;
         }
     }
@@ -1603,6 +1720,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     if (std::abs(jawTotalDeg) > 1e-4f || std::abs(expr.jawShiftX) > 1e-4f || std::abs(expr.jawForward) > 1e-4f) {
         float maxAngle = glm::radians(jawTotalDeg);
         const glm::vec3 jawTrans(expr.jawShiftX * 0.008f, 0.0f, expr.jawForward * 0.008f);
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) {
             float w = (i < activeJawWeights.size()) ? activeJawWeights[i] : 0.0f;
             if (w <= 1e-5f) continue;
@@ -1617,6 +1735,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         }
     }
 
+    perfLap.lap(kPsExpr);
     // 3) Localized anatomical nasal editing (strictly gated by nasal protection mask!)
     const float bridgeHeightM = nose.bridgeHeightMm * 0.001f;
     const float bridgeWidthM = nose.bridgeWidthMm * 0.001f;
@@ -1659,6 +1778,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     const glm::vec3 leftNostrilCur = leftNostrilCenter_ + refShift;
     const glm::vec3 rightNostrilCur = rightNostrilCenter_ + refShift;
 
+    #pragma omp parallel for schedule(static) reduction(max : maxNonNasalDriftM)
     for (size_t i = 0; i < nVerts; ++i) {
         const glm::vec3& pRest = meshData.restPositions[i];
         const glm::vec3 pBeforeNose = meshData.currentPositions[i];
@@ -1776,6 +1896,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         }
     }
 
+    perfLap.lap(kPsNose);
     // 3.5) Anatomically localized Brow Raise/Furrow (AU1+2+4) & Orbicularis Squint (AU7)
     if (std::abs(expr.browRaise) > 1e-4f || std::abs(expr.browAsym) > 1e-4f || std::abs(expr.squintWeight) > 1e-4f) {
         const size_t headCount = std::min<size_t>(meshData.headVertexCount > 0 ? meshData.headVertexCount : 5023, nVerts);
@@ -1785,6 +1906,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         const float bSideR = std::clamp(bBase - bAsym * 0.65f, -1.0f, 1.0f);
         const float sq = std::clamp(expr.squintWeight, 0.0f, 1.0f);
 
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < headCount; ++i) {
             glm::vec3& p = meshData.currentPositions[i];
             const glm::vec3& ec = (p.x >= 0.0f) ? leftEyeC : rightEyeC;
@@ -1907,6 +2029,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             }
 
             const size_t headCount = std::min<size_t>(meshData.headVertexCount > 0 ? meshData.headVertexCount : 5023, nVerts);
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < headCount; ++i) {
                 float w = activeUpperLidWeights[i];
                 if (w <= 1e-5f) continue;
@@ -2004,6 +2127,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             constexpr float kPi = 3.14159265359f;
             float maxRad = glm::radians(blinkArcDeg_);
             float coneRad = 29.0f * (kPi / 180.0f);
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) {
                 float w = activeUpperLidWeights[i];
                 if (w <= 1e-5f) continue;
@@ -2033,6 +2157,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 meshData.currentPositions[i] = pRot;
             }
         } else {
+            #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) {
                 float w = activeUpperLidWeights[i];
                 if (w <= 1e-5f) continue;
@@ -2067,7 +2192,9 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     }
 
     lastMaxNonNasalDriftMm_ = maxNonNasalDriftM * 1000.0f;
+    perfLap.lap(kPsLids);
     meshData.recomputeNormalsAndSyncGPUVertices();
+    perfLap.lap(kPsNormals);
 }
 
 } // namespace fb

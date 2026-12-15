@@ -1,4 +1,5 @@
 #include "FBHairStudio.hpp"
+#include "cc/perf/CpuProfiler.hpp"
 
 #include "imgui.h"
 
@@ -510,13 +511,36 @@ void FBHairStudio::update(double dt, const FBHairLights& lights) {
         return;
     }
     if (poseChanged) {
+        CC_PERF_SCOPE("hair.update.pose_reset_guides");
         sim_.reset(headM_);
         renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
         volumeDirty_ = true;
     }
     drawM_ = headM_;
     if (lightChanged) volumeDirty_ = true;
-    if (volumeDirty_) {
+    CC_PERF_SCOPE("hair.update.light_volume");
+    pollVolumeJob(false);   // upload a finished background march (from a moving-head frame)
+    if (asyncSim && poseChanged) {
+        // Off the main thread, as the physics path does (there it refreshes only every volumeEveryN frames). A moving
+        // head (body animation) re-marks the volume every frame: the march (~3 ms) runs on the volume worker and the
+        // result is uploaded on a later frame. The flag stays set until a job takes the latest pose, so the volume
+        // always converges to the final pose once the head stops. Static changes (groom upload, light) stay
+        // synchronous, so a single-frame capture after them is exact.
+        if (volumeDirty_) {
+            bool volIdle = false;
+            {
+                std::lock_guard<std::mutex> vlk(volMtx_);
+                volIdle = !volBusy_;
+            }
+            if (volIdle) {
+                volSnap_ = sim_.positions();
+                const glm::vec3 kd = lights.keyDir, rd = lights.rimDir;
+                submitVolJob([this, kd, rd]() { renderer_.computeLightVolume(volSnap_, kd, rd); });
+                lastKey_ = lights.keyDir;
+                volumeDirty_ = false;
+            }
+        }
+    } else if (volumeDirty_) {
         pollVolumeJob(true);
         renderer_.updateLightVolume(sim_.positions(), lights.keyDir, lights.rimDir);
         lastKey_ = lights.keyDir;

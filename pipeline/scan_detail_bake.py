@@ -131,7 +131,13 @@ def main():
     build, scan, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(build, out)
+    # photo_to_character.bake_scan_detail puts its work dir (and so `out`) inside `build`: copying `build` whole would
+    # copy `out` into itself until the path is too long. Skip the top-level entry that holds `out`.
+    try:
+        inner = out.resolve().relative_to(build.resolve()).parts[0]
+    except ValueError:
+        inner = None
+    shutil.copytree(build, out, ignore=lambda d, names: [inner] if inner and Path(d).resolve() == build.resolve() else [])
     V, VT, F, FT, M, _ = parse_obj_full(build / "head.obj")
     V = V.astype(np.float32)                               # per-texel arrays in float32: halves the bake's peak memory
     vn = vertex_normals(V, F).astype(np.float32)

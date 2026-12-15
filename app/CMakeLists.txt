@@ -52,6 +52,13 @@ target_link_libraries(cc_automation PUBLIC cc_platform)
 cc_target_warnings(cc_automation)
 cc_target_platform_defs(cc_automation)
 
+# ---------------------------------------------------------------- CPU frame-stage profiler (cc::perf)
+add_library(cc_perf STATIC src/perf/CpuProfiler.cpp)
+target_include_directories(cc_perf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_options(cc_perf PRIVATE ${CC_OPT_FLAGS})
+cc_target_warnings(cc_perf)
+cc_target_platform_defs(cc_perf)
+
 # ---------------------------------------------------------------- Dear ImGui (vendored, third_party/imgui)
 set(IMGUI_DIR "${CC_THIRD_PARTY}/imgui")
 add_library(imgui_native STATIC
@@ -75,6 +82,8 @@ target_compile_definitions(imgui_native PUBLIC IMGUI_IMPL_OPENGL_LOADER_GLEW IMG
 # ---------------------------------------------------------------- Character Creator editor
 add_executable(character_creator
     src/main.cpp
+    src/app/AppConfig.cpp
+    src/StbImageWrite.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp
@@ -100,6 +109,7 @@ add_executable(character_creator
     src/body/skin_assets.cpp
     src/body/skin_spectral.cpp
     src/rendering/GpuInfo.cpp
+    src/perf/AllocCounter.cpp
 )
 set_target_properties(character_creator PROPERTIES OUTPUT_NAME "character-creator")
 if(WIN32)
@@ -117,7 +127,7 @@ target_include_directories(character_creator PRIVATE
     "${CC_THIRD_PARTY}"
     "${CC_THIRD_PARTY}/stb"
 )
-target_link_libraries(character_creator PRIVATE imgui_native cc_automation cc_platform cc::glfw cc::glew cc::glm)
+target_link_libraries(character_creator PRIVATE imgui_native cc_automation cc_platform cc_perf cc::glfw cc::glew cc::glm)
 cc_link_openmp(character_creator)
 target_compile_options(character_creator PRIVATE ${CC_OPT_FLAGS})
 cc_target_arch_flags(character_creator)
@@ -133,6 +143,16 @@ endif()
 set_source_files_properties(src/main.cpp src/GarmentEngine.cpp src/BodySystem.cpp src/WearablesEngine.cpp src/CharacterCreatorUI.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${CC_THIRD_PARTY}/clo3d"
     COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-variable;-Wno-unused-function")
+
+# main.cpp is one ~15k-line translation unit (main() with the UI loop, bridge dispatch and scripted modes inlined from
+# the .inl files). GCC's -O3 is superlinear on it: measured alone on the i7-6700HQ, -O1 326 s, -O2 647 s, -O3 1059 s.
+# The per-vertex hot paths live in their own -O3 translation units (AnatomyController, BodySystem, Mesh, FBHair*,
+# clo3d, StbImageWrite). -O2 measured equal to -O3 on FPS, hairstyle switch and capture latency; -O1 kept the FPS but
+# made hairstyle switches ~4.5 % slower. docs/windows/BUILD_OPTIMIZATION.md has the A/B behind this default.
+set(CC_MAIN_TU_OPT "-O2" CACHE STRING "Optimisation flag for app/src/main.cpp only (empty = the build type's flags)")
+if(CC_MAIN_TU_OPT AND NOT MSVC)
+    set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_OPTIONS "${CC_MAIN_TU_OPT}")
+endif()
 
 # Shaders and fonts are read at run time from the source tree (see cc::assets / docs/windows/ASSETS.md), so a
 # rebuilt shader needs no re-link.
@@ -206,4 +226,37 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME platform COMMAND platform_test)
     set_tests_properties(platform PROPERTIES LABELS "unit")
+
+    # bridge shutdown hang regression (e5a3af9): stop() must not wait on clients that stopped reading
+    add_executable(ipc_shutdown_test "${CC_ROOT}/tests/native/ipc_shutdown_test.cpp")
+    target_link_libraries(ipc_shutdown_test PRIVATE cc_platform Threads::Threads)
+    cc_target_platform_defs(ipc_shutdown_test)
+    if(MINGW)
+        target_link_options(ipc_shutdown_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME ipc_shutdown COMMAND ipc_shutdown_test)
+    set_tests_properties(ipc_shutdown PROPERTIES LABELS "unit" TIMEOUT 60)
+
+    # clo3d body collider: the parallel exterior hull equals its serial definition and is deterministic
+    add_executable(body_collider_test "${CC_ROOT}/tests/native/body_collider_test.cpp")
+    target_include_directories(body_collider_test PRIVATE "${CC_THIRD_PARTY}/clo3d" "${CC_THIRD_PARTY}")
+    target_link_libraries(body_collider_test PRIVATE cc::glm Threads::Threads)
+    cc_link_openmp(body_collider_test)
+    target_compile_options(body_collider_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(body_collider_test)
+    if(MINGW)
+        target_link_options(body_collider_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME body_collider COMMAND body_collider_test)
+    set_tests_properties(body_collider PROPERTIES LABELS "unit")
+
+    # CPU frame-stage profiler: stage accounting, percentiles, ring wrap, thread filtering
+    add_executable(perf_profiler_test "${CC_ROOT}/tests/native/perf_profiler_test.cpp")
+    target_link_libraries(perf_profiler_test PRIVATE cc_perf Threads::Threads)
+    cc_target_platform_defs(perf_profiler_test)
+    if(MINGW)
+        target_link_options(perf_profiler_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME perf_profiler COMMAND perf_profiler_test)
+    set_tests_properties(perf_profiler PROPERTIES LABELS "unit")
 endif()

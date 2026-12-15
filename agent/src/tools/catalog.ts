@@ -441,7 +441,10 @@ const HAIR_FIELD: Record<string, string> = {
   "Wave / Curl": "curlPattern", "Curl Irregularity": "curlIrregularity", "Frizz": "frizz", "Root Volume": "rootLift", "Body Bulk": "bulk", "Layering": "layering",
   "Lock Clumping": "clumping", "Natural Flyaways": "flyaways", "Hairline Height (mm)": "hairlineOffsetMm", "Fringe Width": "bangsWidth", "Fringe Softness": "bangsWispy",
   "Darkness (Eumelanin)": "eumelanin", "Warmth / Auburn": "pheomelanin", "Silver / Gray Blend": "gray", "Ombre Tip Lighten": "tipLighten", "Strand Variation": "pigmentVariation",
+  "Highlight Amount": "highlightFraction", "Highlight Darkness": "highlightEumelanin", "Highlight Warmth": "highlightPheomelanin",
 };
+const HAIR_COLOUR_PARAMS = ["Darkness (Eumelanin)", "Warmth / Auburn", "Silver / Gray Blend", "Ombre Tip Lighten", "Strand Variation",
+                            "Highlight Amount", "Highlight Darkness", "Highlight Warmth"] as const;
 async function hairSet(ctx: ToolContext, values: { param: string; value: number }[]) {
   const v: Record<string, number> = {};
   for (const x of values) { const f = HAIR_FIELD[x.param]; if (!f) throw new BridgeError("UNKNOWN_FIELD", `'${x.param}' is not a hair field`); v[f] = x.value; }
@@ -473,11 +476,21 @@ const hairTools: ToolDef[] = [
   }),
   defineTool({
     name: "hair.set_colour", risk: "edit", scopes: ["Hair"],
-    description: "Hair pigment: 'Darkness (Eumelanin)' 0.2..12 (higher = darker; ~8-10 dark brown, 12 black), 'Warmth / Auburn' 0..3, 'Silver / Gray Blend' 0..1, 'Ombre Tip Lighten' 0..0.6, 'Strand Variation' 0..0.5.",
-    schema: z.object({ values: z.array(z.object({ param: z.enum(["Darkness (Eumelanin)", "Warmth / Auburn", "Silver / Gray Blend", "Ombre Tip Lighten", "Strand Variation"]), value: z.number() })).min(1).max(5) }),
+    description: "Hair pigment: 'Darkness (Eumelanin)' 0.2..12 (higher = darker; ~8-10 dark brown, 12 black), 'Warmth / Auburn' 0..3, " +
+      "'Silver / Gray Blend' 0..1, 'Ombre Tip Lighten' 0..0.6, 'Strand Variation' 0..0.5. Highlights: 'Highlight Amount' 0..1 is the fraction " +
+      "of strands whose lengths shift to the highlight pigment ('Highlight Darkness' 0.2..12, 'Highlight Warmth' 0..3); the base colour " +
+      "then shows only at their roots. For one solid colour set 'Highlight Amount' to 0. The result reports the highlights in effect.",
+    schema: z.object({ values: z.array(z.object({ param: z.enum(HAIR_COLOUR_PARAMS), value: z.number() })).min(1).max(8) }),
     run: (a, ctx) => guard(ctx, async () => {
       const r = await hairSet(ctx, a.values);
-      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}=${v.after}`).join(", "), ctx, "command", { data: r.applied });
+      const spec = (await ctx.studio.state()).hair?.spec ?? {};
+      const hf = Number(spec.highlightFraction ?? 0);
+      const note = hf > 0.05
+        ? `; note: ${Math.round(hf * 100)}% of strands carry highlight pigment (eumelanin ${Number(spec.highlightEumelanin).toFixed(1)}, ` +
+          `pheomelanin ${Number(spec.highlightPheomelanin).toFixed(1)}) along their lengths - set 'Highlight Amount' 0 for a solid colour`
+        : "";
+      return ok(Object.entries(r.applied).map(([k, v]: any) => `${k}=${v.after}`).join(", ") + note, ctx, "command",
+                { data: { applied: r.applied, highlightFraction: hf } });
     }),
   }),
   defineTool({

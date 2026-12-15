@@ -140,7 +140,17 @@ def main():
 
         # pickers (screenshots for review). Feature panels are taller now (reference renders, Hair Builder): wheel-scroll
         # the inspector until each control is inside its scroll area, as a user would.
+        def scroll_point():
+            # wheel over the inspector's own scroll area (its rect from the UI tree); a fixed point fell on the viewport
+            # when the dock layout changed, which zoomed the camera instead of scrolling the inspector
+            sc = [t for t in b.call("studio.get_ui_tree", panel="FBModifyDock", limit=400)["controls"] if "##FBInspScroll" in t["label"]]
+            if sc:
+                r = sc[0]["rect"]
+                return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+            return 1110, 500
+
         def reveal(label):
+            sx, sy = scroll_point()
             for k in range(30):
                 c = None
                 try:
@@ -155,7 +165,7 @@ def main():
                     down = c["rect"][3] >= bottom
                 else:
                     down = k >= 8
-                b.call("studio.scroll", x=1110, y=500, notches=(-2 if down else 4))
+                b.call("studio.scroll", x=sx, y=sy, notches=(-2 if down else 4))
                 time.sleep(0.12)
             b.call("studio.click_control", selector={"label": label, "panel": "FBModifyDock"})
         reveal("Feature Hair")
@@ -168,6 +178,38 @@ def main():
         time.sleep(0.4)
         res["capture_iris_picker"] = b.call("studio.capture_screenshot", name="iris_colour_picker")["file"]
         b.call("studio.press_key", key="ESC")
+
+        # state.features is the canonical, complete feature table (sculpt + nose + brow groom). Edit -> State -> Save
+        # -> new process -> Load -> State must round-trip every field, and the render must follow the reloaded state.
+        ap("face.morph", values={"nose.bridgeHeightMm": 1.75, "mouthWidthMm": 3.0})
+        time.sleep(0.4)
+        saved = feat()
+        res["features_saved_count"] = len(saved)
+        check("state.features is a complete table (>= 30 numeric fields: sculpt, nose and brow)",
+              len(saved) >= 30 and all(isinstance(v, (int, float)) for v in saved.values()),
+              {"count": len(saved), "sample": dict(list(saved.items())[:6])})
+        nose_saved = lm([30, 48, 54])
+        proj = os.path.join(OUT, "project")
+        b.call("studio.save_project", dir=proj, timeout_ms=120000)
+        b.call("session.close")
+        p.terminate(); p.wait(30)
+        os.makedirs(OUT + "_reload", exist_ok=True)
+        p, b = launch(OUT + "_reload")
+        b.s.settimeout(600)
+        b.call("session.open", client="p20-features-reload", lock_input=True)
+        b.call("studio.wait_for_idle", timeout_ms=180000)
+        fresh = b.call("studio.get_state")["state"]["features"]
+        b.call("studio.load_project", dir=proj, timeout_ms=120000)
+        time.sleep(1.5)
+        ap = lambda op, **a: b.call("cmd.apply", op=op, args=a, timeout_ms=120000)
+        loaded = b.call("studio.get_state")["state"]["features"]
+        diff = {k: [saved[k], loaded.get(k)] for k in saved if loaded.get(k) is None or abs(saved[k] - loaded[k]) > 1e-4}
+        changed = [k for k in saved if abs(saved[k] - fresh.get(k, saved[k])) > 1e-4]
+        check("every state.features field survives save -> reload in a new process", not diff and set(loaded) == set(saved),
+              {"mismatch": diff, "missing": sorted(set(saved) - set(loaded)), "extra": sorted(set(loaded) - set(saved))})
+        check("the round trip is meaningful (edited fields differ from a fresh session)", len(changed) >= 3, changed)
+        drift = max(dist(a, c) for a, c in zip(nose_saved, lm([30, 48, 54])))
+        check("reloaded features drive the evaluated mesh (landmarks 30 / 48 / 54 within 0.01 mm)", drift <= 0.01, drift)
         b.call("session.close")
     except Exception as ex:
         check("test ran to completion", False, repr(ex))

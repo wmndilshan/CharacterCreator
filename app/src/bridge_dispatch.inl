@@ -107,6 +107,19 @@
         j["capture_render_thread"] = {{"issue_ms_max", capIssueMsMax}, {"issue_ms_mean", capIssueN ? capIssueMsSum / capIssueN : 0.0}, {"issues", capIssueN},
                                       {"collect_ms_max", capCollectMsMax}, {"collect_ms_mean", capCollectN ? capCollectMsSum / capCollectN : 0.0}, {"collects", capCollectN}};
         if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()}};
+        {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
+            const cc::perf::Report pr = cc::perf::report();
+            nlohmann::json st = nlohmann::json::object();
+            for (const auto& s : pr.stages)
+                st[s.name] = {{"mean_ms", s.meanMs}, {"mean_active_ms", s.meanActiveMs}, {"p50_ms", s.p50Ms}, {"p95_ms", s.p95Ms},
+                              {"p99_ms", s.p99Ms}, {"max_ms", s.maxMs}, {"active_frames", s.activeFrames},
+                              {"calls_per_frame", s.callsPerFrame}, {"bytes_per_frame", s.bytesPerFrame},
+                              {"allocs_per_frame", s.allocsPerFrame}};
+            j["cpu"] = {{"frames", pr.frames}, {"frame_ms_mean", pr.frameMeanMs}, {"frame_ms_p50", pr.frameP50Ms}, {"frame_ms_p95", pr.frameP95Ms},
+                        {"frame_ms_p99", pr.frameP99Ms}, {"frame_ms_max", pr.frameMaxMs},
+                        {"allocs_per_frame", pr.allocsPerFrame}, {"allocs_per_frame_p99", pr.allocsP99},
+                        {"alloc_bytes_per_frame", pr.allocBytesPerFrame}, {"alloc_counting", pr.allocCounting}, {"stages", st}};
+        }
         return j;
     };
     auto sceneHierarchy = [&]() {
@@ -358,7 +371,7 @@
                 if (a.value("clear", false)) bridgeErrors.clear();
                 ok({{"errors", e}}, "read");
             } else if (m == "studio.get_performance") {
-                if (a.value("reset", false)) { bridgeFrameMs.clear(); capCollectMsMax = capIssueMsMax = capCollectMsSum = capIssueMsSum = 0.0; capCollectN = capIssueN = 0; }
+                if (a.value("reset", false)) { bridgeFrameMs.clear(); cc::perf::reset(); capCollectMsMax = capIssueMsMax = capCollectMsSum = capIssueMsSum = 0.0; capCollectN = capIssueN = 0; }
                 ok(bridgePerf(), "read");
             } else if (m == "studio.capture_screenshot" || m == "studio.capture_viewport") {
                 std::string name = a.value("name", std::string());
@@ -677,7 +690,7 @@
                     } else if (op == "hair.set") {
                         if (!ctx.studio || !v.contains("values") || !v["values"].is_object()) { bad("INVALID_PARAMS", "hair.set needs values {field: number}"); return; }
                         nlohmann::json spec = ctx.studio->spec, applied = nlohmann::json::object();
-                        bool geom = false;
+                        bool geom = false, any = false;
                         for (const auto& [k, val] : v["values"].items()) {
                             const apply19::HairField* f = nullptr;
                             for (const auto& h : apply19::hairFields()) if (k == h.name) f = &h;
@@ -687,10 +700,12 @@
                             applied[k] = {{"before", spec.value(k, 0.0)}, {"after", x}};
                             spec[k] = x;
                             geom |= f->geometry;
+                            any = true;
                         }
                         ctx.studio->spec = spec.get<fbh::StyleSpec>();
-                        if (geom) ctx.studio->requestRegenerate();
-                        res["applied"] = applied; res["regenerating"] = geom;
+                        // pigment is per-strand groom data, so colour edits regenerate too (see apply19::hairFields)
+                        if (any) ctx.studio->requestRegenerate();
+                        res["applied"] = applied; res["regenerating"] = any; res["geometry"] = geom;
                     } else if (op == "hair.wind") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
                         ctx.studio->physicsOn = v.value("on", true);
@@ -1415,15 +1430,16 @@
                             res["head"] = gHeadObjPath;
                         } else if (sub == "pick") {
                             // viewport-relative coordinates in [0,1] (x right, y down), like a click in the 3D view
-                            const glm::vec2 uv(float(num("x", 0.5)), float(num("y", 0.5)));
+                            const double ux = num("x", 0.5), uy = num("y", 0.5);
                             int vx0, vy0, vw0, vh0;
                             fb::computeCharacterCreatorViewport(ctx.fbWidth, ctx.fbHeight, ccUi, vx0, vy0, vw0, vh0);   // the studio 3D view
                             const float aspect = float(vw0) / float(std::max(1, vh0));
-                            const glm::mat4 inv = glm::inverse(camera.projectionMatrix(aspect) * camera.viewMatrix() * gResearch.headModel);
-                            glm::vec4 a0 = inv * glm::vec4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, -1.0f, 1.0f), b0 = inv * glm::vec4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 1.0f, 1.0f);
-                            a0 /= a0.w; b0 /= b0.w;
+                            glm::vec3 a0, rd0;   // ray in double precision (MeshEditor::viewRay)
+                            fb::MeshEditor::viewRay(camera.projectionMatrix(aspect), camera.viewMatrix(), gResearch.headModel, ux * 2.0 - 1.0, 1.0 - uy * 2.0, a0, rd0);
                             me.refit(P);
-                            const fb::MeshPickHit h = me.pick(P, glm::vec3(a0), glm::normalize(glm::vec3(b0 - a0)), v.value("skin_only", true));
+                            // same half-pixel silhouette snap as a click in the 3D view (snap_px overrides, 0 = exact ray test)
+                            const float snapTol = float(std::max(0.0, num("snap_px", 0.5))) * fb::MeshEditor::pixelAngle(camera.fovDeg(), vh0);
+                            const fb::MeshPickHit h = me.pick(P, a0, rd0, v.value("skin_only", true), snapTol);
                             res["hit"] = h.hit;
                             if (h.hit) {
                                 res["vertex"] = h.vertex; res["triangle"] = h.tri; res["region"] = me.regionName(h.region);
@@ -1431,6 +1447,7 @@
                                 res["normal"] = {h.normal.x, h.normal.y, h.normal.z}; res["distance_m"] = h.t;
                                 res["ray_origin_mm"] = {a0.x * 1000.0f, a0.y * 1000.0f, a0.z * 1000.0f};
                                 res["edge"] = {h.edgeA, h.edgeB}; res["bary"] = {h.bary.x, h.bary.y, h.bary.z};
+                                res["snapped"] = h.snapped;
                             }
                         } else if (sub == "project" || sub == "vertex") {
                             // project: viewport position [0,1] (x right, y down) of vertices / landmarks, for tests and agents
@@ -1438,7 +1455,7 @@
                             int vx0, vy0, vw0, vh0;
                             fb::computeCharacterCreatorViewport(ctx.fbWidth, ctx.fbHeight, ccUi, vx0, vy0, vw0, vh0);   // the studio 3D view
                             const float aspect = float(vw0) / float(std::max(1, vh0));
-                            const glm::mat4 mvp = camera.projectionMatrix(aspect) * camera.viewMatrix() * gResearch.headModel;
+                            const glm::mat4 projM = camera.projectionMatrix(aspect), viewM = camera.viewMatrix();
                             nlohmann::json out = nlohmann::json::array();
                             std::vector<std::pair<std::string, glm::vec3>> pts;
                             if (v.contains("vertices"))
@@ -1456,13 +1473,13 @@
                             for (const auto& [id, p3] : pts) {
                                 nlohmann::json e = {{"id", id}, {"position_mm", {p3.x * 1000.0f, p3.y * 1000.0f, p3.z * 1000.0f}}};
                                 if (id[0] == 'v') { const glm::vec3 nn = vnormal(std::stoi(id.substr(1))); e["normal"] = {nn.x, nn.y, nn.z}; }
-                                if (sub == "project") {
-                                    const glm::vec4 c = mvp * glm::vec4(p3, 1.0f);
-                                    const glm::vec2 uv(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f);
+                                if (sub == "project") {   // double precision, so face.mesh.pick at "uv" casts the ray through the point
+                                    const glm::dvec3 c = fb::MeshEditor::projectNdc(projM, viewM, gResearch.headModel, p3);
+                                    const glm::dvec2 uv(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
                                     e["uv"] = {uv.x, uv.y};
-                                    e["in_view"] = c.w > 0.0f && uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f;
+                                    e["in_view"] = c.z > 0.0 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
                                     e["viewport_px"] = {vw0, vh0};
-                                    e["window_xy"] = {float(vx0) + uv.x * float(vw0), float(ctx.fbHeight - vy0 - vh0) + uv.y * float(vh0)};
+                                    e["window_xy"] = {double(vx0) + uv.x * double(vw0), double(ctx.fbHeight - vy0 - vh0) + uv.y * double(vh0)};
                                 }
                                 out.push_back(e);
                             }
@@ -2226,7 +2243,7 @@
         if (!bridgeOn) return;
         ++bridgeFrame;
         bridgeFrameMs.push_back(dtSec * 1000.0);
-        if (bridgeFrameMs.size() > 900) bridgeFrameMs.pop_front();
+        if (bridgeFrameMs.size() > 12000) bridgeFrameMs.pop_front();   // ~40 s at 300 fps: enough frames for a stable 1 % low
         for (int c : bridge.takeClosed()) {
             if (c == bridgeSessionConn) { bridgeSessionConn = 0; bridgeSessionClient.clear(); bridgeLockInput = false; }
             auto& as = fb::assistantState();
