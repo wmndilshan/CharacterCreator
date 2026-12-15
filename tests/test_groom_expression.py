@@ -5,6 +5,8 @@
     the text round-trips through groom.state and save / load; invalid text is refused and changes nothing
   * a non-finite expression result is reported in the build warnings (the plain value is used, not hidden)
   * the default point budget keeps every requested strand of long_curly (no silent budget drop)
+  * count works before any generate (eligible area from the surface), requested / generated / kept are reported apart,
+    and a point budget that drops strands is reported
 -> artifacts/tests/groom_expression/report.json + captures
 """
 import json, os, shutil, sys, time
@@ -133,6 +135,35 @@ def main():
         time.sleep(1.5)
         b.call("studio.capture_viewport", name="after_reload")
         res["final"] = {"build": st6.get("build"), "warnings": st6.get("warnings")}
+
+        # ---- count before any generate: area computed from the surface, diagnostics, never changed silently
+        g("groom.description.add", kind="scalp", name="Count_desc", regenerate=False)
+        r = g("groom.description.set", description="Count_desc", values={"count": 12000}, regenerate=False)
+        cd = r.get("count_diagnostics", {})
+        res["count_fresh"] = cd
+        check("count works on a description that was never generated (eligible area from the surface)",
+              cd.get("area_cm2", 0) > 100 and abs(cd.get("expected_strands", 0) - 12000) <= 12 and cd.get("max_strands", 0) >= 12000, cd)
+        g("groom.description.remove", name="Count_desc", regenerate=False)
+        # on the head: the requested count is generated and kept; the state separates requested / generated / kept
+        r = g("groom.description.set", description=hd["name"], values={"count": 45000})
+        cd = r.get("count_diagnostics", {})
+        idle()
+        st7 = g("groom.state")
+        bt = head(st7).get("built", {})
+        res["count_head"] = {"diag": cd, "built": bt}
+        check("a requested count of 45000 is generated and kept (requested / generated / kept reported apart)",
+              abs(bt.get("requested", 0) - 45000) <= 45 and bt.get("strands") == min(bt.get("requested", 0), head(st7)["max_strands"]) and
+              bt.get("kept") == bt.get("strands") and bt.get("dropped_by_point_budget") == 0 and not cd.get("notes"), {"diag": cd, "built": bt})
+        g("groom.settings", values={"point_budget": 1000000})
+        r = g("groom.description.set", description=hd["name"], values={"count": 45000}, regenerate=False)
+        cd = r.get("count_diagnostics", {})
+        check("count warns when the point budget would drop strands", any("point budget" in n for n in cd.get("notes", [])), cd)
+        idle()
+        st8 = g("groom.state")
+        bt = head(st8).get("built", {})
+        check("the point budget drop shows as dropped_by_point_budget and a warning",
+              bt.get("dropped_by_point_budget", 0) > 0 and bt.get("kept", 0) < bt.get("strands", 0) and
+              any("point budget: kept" in w for w in st8.get("warnings", [])), {"built": bt, "warnings": st8.get("warnings")})
     except Exception as e:
         check("no exception", False, repr(e))
     finally:

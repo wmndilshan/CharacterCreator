@@ -117,6 +117,23 @@ int main() {
         // density: strands ~ density * eligible area (upper sphere above y=-0.02: 2*pi*R*(R+0.02) = 754 cm^2)
         const float expect = 30.0f * 2.0f * fbh::kPi * 10.0f * 12.0f;
         CHECK(std::abs(float(g0.stats.strands) - expect) < 0.1f * expect, "strand count %d vs %f", g0.stats.strands, expect);
+        // the eligible area without generating equals the build's; requested / generated / kept are reported apart
+        const float a0 = fbh::eligibleAreaCm2(S, doc.descs[0]);
+        CHECK(!R0.descStats.empty() && std::abs(a0 - R0.descStats[0].areaCm2) < 1e-3f * a0, "eligible area %f vs build %f", a0,
+              R0.descStats.empty() ? 0.0f : R0.descStats[0].areaCm2);
+        CHECK(!R0.descStats.empty() && R0.descStats[0].requested == int(std::lround(30.0 * double(a0))) &&
+              R0.descStats[0].strands == std::min(R0.descStats[0].requested, doc.descs[0].maxStrands) &&
+              R0.descStats[0].kept == g0.stats.strands, "requested %d generated %d kept %d", R0.descStats.empty() ? 0 : R0.descStats[0].requested,
+              R0.descStats.empty() ? 0 : R0.descStats[0].strands, R0.descStats.empty() ? 0 : R0.descStats[0].kept);
+        {   // a point budget below the groom drops strands: kept < generated, and it is reported
+            auto tight = doc;
+            tight.pointBudget = int(g0.pos.size() / 2);
+            auto Rt = fbh::buildManualGroom(S, tight);
+            bool warned = false;
+            for (const auto& w : Rt.warnings) warned = warned || w.find("point budget: kept") != std::string::npos;
+            CHECK(!Rt.descStats.empty() && Rt.descStats[0].kept < Rt.descStats[0].strands && Rt.groom.stats.clampedByBudget > 0 && warned,
+                  "budget drop reported: kept %d of %d", Rt.descStats.empty() ? 0 : Rt.descStats[0].kept, Rt.descStats.empty() ? 0 : Rt.descStats[0].strands);
+        }
         // strands sorted by driver, every strand bound to its driver range
         bool sorted = true;
         for (size_t s = 1; s < g0.strandGuide.size(); ++s) sorted = sorted && g0.strandGuide[s] >= g0.strandGuide[s - 1];

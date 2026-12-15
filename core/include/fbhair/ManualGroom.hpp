@@ -925,8 +925,10 @@ struct ManualBinding {
 
 struct ManualDescStats {
     std::string name;
-    int strands = 0, points = 0, drivers = 0, guides = 0;
-    float areaCm2 = 0.0f;
+    int strands = 0, points = 0, drivers = 0, guides = 0;   // strands: generated (roots sampled), before the point budget
+    int requested = 0;      // density x eligible area (before max_strands)
+    int kept = 0;           // strands left after the document's point budget (what the renderer receives)
+    float areaCm2 = 0.0f;   // eligible area (cm2; cm of line for along_guides)
 };
 
 struct ManualBuildResult {
@@ -1068,6 +1070,20 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
         out.push_back({p, nn, region, edge});
     }
     return out;
+}
+
+// eligible area of a description (cm2; cm of line for along_guides) without generating it: the same weighting as
+// sampleRoots (surface class, density mask, near-guides falloff), which it runs with density 0 so no root is drawn
+inline float eligibleAreaCm2(const GroomSurface& S, const GroomDescription& D) {
+    if (!S.valid()) return 0.0f;
+    GroomDescription q = D;
+    q.density = 0.0f;
+    const GuideSet G = makeGuideSet(q, S, 2);
+    std::mt19937 rng(1u);
+    std::vector<std::string> warn;
+    float area = 0.0f;
+    sampleRoots(S, q, G, rng, area, warn);
+    return area;
 }
 
 // per-strand context of one description for its expressions, and the count of strands whose expression did not
@@ -1280,6 +1296,7 @@ inline void applyFrizz(const GroomModifier& m, std::vector<std::vector<glm::vec3
 }
 
 }  // namespace manual_detail
+using manual_detail::eligibleAreaCm2;   // public: the area a count is spread over (groom_strand_distribution.md)
 
 inline float driverClearanceM(DescKind k) { return k == DescKind::Scalp || k == DescKind::Custom ? 0.0012f : 0.0003f; }
 
@@ -1669,6 +1686,8 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
             }
         }
         st.strands = int(nS);
+        st.requested = D.area == GenArea::AlongGuides ? std::max(1, int(std::lround(D.density * area)))
+                                                      : int(std::lround(double(D.density) * double(area)));
         st.drivers = int(drv.size());
         R.descStats.push_back(st);
     }
@@ -1754,7 +1773,7 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         if (!hiSet && D.kind == DescKind::Scalp) { hiSig = melaninSigma(D.highlightEumelanin, D.highlightPheomelanin); hiSet = true; }
     if (!hiSet && !doc.descs.empty()) hiSig = melaninSigma(doc.descs[0].highlightEumelanin, doc.descs[0].highlightPheomelanin);
     int curG = -1;
-    std::vector<int> descPts(doc.descs.size(), 0);
+    std::vector<int> descPts(doc.descs.size(), 0), descKept(doc.descs.size(), 0);
     for (size_t si = 0; si < items.size(); ++si) {
         const auto& it = items[si];
         while (curG < it.driver) { ++curG; out.guideStrandBegin[size_t(curG)] = uint32_t(si); }
@@ -1798,6 +1817,7 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
             out.ptWidth.push_back(w * std::max(0.02f, D.widthRamp.eval(u)));
         }
         descPts[size_t(it.desc)] += int(P.size());
+        ++descKept[size_t(it.desc)];
     }
     while (curG < nG) { ++curG; out.guideStrandBegin[size_t(curG)] = uint32_t(items.size()); }
     for (size_t di = 0; di < per.size() && di < doc.descs.size(); ++di) {
@@ -1809,7 +1829,7 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
     }
     for (auto& st : R.descStats) {
         const int di = doc.find(st.name);
-        if (di >= 0) st.points = descPts[size_t(di)];
+        if (di >= 0) { st.points = descPts[size_t(di)]; st.kept = descKept[size_t(di)]; }
     }
 
     bakeManualShade(out, S.C);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 
 namespace fb {
@@ -350,7 +351,13 @@ nlohmann::json groomState(FBHairStudio& s, bool verbose) {
                              {"regions", regions}};
         for (const auto& [k, e] : d.expr.r) dj[k] = e.text();   // shown as the expression, like XGen
         for (const auto& st : s.manualStats())
-            if (st.name == d.name) dj["built"] = {{"strands", st.strands}, {"points", st.points}, {"drivers", st.drivers}, {"area_cm2", st.areaCm2}};
+            if (st.name == d.name)
+                // requested: density x area; strands: generated (capped by max_strands); kept: after the point budget.
+                // How many the viewport draws is in studio.get_performance hair.drawn_strands.
+                dj["built"] = {{"requested", st.requested}, {"strands", st.strands}, {"kept", st.kept}, {"points", st.points},
+                               {"drivers", st.drivers}, {"area_cm2", st.areaCm2},
+                               {"capped_by_max_strands", std::max(0, st.requested - st.strands)},
+                               {"dropped_by_point_budget", std::max(0, st.strands - st.kept)}};
         if (verbose && S) {
             nlohmann::json gl = nlohmann::json::array();
             for (size_t g = 0; g < d.guides.size(); ++g) gl.push_back(guideJson(*S, d.guides[g], int(g)));
@@ -590,14 +597,38 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
                 }
                 if (k == "width_mm" || k == "length_scale") d.expr.r.erase(k);
                 if (k == "count") {
-                    // total strand count (XGen "density 150000 for a full head"): density over the eligible area of the
-                    // last build of this description
+                    // total strand count (XGen "density 150000 for a full head"): density over the description's eligible
+                    // area, computed now from the surface, guides and mask (no prior generate needed). The count is
+                    // never changed silently: max_strands is raised to it, and a point budget that would drop strands
+                    // or a density clamp is reported in "count_diagnostics".
                     const int n = va.integer("count", 1000, 1, 200000);
-                    float areaCm2 = 0.0f;
-                    for (const auto& st : s.manualStats()) if (st.name == d.name) areaCm2 = st.areaCm2;
-                    if (areaCm2 <= 0.0f) fail("NOT_BUILT", "count needs a generated description (its area is unknown): generate first, or set density");
-                    d.density = glm::clamp(float(n) / areaCm2, 0.1f, 3000.0f);
+                    const fbh::GroomSurface* S = s.groomSurface();
+                    if (!S || !S->valid()) fail("UNAVAILABLE", "no groom surface (head not loaded)");
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const float areaCm2 = fbh::eligibleAreaCm2(*S, d);
+                    const double areaMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    if (areaCm2 <= 0.0f)
+                        fail("NO_ELIGIBLE_AREA", d.name + " has no eligible area (density mask empty, or no guides for near/along-guides generation)");
+                    const float want = float(n) / areaCm2;
+                    d.density = glm::clamp(want, 0.1f, 3000.0f);
                     d.maxStrands = std::max(d.maxStrands, n);
+                    const int expected = d.area == fbh::GenArea::AlongGuides ? std::max(1, int(std::lround(d.density * areaCm2)))
+                                                                               : int(std::lround(double(d.density) * double(areaCm2)));
+                    // points: about cv_count per strand (curl / frizz resample within that); the budget is document-wide
+                    long long otherPts = 0;
+                    for (const auto& st : s.manualStats()) if (st.name != d.name) otherPts += st.points;
+                    const long long estPts = (long long)std::min(expected, d.maxStrands) * std::max(3, d.cvCount) + otherPts;
+                    nlohmann::json diag = {{"requested", n}, {"area_cm2", areaCm2}, {"density", d.density}, {"expected_strands", std::min(expected, d.maxStrands)},
+                                           {"max_strands", d.maxStrands}, {"estimated_points", estPts}, {"point_budget", doc.pointBudget},
+                                           {"area_ms", areaMs}};
+                    nlohmann::json notes = nlohmann::json::array();
+                    if (want != d.density) notes.push_back("density clamped to 0.1..3000 per cm2: " + std::to_string(std::min(expected, d.maxStrands)) + " strands instead of " + std::to_string(n));
+                    if (estPts > doc.pointBudget)
+                        notes.push_back("the point budget (" + std::to_string(doc.pointBudget) + ") would keep roughly " +
+                                        std::to_string(int(double(doc.pointBudget - std::min<long long>(otherPts, doc.pointBudget)) / std::max(3, d.cvCount))) +
+                                        " of these strands: raise point_budget (groom.settings) or lower cv_count");
+                    diag["notes"] = notes;
+                    data["count_diagnostics"] = diag;
                     applied["density"] = d.density;
                     applied[k] = n;
                     continue;
