@@ -450,7 +450,7 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             Args va{v};
             for (const auto& [k, x] : v.items()) {
                 (void)x;
-                if (k == "point_budget") doc.pointBudget = va.integer("point_budget", doc.pointBudget, 100000, 3000000);
+                if (k == "point_budget") doc.pointBudget = va.integer("point_budget", doc.pointBudget, 100000, 8000000);
                 else if (k == "tip_lighten") doc.tipLighten = float(va.num("tip_lighten", doc.tipLighten, 0.0, 1.0));
                 else fail("UNKNOWN_FIELD", "'" + k + "' is not a groom setting (point_budget, tip_lighten)");
             }

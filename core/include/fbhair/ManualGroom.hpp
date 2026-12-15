@@ -236,7 +236,10 @@ struct ManualGroomDoc {
     size_t surfaceVerts = 0;       // vertex count the masks / region maps were painted on
     int guidePoints = 20;          // driver-guide resolution (simulation / GPU skinning)
     float tipLighten = 0.08f;
-    int pointBudget = 2000000;     // measured FPS-neutral vs 900k on GTX 950M (long_curly: 60.6 -> 64.0 fps mean); keeps ~2.2x more curly strands
+    // total render points: strands past it are dropped (reported as budget_dropped). 2M kept 26k of long_curly's 60k
+    // requested strands; 5M keeps all of them (4.6M points; GTX 950M: +~0.5 GB RAM, +~0.45 GB VRAM; the interactive
+    // tier's adaptive budget decides how many are drawn)
+    int pointBudget = 5000000;
 
     GroomDescription* activeDesc() { return (active >= 0 && active < int(descs.size())) ? &descs[size_t(active)] : nullptr; }
     const GroomDescription* activeDesc() const { return (active >= 0 && active < int(descs.size())) ? &descs[size_t(active)] : nullptr; }

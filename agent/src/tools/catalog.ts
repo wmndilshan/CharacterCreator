@@ -1320,8 +1320,8 @@ export const groomTools: ToolDef[] = [
   }),
   defineTool({
     name: "groom.settings", risk: "edit", scopes: ["Hair"],
-    description: "Manual groom build settings: point_budget 100000..3000000 (total render points; more keeps more strands of long or curly hair, default 2000000) and tip_lighten 0..1. Regenerates. Without values: read them.",
-    schema: z.object({ point_budget: z.number().int().min(100000).max(3000000).optional(), tip_lighten: z.number().min(0).max(1).optional() }),
+    description: "Manual groom build settings: point_budget 100000..8000000 (total render points; strands past it are dropped and reported as budget_dropped in groom.state; default 5000000 keeps a 60k-strand long curly groom whole) and tip_lighten 0..1. Regenerates. Without values: read them.",
+    schema: z.object({ point_budget: z.number().int().min(100000).max(8000000).optional(), tip_lighten: z.number().min(0).max(1).optional() }),
     run: (a, ctx) => guard(ctx, async () => {
       const values: Record<string, number> = {};
       if (a.point_budget !== undefined) values.point_budget = a.point_budget;
