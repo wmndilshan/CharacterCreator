@@ -142,6 +142,16 @@
         const auto& sc = exprParams.sculpt;
         st["sculpt"] = {{"headWidthMm", sc.headWidthMm}, {"jawWidthMm", sc.jawWidthMm}, {"chinProjectionMm", sc.chinProjectionMm},
                         {"cheekFullnessMm", sc.cheekFullnessMm}, {"eyeSizePct", sc.eyeSizePct}, {"mouthWidthMm", sc.mouthWidthMm}};
+        {   // features: every editable facial-feature parameter by its command name, from the ONE shared table
+            // (include/FeatureFields.hpp) behind the Feature Editor's sliders and handles, face.morph and face.brow. The
+            // values are the live fields (sculpt / nose / brow params), so they round-trip through the project bundle,
+            // which stores those structs. "sculpt" above is the older 6-field subset, kept for existing clients.
+            nlohmann::json fe = nlohmann::json::object();
+            for (const auto& f : fb::featureFields())
+                if (const float* fp = fb::featurePtr(exprParams.sculpt, noseParams, f.name)) fe[f.name] = *fp;
+            for (const auto& bf : fb::browFields()) fe[bf.name] = gResearch.browParams.*(bf.ptr);
+            st["features"] = fe;
+        }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
                       {"hemoglobinWarmth", sg.hemoglobinWarmth}};
