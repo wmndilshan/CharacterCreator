@@ -332,6 +332,86 @@ int main() {
         fbh::GroomDescription brow = fbh::makeDescription(fbh::DescKind::Brows, "b", "c");
         CHECK(fbh::maskAt(S2, brow, size_t(fv)) == 1.0f, "the prior only applies to scalp descriptions");
 
+        // a parting: a strand between a guide combed left and one combed right follows its own side; averaged, the
+        // blend ran straight down through the head (the collision then dragged it into whatever surface was nearest
+        // inside). Guides that agree are still blended.
+        {
+            fbh::GroomDescription dp = doc.descs[0];
+            dp.guides = {guideAt(S, 8.0f, 50.0f, "left", 25.0f, 16), guideAt(S, -8.0f, 50.0f, "right", 25.0f, 16)};
+            const auto Gp = fbh::makeGuideSet(dp, S, 24);
+            glm::vec3 rp, rn;
+            S.surfacePoint(0.5f, 50.0f, rp, rn);   // nearly midway: the two weights are close
+            const auto Wp = fbh::interpWeights(Gp, rp, rn, 0);
+            std::vector<glm::vec3> sp;
+            fbh::interpolateShape(Gp, Wp, rp, rn, 1.0f, sp);
+            float deepest = 1.0f;
+            for (const auto& q : sp) { glm::vec3 gr; deepest = std::min(deepest, S.sdf(q, gr)); }
+            CHECK(deepest > -0.004f && sp.back().x > 0.02f, "strand at a parting: deepest %.1f mm inside, tip x %.1f mm",
+                  deepest * 1000.0f, sp.back().x * 1000.0f);
+            dp.guides[1] = guideAt(S, -8.0f, 50.0f, "left", 25.0f, 16);
+            const auto Ga = fbh::makeGuideSet(dp, S, 24);
+            const auto Wa = fbh::interpWeights(Ga, rp, rn, 0);
+            CHECK(Wa.n == 2 && Wa.w[0] > 0.2f && Wa.w[1] > 0.2f, "agreeing guides blend (%f, %f)", Wa.w[0], Wa.w[1]);
+        }
+
+        // a head with an inner surface (a cavity, like the orbits): a curve point that ends up deep inside is put back
+        // next to its predecessor on the skin, not dragged to the cavity (the nearest surface from deep inside)
+        {
+            fbh::GroomSurface Sh = S;
+            const glm::vec3 cav(0.0f, -0.02f, 0.045f);
+            Sh.sdf = [cav](const glm::vec3& p, glm::vec3& g) {
+                const float l = glm::length(p), lc = glm::length(p - cav);
+                const float outer = l - kR, inner = 0.03f - lc;   // solid = inside the sphere and outside the cavity
+                if (outer >= inner) { g = l > 1e-9f ? p / l : glm::vec3(0, 1, 0); return outer; }
+                g = lc > 1e-9f ? (cav - p) / lc : glm::vec3(0, 1, 0);
+                return inner;
+            };
+            // a strand leaving the back of the head, then diving inward in 5 mm steps toward the cavity (an interpolated
+            // shape that cut through the head), then out again
+            std::vector<glm::vec3> c = {glm::vec3(0.0f, 0.0f, -kR), glm::vec3(0.0f, 0.0f, -kR - 0.003f)};
+            for (int k = 1; k <= 17; ++k) c.push_back(glm::vec3(0.0f, -0.0008f * float(k), -kR - 0.003f + 0.005f * float(k)));
+            c.push_back(glm::vec3(0.0f, -0.03f, -kR - 0.01f));
+            fbh::collideCurve(Sh, c, 0.001f);
+            float worstSeg = 0.0f, nearCav = 1.0f, minR = 1.0f;
+            for (size_t k = 1; k < c.size(); ++k) {
+                if (k + 1 < c.size()) worstSeg = std::max(worstSeg, glm::length(c[k] - c[k - 1]));   // the dive's 5 mm steps
+                nearCav = std::min(nearCav, glm::length(c[k] - cav));
+                minR = std::min(minR, glm::length(c[k]));
+            }
+            CHECK(nearCav > 0.04f && minR > kR + 0.0005f && worstSeg < 0.0125f,
+                  "a strand cutting through a head with an inner surface stays on the skin: %.1f mm from the cavity, "
+                  "min radius %.1f mm, longest segment %.1f mm", nearCav * 1000.0f, minR * 1000.0f, worstSeg * 1000.0f);
+        }
+
+        // coarse mesh (triangles ~2.6 cm): inside a triangle that straddles the hairline the roots follow the interpolated
+        // mask, so none lands past the 6 mm fade band (placed uniformly, the far corner of such a triangle grew hair
+        // 1-2.6 cm down the "forehead"); the count is unchanged
+        {
+            auto Cp = sphere(12, 24);
+            fbh::GroomSurface Sc = *Cp;
+            Sc.hairSd.resize(Sc.V.size());
+            Sc.hairPrior.resize(Sc.V.size());
+            for (size_t i = 0; i < Sc.V.size(); ++i) {   // hairline at z = 0, the "face" (z > 0) bald
+                Sc.hairSd[i] = -Sc.V[i].z;
+                Sc.hairPrior[i] = fbh::hairPriorFromSd(Sc.hairSd[i]);
+            }
+            fbh::GroomDescription dc = doc.descs[0];
+            dc.density = 40.0f;
+            dc.maxStrands = 200000;
+            dc.area = fbh::GenArea::Surface;
+            std::mt19937 rng(5);
+            float area = 0.0f;
+            std::vector<std::string> warn;
+            const auto roots = fbh::manual_detail::sampleRoots(Sc, dc, fbh::GuideSet{}, rng, area, warn);
+            int deep = 0, past = 0;
+            for (const auto& r : roots) { if (r.p.z > 0.0065f) deep++; if (r.p.z > 0.0f) past++; }
+            const int expect = int(std::lround(double(dc.density) * area));
+            CHECK(int(roots.size()) == std::min(expect, dc.maxStrands), "count kept: %zu roots for %d expected", roots.size(), expect);
+            CHECK(deep == 0 && past > 0, "roots past the 6 mm hairline band on a coarse mesh: %d of %zu (in the band %d)", deep, roots.size(), past);
+            CHECK(std::abs(fbh::eligibleAreaCm2(Sc, dc) - area) < 1e-3f * area, "eligible area matches the sampler (%f vs %f)",
+                  fbh::eligibleAreaCm2(Sc, dc), area);
+        }
+
         // hairline softness: fine short vellus hairs appear where the prior fades, none deep inside
         S2.hairPrior.assign(S2.V.size(), 1.0f);
         for (size_t i = 0; i < S2.V.size(); ++i) S2.hairPrior[i] = glm::smoothstep(-0.02f, 0.03f, -S2.V[i].z);   // soft edge band
@@ -346,8 +426,14 @@ int main() {
             allLen += L;
             if (Rh.groom.strandVellus[s]) { vel++; velLen += L; if (P[0].z < -0.04f) velDeep++; }
         }
+        float velMax = 0.0f;
+        for (size_t s = 0; s < Rh.groom.strandFirst.size(); ++s)
+            if (Rh.groom.strandVellus[s])
+                velMax = std::max(velMax, fbh::polyLength(std::vector<glm::vec3>(Rh.groom.pos.begin() + Rh.groom.strandFirst[s],
+                                                                                 Rh.groom.pos.begin() + Rh.groom.strandFirst[s] + Rh.groom.strandCount[s])));
         CHECK(vel > 20 && velDeep == 0 && velLen / std::max(1, vel) < 0.35f * allLen / float(Rh.groom.strandFirst.size()),
               "hairline vellus %d (deep %d), mean length %f vs %f", vel, velDeep, velLen / std::max(1, vel), allLen / float(Rh.groom.strandFirst.size()));
+        CHECK(velMax < 0.031f, "vellus hairs are short in absolute terms (longest %.1f mm)", velMax * 1000.0f);
         // scalp coverage layer: built for scalp descriptions, valid triangles, alpha 0..1, flow tangent to the skin
         CHECK(!Rh.groom.scalpPos.empty() && Rh.groom.scalpIdx.size() % 3 == 0 && Rh.groom.scalpSd.size() == Rh.groom.scalpPos.size(),
               "scalp layer %zu verts %zu idx", Rh.groom.scalpPos.size(), Rh.groom.scalpIdx.size());

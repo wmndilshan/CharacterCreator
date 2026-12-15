@@ -502,6 +502,29 @@ inline float maskAt(const GroomSurface& S, const GroomDescription& D, size_t v) 
     return 1.0f;
 }
 
+// natural hairline prior from a signed distance (m, > 0 inside): full density inside, fading out over 6 mm past it
+inline float hairPriorFromSd(float sd) { return glm::smoothstep(-0.006f, 0.0f, sd); }
+
+// density mask inside triangle t at barycentric (w0, w1, w2). The natural hairline interpolates the signed distance and
+// fades it there, so the 6 mm band holds whatever the triangle size (interpolating the per-vertex prior instead smeared a
+// coarse forehead triangle's one hairline vertex across its whole area); a painted mask interpolates linearly.
+inline float maskInTri(const GroomSurface& S, const GroomDescription& D, const glm::uvec3& t, float w0, float w1, float w2) {
+    if (D.mask.size() != S.V.size() && D.kind == DescKind::Scalp && S.hairPrior.size() == S.V.size() &&
+        S.hairSd.size() == S.V.size())
+        return hairPriorFromSd(w0 * S.hairSd[t.x] + w1 * S.hairSd[t.y] + w2 * S.hairSd[t.z]);
+    return w0 * maskAt(S, D, t.x) + w1 * maskAt(S, D, t.y) + w2 * maskAt(S, D, t.z);
+}
+
+// mean density mask over triangle t (7-point quadrature where the vertices differ; exact for a linear mask)
+inline float maskMeanTri(const GroomSurface& S, const GroomDescription& D, const glm::uvec3& t) {
+    const float m0 = maskAt(S, D, t.x), m1 = maskAt(S, D, t.y), m2 = maskAt(S, D, t.z);
+    if (std::max(m0, std::max(m1, m2)) - std::min(m0, std::min(m1, m2)) <= 1e-4f) return (m0 + m1 + m2) / 3.0f;
+    const float c = 9.0f / 20.0f, e = 1.0f / 20.0f, mid = 2.0f / 15.0f;   // centroid, vertices, edge midpoints
+    return c * maskInTri(S, D, t, 1.f / 3, 1.f / 3, 1.f / 3) +
+           e * (maskInTri(S, D, t, 1, 0, 0) + maskInTri(S, D, t, 0, 1, 0) + maskInTri(S, D, t, 0, 0, 1)) +
+           mid * (maskInTri(S, D, t, .5f, .5f, 0) + maskInTri(S, D, t, 0, .5f, .5f) + maskInTri(S, D, t, .5f, 0, .5f));
+}
+
 // Head adapter: the head mesh skin triangles, scalp triangles inside the hairline (same eligibility as
 // HeadModel::sampleScalp, with a 1 cm margin so painting decides the final hairline), the exact union SDF.
 inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
@@ -545,7 +568,7 @@ inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
     S->earAux.resize(S->V.size());
     for (size_t i = 0; i < S->V.size(); ++i) {
         S->hairSd[i] = H.scalpDist(S->V[i], S->N[i], 0.0f, 0.0f);
-        S->hairPrior[i] = glm::smoothstep(-0.006f, 0.0f, S->hairSd[i]);
+        S->hairPrior[i] = hairPriorFromSd(S->hairSd[i]);
         S->earAux[i] = glm::smoothstep(0.002f, 0.015f, H.earMaskDist(S->V[i], true));
     }
     return S;
@@ -619,16 +642,47 @@ inline void restoreLengths(std::vector<glm::vec3>& c, const std::vector<float>& 
         c[k] = c[k - 1] + dir * seg[k - 1];
     }
 }
+// Push point p out of the surface to `clear`. `prev` is its predecessor, already resolved; segLen the segment's length
+// before collision. A few projections along the SDF gradient handle concave junctions of the sampled union SDF (neck /
+// shoulder). The gradient only leads back out the way the point went in when it is shallow: from deep inside, the
+// nearest surface may be an inner one (the orbits, the mouth) 10+ cm away, and following it drew straight segments
+// through the head that showed as dark strokes on the forehead. A push that would leave the point further than 1.5
+// segment lengths (+ 2 mm) from its predecessor is refused: the point is placed from the predecessor instead, at the
+// segment length with its inward component removed, so it slides along the skin.
+inline void collidePoint(const GroomSurface& S, const glm::vec3& prev, glm::vec3& p, float segLen, float clear,
+                         const glm::vec3& fallbackN) {
+    glm::vec3 g;
+    float sd = S.sdf(p, g);
+    if (sd >= clear - 1e-5f) return;
+    glm::vec3 q = p;
+    for (int it = 0; it < 4 && sd < clear - 1e-5f; ++it) {
+        q += safeNorm(g, fallbackN) * (clear - sd);
+        sd = S.sdf(q, g);
+    }
+    if (glm::length(q - prev) <= 1.5f * segLen + 0.002f) { p = q; return; }
+    glm::vec3 gp;
+    S.sdf(prev, gp);
+    const glm::vec3 n = safeNorm(gp, fallbackN);
+    const glm::vec3 d = p - prev;
+    glm::vec3 t = d - n * std::min(0.0f, glm::dot(d, n));
+    t = glm::length(t) > 1e-7f ? glm::normalize(t) : n;
+    q = prev + t * segLen;
+    for (int it = 0; it < 3; ++it) {   // settle onto the clearance shell (shallow now)
+        sd = S.sdf(q, g);
+        if (sd >= clear - 1e-5f) break;
+        q += safeNorm(g, n) * (clear - sd);
+    }
+    p = q;
+}
+
 // push points (except the root) out of the surface
 inline void collideCurve(const GroomSurface& S, std::vector<glm::vec3>& c, float clearanceM) {
     if (!S.sdf) return;
+    glm::vec3 prevOrig = c.empty() ? glm::vec3(0.0f) : c[0];
     for (size_t k = 1; k < c.size(); ++k) {
-        glm::vec3 g;
-        for (int it = 0; it < 4; ++it) {   // several projections: concave junctions of the sampled union SDF
-            const float sd = S.sdf(c[k], g);
-            if (sd >= clearanceM - 1e-5f) break;
-            c[k] += safeNorm(g, glm::vec3(0, 1, 0)) * (clearanceM - sd);
-        }
+        const glm::vec3 orig = c[k];
+        collidePoint(S, c[k - 1], c[k], glm::length(orig - prevOrig), clearanceM, glm::vec3(0, 1, 0));
+        prevOrig = orig;
     }
 }
 // change a curve's length: trim, or extend along the tip direction; keeps the point count
@@ -876,8 +930,28 @@ inline InterpW interpWeights(const GuideSet& G, const glm::vec3& root, const glm
         W.g[i] = cand[i];
         W.w[i] = a * a;
         W.q[i] = rotBetween(G.nrm[size_t(cand[i])], nrm);
-        sum += W.w[i];
     }
+    // a parting: neighbours that leave in opposite directions (one combed left, one right) must not be averaged; the
+    // blend ran straight down through the head and the collision then dragged its points to whatever surface was
+    // nearest inside (the orbits), leaving straight segments through the forehead. Each guide is compared with the
+    // dominant (nearest) one by its root-frame offset at mid-length: full weight within 60 degrees, none past 90.
+    if (k > 1 && G.n >= 3) {
+        const int mid = G.n / 2;
+        auto sig = [&](int i) {
+            const auto& c = G.c[size_t(cand[i])];
+            return W.q[i] * (c[size_t(mid)] - c[0]);
+        };
+        const glm::vec3 s0 = sig(0);
+        const float l0 = glm::length(s0);
+        if (l0 > 1e-6f)
+            for (int i = 1; i < k; ++i) {
+                const glm::vec3 si = sig(i);
+                const float li = glm::length(si);
+                if (li <= 1e-6f) continue;
+                W.w[i] *= glm::smoothstep(0.0f, 0.5f, glm::dot(si, s0) / (li * l0));
+            }
+    }
+    for (int i = 0; i < k; ++i) sum += W.w[i];
     W.n = k;
     if (sum <= 0.0f) { W.n = 1; W.w[0] = 1.0f; return W; }
     for (int i = 0; i < k; ++i) W.w[i] /= sum;
@@ -1036,7 +1110,7 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
         double w = S.triArea[i];
         {
             const auto& t = S.T[i];
-            w *= double(maskAt(S, D, t.x) + maskAt(S, D, t.y) + maskAt(S, D, t.z)) / 3.0;
+            w *= double(maskMeanTri(S, D, t));
         }
         if (D.area == GenArea::NearGuides) {
             float dmin = 1e30f;
@@ -1057,7 +1131,23 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
     for (int k = 0; k < count; ++k) {
         const size_t j = size_t(std::lower_bound(cdf.begin(), cdf.end(), ud(rng) * acc) - cdf.begin());
         const auto& t = S.T[size_t(tri[std::min(j, tri.size() - 1)])];
-        const double r1 = std::sqrt(ud(rng)), r2 = ud(rng);
+        // the triangle was picked by its mask integral (area x mean mask); inside it the root follows the mask (accept
+        // with mask(x) / max vertex mask, redrawn in the same triangle so the count holds). Placing it uniformly let a
+        // large triangle with one vertex at the hairline grow roots at its far corner, 1-4 cm down the forehead or temple.
+        const float m0 = maskAt(S, D, t.x), m1 = maskAt(S, D, t.y), m2 = maskAt(S, D, t.z);
+        const float mMax = std::max(m0, std::max(m1, m2));   // the mask's maximum over the triangle is at a vertex
+        const bool varies = mMax - std::min(m0, std::min(m1, m2)) > 1e-4f;
+        double r1 = 0.0, r2 = 0.0;
+        if (!varies) { r1 = std::sqrt(ud(rng)); r2 = ud(rng); }
+        else {   // a sliver of a coarse triangle may hold the whole band: past the try budget, the best position drawn
+            float best = -1.0f;
+            for (int tries = 0; tries < 256; ++tries) {
+                const double a = std::sqrt(ud(rng)), b = ud(rng);
+                const float mx = maskInTri(S, D, t, float(1 - a), float(a * (1 - b)), float(a * b));
+                if (mx > best) { best = mx; r1 = a; r2 = b; }
+                if (ud(rng) * mMax <= mx) { r1 = a; r2 = b; break; }
+            }
+        }
         const float w0 = float(1 - r1), w1 = float(r1 * (1 - r2)), w2 = float(r1 * r2);
         const glm::vec3 p = S.V[t.x] * w0 + S.V[t.y] * w1 + S.V[t.z] * w2;
         const glm::vec3 nn = safeNorm(S.N[t.x] * w0 + S.N[t.y] * w1 + S.N[t.z] * w2, glm::vec3(0, 1, 0));
@@ -1066,7 +1156,7 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
             const uint32_t v = (w0 >= w1 && w0 >= w2) ? t.x : (w1 >= w2 ? t.y : t.z);
             region = D.region[v];
         }
-        const float edge = w0 * maskAt(S, D, t.x) + w1 * maskAt(S, D, t.y) + w2 * maskAt(S, D, t.z);
+        const float edge = maskInTri(S, D, t, w0, w1, w2);
         out.push_back({p, nn, region, edge});
     }
     return out;
@@ -1660,7 +1750,10 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
                 if (D.hairlineSoftness > 0.0f && hash11(uint32_t(i) * 374761393u + D.seed + 17u) < D.hairlineSoftness * (1.0f - ef)) {
                     auto& sp = o.strands[size_t(i)];
                     const float L = polyLength(sp);
-                    setCurveLength(sp, std::max(0.004f, L * glm::mix(0.05f, 0.25f, hash11(uint32_t(i) * 40503u + D.seed))));
+                    // vellus / baby hairs are 6-28 mm whatever the style's length (a share of a 50 cm curly strand
+                    // left 2-15 cm hairs lying across the forehead), never more than a quarter of the strand
+                    const float vl = glm::mix(0.006f, 0.028f, hash11(uint32_t(i) * 40503u + D.seed));
+                    setCurveLength(sp, std::max(0.004f, std::min(vl, 0.25f * L)));
                     o.vellus[size_t(i)] = 1;
                     o.widthK[size_t(i)] *= 0.6f;
                 }
@@ -1672,17 +1765,13 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         #pragma omp parallel for schedule(static)
         for (int i = 0; i < int(nS); ++i) {
             auto& s = o.strands[size_t(i)];
+            glm::vec3 prevOrig = s.empty() ? glm::vec3(0.0f) : s[0];
             for (size_t k = 1; k < s.size(); ++k) {
                 const float u = float(k) / float(s.size() - 1);
-                glm::vec3 g;
                 const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
-                // a few projections: the SDF is a sampled union (head, ears, body capsules); one step along the
-                // gradient can stop short in a concave junction (neck / shoulder)
-                for (int it = 0; it < 4; ++it) {
-                    const float sd = S.sdf(s[k], g);
-                    if (sd >= clear - 1e-5f) break;
-                    s[k] += safeNorm(g, o.roots[size_t(i)].n) * (clear - sd);
-                }
+                const glm::vec3 orig = s[k];
+                collidePoint(S, s[k - 1], s[k], glm::length(orig - prevOrig), clear, o.roots[size_t(i)].n);
+                prevOrig = orig;
             }
         }
         st.strands = int(nS);
