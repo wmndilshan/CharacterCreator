@@ -84,6 +84,7 @@ add_executable(character_creator
     src/main.cpp
     src/app/AppConfig.cpp
     src/StbImageWrite.cpp
+    src/GroomOps.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp
@@ -249,6 +250,19 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME body_collider COMMAND body_collider_test)
     set_tests_properties(body_collider PROPERTIES LABELS "unit")
+
+    # manual (guide-driven) groom core on an analytic sphere: interpolation, modifiers, regions, masks, GPU-preview binding
+    add_executable(manual_groom_test "${CC_ROOT}/tests/native/manual_groom_test.cpp")
+    target_include_directories(manual_groom_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(manual_groom_test PRIVATE cc::glm)
+    cc_link_openmp(manual_groom_test)
+    target_compile_options(manual_groom_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(manual_groom_test)
+    if(MINGW)
+        target_link_options(manual_groom_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME manual_groom COMMAND manual_groom_test)
+    set_tests_properties(manual_groom PROPERTIES LABELS "unit" TIMEOUT 120)
 
     # CPU frame-stage profiler: stage accounting, percentiles, ring wrap, thread filtering
     add_executable(perf_profiler_test "${CC_ROOT}/tests/native/perf_profiler_test.cpp")

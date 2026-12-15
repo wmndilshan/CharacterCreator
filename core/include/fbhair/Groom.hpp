@@ -112,6 +112,11 @@ struct Groom {
     GroomStats stats;
     std::vector<ValidationIssue> issues;
     StyleSpec spec;
+
+    // Manual (guide-driven) grooms, fbhair/ManualGroom.hpp. Empty for procedural grooms.
+    bool manual = false;
+    std::vector<float> ptWidth;        // per render point width (metres): the description's width ramp
+    std::vector<uint8_t> strandFace;   // 1 = facial fibre (brow / lash): no lock ribbons
 };
 
 // ---------------------------------------------------------------------------

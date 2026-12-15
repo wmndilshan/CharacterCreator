@@ -8,6 +8,7 @@
 #include "FBHairRenderer.hpp"
 #include "fbhair/HairIO.hpp"
 #include "fbhair/HairSim.hpp"
+#include "fbhair/ManualGroom.hpp"
 
 #include <array>
 #include <atomic>
@@ -101,6 +102,24 @@ public:
     bool loadBundle(const std::string& dir, nlohmann::json& appStateOut, std::string& err);
     bool exportStrandsOBJ(const std::string& path, std::string& err) const;
 
+    // ---- manual (guide-driven, XGen-style) grooming: fbhair/ManualGroom.hpp
+    // In manual mode every regenerate builds `manualDoc` (descriptions, guides, modifiers) instead of the procedural
+    // StyleSpec; picking a preset style leaves manual mode. The render path (GPU strands, simulation) is the same.
+    fbh::ManualGroomDoc manualDoc;
+    bool manualMode() const { return manualMode_; }
+    void enterManualMode();                  // starts an empty document when there is none
+    void exitManualMode();                   // back to the procedural StyleSpec (regenerates)
+    const fbh::GroomSurface* groomSurface(); // head surface for guides / painting (rebuilt with the head)
+    // live GPU preview: re-derive the driver guides from manualDoc's current guides and re-skin every render strand
+    // on the GPU (no regeneration). False when guides were added / removed since the last build (regenerate then).
+    bool previewManualGuides();
+    bool manualPreviewValid() const;
+    const std::vector<fbh::ManualDescStats>& manualStats() const { return manualStats_; }
+    const std::vector<std::string>& manualWarnings() const { return manualWarnings_; }
+    uint64_t manualBuildCount() const { return manualBuilds_; }
+    bool saveManualDoc(const std::string& path, std::string& err) const;
+    bool loadManualDoc(const std::string& path, std::string& err);
+
     // quality: 0 interactive (30+ FPS), 1 balanced, 2 full hero
     void setQuality(int q);
     int quality() const { return quality_; }
@@ -143,7 +162,22 @@ private:
     // the worker returns the groom AND its GL-free renderer arrays (FBHairRenderer::prepare), so the frame that
     // receives it only uploads buffers. `generation` tags each job; a job superseded by a newer request is still applied
     // in order (requests queue, Phase 16), never out of order.
-    struct GenResult { fbh::Groom groom; std::shared_ptr<HairUploadPrep> prep; uint64_t generation = 0; };
+    struct GenResult {
+        fbh::Groom groom;
+        std::shared_ptr<HairUploadPrep> prep;
+        uint64_t generation = 0;
+        std::shared_ptr<fbh::ManualBuildResult> manual;   // manual builds: binding + per-description stats
+    };
+    void adoptManualResult(const std::shared_ptr<fbh::ManualBuildResult>& m);
+    bool manualMode_ = false;
+    std::shared_ptr<fbh::GroomSurface> surface_;
+    uint64_t surfaceHeadHash_ = 0;
+    size_t surfaceHeadVerts_ = 0;
+    bool surfaceDirty_ = true;
+    fbh::ManualBinding manualBinding_;
+    std::vector<fbh::ManualDescStats> manualStats_;
+    std::vector<std::string> manualWarnings_;
+    uint64_t manualBuilds_ = 0;
     std::future<GenResult> pending_;
     uint64_t generation_ = 0;
     bool headSdfUploaded_ = false;

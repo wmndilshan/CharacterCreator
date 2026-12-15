@@ -8,6 +8,8 @@
 #include "StudioPresets.hpp"
 #include "FBIcons.hpp"
 #include "FeatureFields.hpp"
+#include "FBHairStudio.hpp"
+#include "GroomOps.hpp"
 #include "cc/app/PipelineRunner.hpp"
 #include "cc/assets/AssetResolver.hpp"
 #include "cc/platform/Platform.hpp"
@@ -2342,6 +2344,7 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
 #include "hair_ui.inl"
 #include "photo_workspace_ui.inl"
 #include "mesh_editor_ui.inl"
+#include "groom_ui.inl"
 #include "feature_editor_ui.inl"
 #include "navigation_ui.inl"
 #include "garment_ui.inl"
@@ -3025,7 +3028,10 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
             if (ctx.body && ctx.body->ready() && (ui.rightTab == 9 || searching)) drawWardrobeTab(ctx, act, ui, flt, anyCommit);
             if (ui.rightTab == 8 && !searching) drawSceneTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 10 && !searching) drawRenderTab(ctx, act, ui, anyCommit);
-            if (ui.rightTab == 4 && !searching) drawHairBuilder(ctx, anyCommit);   // build a groom from scratch
+            if (ui.rightTab == 4 && !searching) {
+                if (drawHairModeSwitch(ctx)) drawGroomPanel(ctx, anyCommit);   // XGen-style guide groom
+                else drawHairBuilder(ctx, anyCommit);                           // build a groom from scratch
+            }
             if (searching) {
                 if (ctx.studio) {
                     auto& sp = ctx.studio->spec;
@@ -4931,6 +4937,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     drawTransformGizmos(ctx, ui, vm);   // before the rig overlay (it must not start a joint drag on a gizmo handle)
     drawRigOverlay(ctx, act, ui, vm);
     drawMeshEditViewport(ctx, act, ui, vm);   // Phase 20
+    drawGroomViewport(ctx, ui, vm);           // manual groom guides / brushes
     if (!ui.meshEdit) drawClothToolsViewport(ctx, vm);
     drawViewportNav(ctx, act, ui, vm);
     if (ui.rightTab == 0 || ui.rightTab == 1) drawFeatureHandles(ctx, ui, vm);

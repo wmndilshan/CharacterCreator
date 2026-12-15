@@ -342,8 +342,10 @@ std::shared_ptr<HairUploadPrep> FBHairRenderer::prepare(const fbh::Groom& g, flo
             auto kind = g.spec.ties[size_t(g.guideGroup[gi] - 2)].kind;
             ownTangent = kind == fbh::TieKind::Bun || kind == fbh::TieKind::Braid || kind == fbh::TieKind::ScalpBraid;
         }
+        const bool ptW = g.ptWidth.size() == nPts;   // manual grooms: per-point width (width ramp)
         for (uint32_t k = 0; k < c; ++k) {
             size_t pi = f + k;
+            if (ptW) wmm = g.ptWidth[pi] * 1000.0f;
             float gp = std::clamp(g.gParam[pi], 0.0f, float(M - 1));
             int k0 = std::min(int(gp), M - 2);
             float t = gp - float(k0);
@@ -521,6 +523,7 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
         ord.reserve(nStr);
         for (size_t s2 = 0; s2 < nStr; ++s2) {
             if (g.strandVellus[s2] || g.strandCount[s2] < 6) continue;
+            if (s2 < g.strandFace.size() && g.strandFace[s2]) continue;   // brows / lashes: no wide lock ribbons
             uint32_t h = uint32_t(s2) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
             ord.push_back({float(h & 0xffffffu), uint32_t(s2)});
         }
@@ -743,6 +746,7 @@ void FBHairRenderer::buildCards(const fbh::Groom& g) {
         auto itK = kPerStyle.find(g.spec.name);
         const int kStyle = (itK != kPerStyle.end()) ? itK->second : cardNeighbours;
         if (kEnv <= 0 && kStyle <= 0) nG = 0;   // skips the build: cardIndexCount_ stays 0
+        if (g.manual && kEnv <= 0) nG = 0;      // manual grooms: lock ribbons only, like every preset
         const int K = std::clamp(kEnv > 0 ? kEnv : kStyle, 1, 3);
         for (int i = 0; i < nG; ++i) {
             const glm::vec3 ri = g.guideRest[size_t(i) * M];

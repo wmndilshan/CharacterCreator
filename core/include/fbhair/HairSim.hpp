@@ -92,6 +92,17 @@ public:
         computeFrames(headM);
     }
 
+    // Kinematic pose for the manual-groom live preview: guide nodes at `headSpacePos` (nG * M, head space), at rest,
+    // frames re-derived against the bound rest curves, so the GPU skinning carries every render strand along.
+    bool poseTo(const std::vector<glm::vec3>& headSpacePos, const glm::mat4& headM) {
+        if (headSpacePos.size() != x.size()) return false;
+        for (size_t i = 0; i < x.size(); ++i) x[i] = glm::vec3(headM * glm::vec4(headSpacePos[i], 1.0f));
+        std::fill(v.begin(), v.end(), glm::vec3(0.0f));
+        lastM = headM;
+        computeFrames(headM);
+        return true;
+    }
+
     void step(float dt, const glm::mat4& headM, const SimParams& P, float time) {
         auto t0 = std::chrono::high_resolution_clock::now();
         dt = glm::clamp(dt, 1e-4f, 1.0f / 30.0f);

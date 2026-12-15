@@ -106,7 +106,8 @@
         j["ui_ms"] = lastUiMs; j["draw_ms"] = lastDrawMs; j["sim_ms"] = lastSimMs;
         j["capture_render_thread"] = {{"issue_ms_max", capIssueMsMax}, {"issue_ms_mean", capIssueN ? capIssueMsSum / capIssueN : 0.0}, {"issues", capIssueN},
                                       {"collect_ms_max", capCollectMsMax}, {"collect_ms_mean", capCollectN ? capCollectMsSum / capCollectN : 0.0}, {"collects", capCollectN}};
-        if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()}};
+        if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()},
+                               {"manual", gFBH->manualMode()}};
         {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
             const cc::perf::Report pr = cc::perf::report();
             nlohmann::json st = nlohmann::json::object();
@@ -667,7 +668,12 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "timeline.save_clip", "history.undo", "history.redo"}}}, "read");
+                             "render.lighting", "render.quality", "timeline.save_clip", "history.undo", "history.redo"}},
+                    {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
+                               {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl"}},
+                               {"flows", {"down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"}},
+                               {"brushes", {"comb", "length", "cut", "smooth", "puff"}}, {"guide_patterns", {"scalp_grid", "brows", "lashes"}},
+                               {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up; head space in metres"}}}}, "read");
             } else if (m == "cmd.apply") {
                 if (useLegacyUiGlobal || istate.hideUi) { fail("UI_UNAVAILABLE", "the studio UI is not active"); return; }
                 auto params = a;
@@ -679,6 +685,11 @@
                     auto bad = [&](const std::string& code, const std::string& msg) { bridgeFailReq(r, code, msg); };
                     auto num = [&](const char* k, double d) { return v.contains(k) && v[k].is_number() ? v[k].get<double>() : d; };
                     nlohmann::json res = {{"op", op}};
+                    // the procedural style controls do nothing while a manual (guide) groom is on the head: say so
+                    if ((op == "hair.set" || op == "hair.new" || op == "hair.layout" || op == "hair.ties") && ctx.studio && ctx.studio->manualMode()) {
+                        bad("MANUAL_GROOM_ACTIVE", "the head carries a manual guide groom: edit it with groom.* ops, or groom.exit to return to style editing");
+                        return;
+                    }
                     if (op == "hair.style") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
                         std::string id = v.value("style", std::string());
@@ -1936,6 +1947,32 @@
                     } else if (op == "timeline.save_clip") {
                         if (!act.saveTimelineClip) { bad("UNAVAILABLE", "clip saving unavailable"); return; }
                         act.saveTimelineClip();
+                    } else if (op.rfind("groom.", 0) == 0) {
+                        // manual (XGen-style) grooming: one implementation for the agent and the Groom panel (GroomOps.cpp)
+                        fb::GroomOpContext gc;
+                        gc.studio = ctx.studio;
+                        gc.groomDir = (finalRoot / "cache" / "grooms").string();
+                        gc.landmark = [&](int i, glm::vec3& out) {
+                            if (!gMeshEd || !gMeshEd->hasLandmarks() || meshData.currentPositions.size() != gMeshEd->vertexCount()) return false;
+                            out = gMeshEd->landmark(meshData.currentPositions, i);
+                            return true;
+                        };
+                        gc.viewRay = [&](double ux, double uy, glm::vec3& ro, glm::vec3& rd) {
+                            int vx0, vy0, vw0, vh0;
+                            fb::computeCharacterCreatorViewport(ctx.fbWidth, ctx.fbHeight, ccUi, vx0, vy0, vw0, vh0);
+                            const float aspect = float(vw0) / float(std::max(1, vh0));
+                            fb::MeshEditor::viewRay(camera.projectionMatrix(aspect), camera.viewMatrix(), gResearch.headModel, ux * 2.0 - 1.0, 1.0 - uy * 2.0, ro, rd);
+                            return true;
+                        };
+                        const fb::GroomOpResult gr = fb::groomApply(gc, op, v);
+                        if (!gr.ok) { bad(gr.code, gr.message); return; }
+                        for (const auto& [gk, gv] : gr.data.items()) res[gk] = gv;
+                        if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview") {   // reads: no history entry
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
                     } else { bad("UNKNOWN_OP", "unknown op '" + op + "' (cmd.catalog ops)"); return; }
                     res["path"] = "command";
                     res["version_before"] = pp.version0;
