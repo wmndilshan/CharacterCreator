@@ -214,6 +214,16 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME platform COMMAND platform_test)
     set_tests_properties(platform PROPERTIES LABELS "unit")
+    # bridge shutdown hang regression (e5a3af9): stop() must not wait on clients that stopped reading
+    add_executable(ipc_shutdown_test "${CC_ROOT}/tests/native/ipc_shutdown_test.cpp")
+    target_link_libraries(ipc_shutdown_test PRIVATE cc_platform Threads::Threads)
+    cc_target_platform_defs(ipc_shutdown_test)
+    if(MINGW)
+        target_link_options(ipc_shutdown_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME ipc_shutdown COMMAND ipc_shutdown_test)
+    set_tests_properties(ipc_shutdown PROPERTIES LABELS "unit" TIMEOUT 60)
+
     # clo3d body collider: the parallel exterior hull equals its serial definition and is deterministic
     add_executable(body_collider_test "${CC_ROOT}/tests/native/body_collider_test.cpp")
     target_include_directories(body_collider_test PRIVATE "${CC_THIRD_PARTY}/clo3d" "${CC_THIRD_PARTY}")
