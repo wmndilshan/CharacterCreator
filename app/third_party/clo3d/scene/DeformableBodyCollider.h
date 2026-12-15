@@ -422,7 +422,10 @@ public:
         lo[r] = glm::min(lo[r], query_[v]);
         hi[r] = glm::max(hi[r], query_[v]);
       }
-      for (size_t v = 0; v < query_.size(); ++v) {
+      const long long nq = static_cast<long long>(query_.size());
+#pragma omp parallel for schedule(static) if (nq > 2048)
+      for (long long vi = 0; vi < nq; ++vi) {
+        const size_t v = static_cast<size_t>(vi);
         const int own = vertexRegion_[v] & (kRegions - 1);
         const Vec3 q = query_[v];
         bool inBox = false;
@@ -433,11 +436,23 @@ public:
         candidate[v] = inBox ? 1 : 0;
       }
     }
+    // CharacterCreator: the burial tests below are independent winding-number
+    // ray casts that only read the proxy (query_, normals_, tree_), so they run
+    // in parallel; each writes its own element, so the mask is identical to the
+    // serial loop. This ran once per animated frame and was the largest CPU cost
+    // of body animation (about 24 ms on 6,890 SMPL vertices, i7-6700HQ).
     std::vector<char> vertexBuried(query_.size(), 0);
-    for (size_t v = 0; v < query_.size(); ++v)
+    const long long nqv = static_cast<long long>(query_.size());
+#pragma omp parallel for schedule(dynamic, 64) if (nqv > 2048)
+    for (long long vi = 0; vi < nqv; ++vi) {
+      const size_t v = static_cast<size_t>(vi);
       vertexBuried[v] =
           candidate[v] && insideBody(query_[v] + normals_[v] * 0.001f) ? 1 : 0;
-    for (size_t t = 0; t < nt; ++t) {
+    }
+    const long long ntl = static_cast<long long>(nt);
+#pragma omp parallel for schedule(dynamic, 64) if (ntl > 4096)
+    for (long long ti = 0; ti < ntl; ++ti) {
+      const size_t t = static_cast<size_t>(ti);
       const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]],
                  c = query_[indices_[3 * t + 2]];
       const Vec3 n = glm::cross(b - a, c - a);
@@ -832,7 +847,12 @@ public:
     if (!armSideQueries_)
       return;
     armOuter_.assign(triangleCount(), 0);
-    for (size_t t = 0; t < triangleCount(); ++t) {
+    // CharacterCreator: independent closest-point queries per triangle (const
+    // tree reads, one output element each), so parallel and deterministic.
+    const long long ntl = static_cast<long long>(triangleCount());
+#pragma omp parallel for schedule(dynamic, 64) if (ntl > 4096)
+    for (long long ti = 0; ti < ntl; ++ti) {
+      const size_t t = static_cast<size_t>(ti);
       if (!armTri_[t] || (!disabled_.empty() && disabled_[t]))
         continue;
       const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]],

@@ -8,6 +8,7 @@
 #include "body/asset_cache.hpp"
 #include "body/skin_assets.hpp"
 #include "body/skin_spectral.hpp"
+#include "cc/perf/CpuProfiler.hpp"
 #include "fitting/BodyColliderSetup.h"
 #include "fitting/GarmentSimulation.h"
 
@@ -777,6 +778,14 @@ void BodySystem::computeLocalRotations(glm::mat3 R[kJ], glm::vec3& rootOffset) c
 }
 
 void BodySystem::poseNow() {
+    CC_PERF_SCOPE("body.pose");
+    static const int kPsSkin = cc::perf::stageId("body.pose.skinning");
+    static const int kPsDisplay = cc::perf::stageId("body.pose.display_normals");
+    static const int kPsUpload = cc::perf::stageId("body.pose.gpu_upload");
+    static const int kPsCollider = cc::perf::stageId("body.pose.collider");
+    static const int kPsWearables = cc::perf::stageId("body.pose.wearables");
+    static const int kPsGarments = cc::perf::stageId("body.pose.garment_binding");
+    cc::perf::Lap perfLap;
     auto t0 = Clock::now();
     glm::mat3 R[kJ];
     glm::vec3 motionRoot;
@@ -873,6 +882,7 @@ void BodySystem::poseNow() {
     }
     floorY_ = restMinY_ - headAlign_.y;
     lastPoseMs = msSince(t0);
+    perfLap.lap(kPsSkin);
 
     // display mesh
     auto t1 = Clock::now();
@@ -889,6 +899,7 @@ void BodySystem::poseNow() {
         zdskin::computeVertexNormals(dispPos_, smpl_.faces, dispNrm_);
     }
     lastSubdivMs = msSince(t1);
+    perfLap.lap(kPsDisplay);
 
     auto t2 = Clock::now();
     const size_t n = dispPos_.size() / 3;
@@ -904,6 +915,8 @@ void BodySystem::poseNow() {
     glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(db.size() * sizeof(float)), db.data());
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     lastUploadMs = msSince(t2);
+    cc::perf::addStageBytes(kPsUpload, db.size() * sizeof(float));
+    perfLap.lap(kPsUpload);
 
     // head: FLAME local -> world = T(-a) * A15 * T(a)
     glm::mat4 A15(posed_.G[15]);
@@ -921,11 +934,14 @@ void BodySystem::poseNow() {
         // or contact friction drags the cloth along a sweep that never happened (arms T -> A in one step).
         if (bodyColliderFresh_) { bodyCollider_->snapToCurrent(); bodyColliderFresh_ = false; }
     }
+    perfLap.lap(kPsCollider);
     if (wearables_) {
         wearables_->updatePose(R, rootOffset_, posed_.pos, headAlign_, 1.0f / 60.0f, true);
     }
+    perfLap.lap(kPsWearables);
     poseDirty_ = false;
     updateGarments();
+    perfLap.lap(kPsGarments);
 }
 
 bool BodySystem::update(double dt) {
@@ -942,10 +958,13 @@ bool BodySystem::update(double dt) {
         liveActive = anyLiveVis;
     }
     const double animDt = liveActive ? std::min(dt, 1.0 / 30.0) : dt;
-    if (useMotionGraph) {
-        if (motionGraph.update(animDt)) poseDirty_ = true;
-    } else {
-        if (motion.update(animDt * double(std::clamp(motionGraph.adjustments().speedScale, 0.05f, 4.0f)))) poseDirty_ = true;
+    {
+        CC_PERF_SCOPE("body.motion");
+        if (useMotionGraph) {
+            if (motionGraph.update(animDt)) poseDirty_ = true;
+        } else {
+            if (motion.update(animDt * double(std::clamp(motionGraph.adjustments().speedScale, 0.05f, 4.0f)))) poseDirty_ = true;
+        }
     }
     // cheap change detection for static poses, motion graphs & live adjustments
     uint64_t h = zdskin::fnv1a(&pose, sizeof(pose));
@@ -975,7 +994,10 @@ bool BodySystem::update(double dt) {
         computeLocalRotations(R, ro);
         wearables_->updatePose(R, rootOffset_, posed_.pos, headAlign_, float(dt), true);
     }
-    if (enabled) stepCloth(dt);   // after posing: the cloth chases this frame's bound pose
+    if (enabled) {
+        CC_PERF_SCOPE("body.cloth");
+        stepCloth(dt);   // after posing: the cloth chases this frame's bound pose
+    }
     return changed;
 }
 
@@ -2251,10 +2273,17 @@ void BodySystem::stepCloth(double dt) {
                                              prevLiveBodyVerts_[size_t(v) * 3 + 2]);
                         interp[size_t(v)] = glm::mix(p0, curBody[size_t(v)], a);
                     }
-                    liveCollider_->update(interp);
-                    if (b < bridgeSteps) liveSim_->step(liveDt, false);
+                    {
+                        CC_PERF_SCOPE("body.cloth.live_collider");
+                        liveCollider_->update(interp);
+                    }
+                    if (b < bridgeSteps) {
+                        CC_PERF_SCOPE("body.cloth.live_step");
+                        liveSim_->step(liveDt, false);
+                    }
                 }
             } else {
+                CC_PERF_SCOPE("body.cloth.live_collider");
                 liveCollider_->update(curBody);
             }
         }
@@ -2290,7 +2319,10 @@ void BodySystem::stepCloth(double dt) {
                 }
             }
         }
-        if (needLiveStep) liveSim_->step(liveDt, false);
+        if (needLiveStep) {
+            CC_PERF_SCOPE("body.cloth.live_step");
+            liveSim_->step(liveDt, false);
+        }
         prevLiveBodyVerts_.resize(size_t(kV) * 3);
         for (int v = 0; v < kV; ++v) {
             prevLiveBodyVerts_[size_t(v) * 3] = curBody[size_t(v)].x;
@@ -2494,6 +2526,8 @@ void BodySystem::stepCloth(double dt) {
             std::fill(clothBendLambda_.begin(), clothBendLambda_.end(), 0.0f);
 
             // 2. XPBD Constraint Solver (Stretch/Shear edges, pins)
+            static const int kPsSolve = cc::perf::stageId("body.cloth.xpbd_solve");
+            cc::perf::Lap solveLap;
             for (int it = 0; it < iters; ++it) {
                 for (size_t ei = 0; ei < g.clothEdges.size(); ++ei) {
                     const auto& ce = g.clothEdges[ei];
@@ -2562,7 +2596,9 @@ void BodySystem::stepCloth(double dt) {
                 }
             }
 
+            solveLap.lap(kPsSolve);
             // 3. Exact SMPL Triangle-Mesh BVH Body Collision (+ ArmSideRule mode 4) & Fallback Capsules
+            CC_PERF_SCOPE("body.cloth.body_collision");
             const float clearTarget = std::max(0.008f, minSkinClear);
             clo3d::DeformableBodyCollider::ArmSideRule armSide;
             if (useBvh && (g.layer >= 2 || g.name == "blouse" || g.name == "tee" || g.name == "school_uniform" || g.name == "fitted_tee")) {
@@ -2571,17 +2607,25 @@ void BodySystem::stepCloth(double dt) {
                 armSide.trunk.assign(nv, 0);
                 const float sx = std::max(0.14f, 0.45f * std::abs(jointWorld(16).x - jointWorld(17).x));
                 const float shY = 0.5f * (jointWorld(16).y + jointWorld(17).y) - 0.03f;
+                #pragma omp parallel for schedule(static) if (nv > 512)
                 for (size_t i = 0; i < nv; ++i)
                     if (std::abs(g.target[i].x - pelvisC.x) < sx && g.target[i].y < shY) armSide.trunk[i] = 1;
             }
             if (useBvh) {
+                // per-vertex copy-in / post-projection loops: each iteration touches only vertex i (deterministic)
+                static const int kPsProject = cc::perf::stageId("body.cloth.body_collision.project");
+                static const int kPsPost = cc::perf::stageId("body.cloth.body_collision.post");
+                cc::perf::Lap colLap;
                 std::vector<clo3d::Vec3> pVec(nv), prevVec(nv);
+                #pragma omp parallel for schedule(static) if (nv > 512)
                 for (size_t i = 0; i < nv; ++i) {
                     pVec[i] = clo3d::Vec3(g.simPos[i].x, g.simPos[i].y, g.simPos[i].z);
                     prevVec[i] = clo3d::Vec3(g.simPrev[i].x, g.simPrev[i].y, g.simPrev[i].z);
                 }
                 bodyCollider_->project(pVec, clothInvM_, clearTarget, &prevVec, fric, nullptr,
                                        armSide.mode ? &armSide : nullptr);
+                colLap.lap(kPsProject);
+                #pragma omp parallel for schedule(static) if (nv > 512)
                 for (size_t i = 0; i < nv; ++i) {
                     if (clothInvM_[i] <= 0.0f) { g.bodyClearance[i] = 0.008f; continue; }
                     glm::vec3& p = g.simPos[i];
@@ -2614,6 +2658,7 @@ void BodySystem::stepCloth(double dt) {
                     if (dl2 > 0.45f * 0.45f) p = tgt + dv * (0.45f / std::sqrt(dl2));
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) p = tgt;
                 }
+                colLap.lap(kPsPost);
             } else {
                 for (size_t i = 0; i < nv; ++i) {
                     if (clothInvM_[i] <= 0.0f) { g.bodyClearance[i] = 0.005f; continue; }
@@ -2691,6 +2736,9 @@ void BodySystem::stepCloth(double dt) {
                     g.bodyClearance[i] = std::clamp(minSurfDist, 0.0f, 0.12f);
                 }
             }
+            static const int kPsSeams = cc::perf::stageId("body.cloth.seams");
+            static const int kPsPostSeam = cc::perf::stageId("body.cloth.post_seam_collision");
+            cc::perf::Lap seamLap;
             for (int sp = 0; sp < 8; ++sp) {
                 for (const auto& cs : g.clothSeams) {
                     const float wa = clothInvM_[cs.a], wb = clothInvM_[cs.b];
@@ -2707,13 +2755,16 @@ void BodySystem::stepCloth(double dt) {
                     }
                 }
             }
+            seamLap.lap(kPsSeams);
             // Post-seam collision pass: keep stitched armhole/shoulder/waist seams outside skin and outer layer outside inner layer
             if (useBvh) {
                 if (s == sub - 1) {
                     std::vector<clo3d::Vec3> pVec(nv);
+                    #pragma omp parallel for schedule(static) if (nv > 512)
                     for (size_t i = 0; i < nv; ++i) pVec[i] = clo3d::Vec3(g.simPos[i].x, g.simPos[i].y, g.simPos[i].z);
                     bodyCollider_->project(pVec, clothInvM_, clearTarget, nullptr, 0.0f, nullptr,
                                            armSide.mode ? &armSide : nullptr);
+                    #pragma omp parallel for schedule(static) if (nv > 512)
                     for (size_t i = 0; i < nv; ++i) {
                         if (clothInvM_[i] <= 0.0f) { g.bodyClearance[i] = 0.008f; continue; }
                         glm::vec3& p = g.simPos[i];
@@ -2740,6 +2791,7 @@ void BodySystem::stepCloth(double dt) {
                         }
                         g.bodyClearance[i] = pushed > 1e-4f ? 0.008f : 0.015f;
                     }
+                    seamLap.lap(kPsPostSeam);
                 }
             } else {
                 for (size_t i = 0; i < nv; ++i) {
