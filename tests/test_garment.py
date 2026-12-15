@@ -92,7 +92,16 @@ def main():
                 except BridgeError:
                     pass
                 if not c["clipped"] and y1 < bottom and y0 > 60:
-                    return c
+                    # the wheel scroll eases over several frames: only hand back a rectangle that has stopped moving,
+                    # or the click lands on whatever slides under the old position
+                    time.sleep(0.25)
+                    try:
+                        c2 = b.call("studio.find_control", selector=sel)["control"]
+                    except BridgeError:
+                        continue
+                    if c2["rect"] == c["rect"]:
+                        return c2
+                    continue
                 b.call("studio.scroll", x=(x0 + x1) / 2, y=H / 2, notches=(-3 if y1 >= H - 40 or c["clipped"] and y0 > H / 2 else 3))
             return c
 
