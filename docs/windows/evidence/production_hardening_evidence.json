@@ -1,0 +1,667 @@
+{
+ "schema": "cc.windows.production_hardening.evidence/1",
+ "baseline_commit": "b838639",
+ "candidate_commit": "993df60",
+ "machine": {
+  "cpu": "Intel i7-6700HQ, 4 cores / 8 threads",
+  "gpu": "NVIDIA GeForce GTX 950M, driver 576.28, GL 3.3 core",
+  "os": "Windows 10 22H2 (19045)",
+  "toolchain": "MinGW-w64 GCC 12.2 (UCRT), CMake 3.26, Ninja",
+  "background_cpu_load": "35-60 % (not controlled; all comparisons interleaved)"
+ },
+ "notes": "Interleaved A/B: baseline and candidate runs alternate; tables report medians. 1 % low is given both as the 99th-percentile frame (fps_1pct_low) and as the mean of the worst 1 % of frames (fps_1pct_low_mean).",
+ "body_ab_final": {
+  "body_animation_vsync0": {
+   "paired_fps_ratio": [
+    1.693,
+    1.716,
+    1.686
+   ],
+   "median_fps_ratio": 1.716,
+   "baseline_median": {
+    "fps_mean": 18.75,
+    "fps_1pct_low": 12.49,
+    "fps_1pct_low_mean": 11.91,
+    "frame_ms_p50": 51.95,
+    "frame_ms_p99": 80.09
+   },
+   "candidate_median": {
+    "fps_mean": 32.17,
+    "fps_1pct_low": 24.7,
+    "fps_1pct_low_mean": 20.51,
+    "frame_ms_p50": 30.97,
+    "frame_ms_p99": 40.48
+   }
+  },
+  "body_cloth_vsync0": {
+   "paired_fps_ratio": [
+    0.958,
+    1.041,
+    0.986
+   ],
+   "median_fps_ratio": 0.986,
+   "baseline_median": {
+    "fps_mean": 62.12,
+    "fps_1pct_low": 36.45,
+    "fps_1pct_low_mean": 32.22,
+    "frame_ms_p50": 15.76,
+    "frame_ms_p99": 27.43
+   },
+   "candidate_median": {
+    "fps_mean": 61.24,
+    "fps_1pct_low": 45.09,
+    "fps_1pct_low_mean": 33.5,
+    "frame_ms_p50": 16.19,
+    "frame_ms_p99": 22.18
+   }
+  },
+  "body_static_vsync0": {
+   "paired_fps_ratio": [
+    1.033,
+    1.036,
+    1.012
+   ],
+   "median_fps_ratio": 1.033,
+   "baseline_median": {
+    "fps_mean": 258.02,
+    "fps_1pct_low": 157.23,
+    "fps_1pct_low_mean": 153.55,
+    "frame_ms_p50": 3.68,
+    "frame_ms_p99": 6.36
+   },
+   "candidate_median": {
+    "fps_mean": 266.64,
+    "fps_1pct_low": 161.05,
+    "fps_1pct_low_mean": 113.81,
+    "frame_ms_p50": 3.54,
+    "frame_ms_p99": 6.21
+   }
+  }
+ },
+ "body_ab_round5_main_O3": {
+  "body_animation_vsync0": {
+   "paired_fps_ratio": [
+    1.706,
+    1.621,
+    1.637
+   ],
+   "median_fps_ratio": 1.667,
+   "baseline_median": {
+    "fps_mean": 19.34,
+    "fps_1pct_low": 12.58,
+    "fps_1pct_low_mean": 11.94,
+    "frame_ms_p50": 50.41,
+    "frame_ms_p99": 79.49
+   },
+   "candidate_median": {
+    "fps_mean": 32.24,
+    "fps_1pct_low": 25.23,
+    "fps_1pct_low_mean": 13.22,
+    "frame_ms_p50": 30.41,
+    "frame_ms_p99": 39.63
+   }
+  },
+  "body_cloth_vsync0": {
+   "paired_fps_ratio": [
+    0.994,
+    0.922,
+    0.942
+   ],
+   "median_fps_ratio": 0.933,
+   "baseline_median": {
+    "fps_mean": 66.42,
+    "fps_1pct_low": 51.09,
+    "fps_1pct_low_mean": 45.01,
+    "frame_ms_p50": 14.95,
+    "frame_ms_p99": 19.57
+   },
+   "candidate_median": {
+    "fps_mean": 61.94,
+    "fps_1pct_low": 51.19,
+    "fps_1pct_low_mean": 47.41,
+    "frame_ms_p50": 16.15,
+    "frame_ms_p99": 19.54
+   }
+  },
+  "body_static_vsync0": {
+   "paired_fps_ratio": [
+    0.969,
+    0.906,
+    0.971
+   ],
+   "median_fps_ratio": 0.956,
+   "baseline_median": {
+    "fps_mean": 268.97,
+    "fps_1pct_low": 180.93,
+    "fps_1pct_low_mean": 173.33,
+    "frame_ms_p50": 3.71,
+    "frame_ms_p99": 5.53
+   },
+   "candidate_median": {
+    "fps_mean": 257.02,
+    "fps_1pct_low": 167.74,
+    "fps_1pct_low_mean": 146.99,
+    "frame_ms_p50": 3.81,
+    "frame_ms_p99": 5.96
+   }
+  }
+ },
+ "final_gpu_bench": {
+  "renderer": "NVIDIA GeForce GTX 950M/PCIe/SSE2",
+  "software": false,
+  "timer_query": true,
+  "scenarios": {
+   "head_only_vsync0": {
+    "frames_sampled": 2881,
+    "fps_mean": 288.02474489465396,
+    "fps_1pct_low": 168.7450431143585,
+    "fps_1pct_low_mean": 123.30010982516923,
+    "frame_ms_mean": 3.4719239153071846,
+    "frame_ms_p50": 3.2496,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 5.9261,
+    "frame_ms_max": 25.768099999999997
+   },
+   "body_cloth_vsync0": {
+    "frames_sampled": 635,
+    "fps_mean": 63.48599689366515,
+    "fps_1pct_low": 49.93084577859665,
+    "fps_1pct_low_mean": 44.989483708183215,
+    "frame_ms_mean": 15.751505039370082,
+    "frame_ms_p50": 15.766499999999999,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 20.0277,
+    "frame_ms_max": 26.709500000000002
+   },
+   "body_static_vsync0": {
+    "frames_sampled": 2771,
+    "fps_mean": 277.02779270583056,
+    "fps_1pct_low": 181.3927334070997,
+    "fps_1pct_low_mean": 113.1366766478357,
+    "frame_ms_mean": 3.6097461205341115,
+    "frame_ms_p50": 3.4494000000000002,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 5.5129,
+    "frame_ms_max": 38.004200000000004
+   },
+   "body_animation_vsync0": {
+    "frames_sampled": 333,
+    "fps_mean": 33.23124687640004,
+    "fps_1pct_low": 25.968225279547948,
+    "fps_1pct_low_mean": 25.071118405878003,
+    "frame_ms_mean": 30.092160060060028,
+    "frame_ms_p50": 30.195,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 38.508599999999994,
+    "frame_ms_max": 40.8853
+   },
+   "ai_panel_vsync0": {
+    "frames_sampled": 625,
+    "fps_mean": 62.45657082347786,
+    "fps_1pct_low": 47.95151143164033,
+    "fps_1pct_low_mean": 25.870766895766685,
+    "frame_ms_mean": 16.011125600000007,
+    "frame_ms_p50": 15.6876,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 20.8544,
+    "frame_ms_max": 114.7726
+   },
+   "hairstyle_switch": {
+    "switches": [
+     {
+      "style": "bob_bangs",
+      "ms_to_idle": 2989.3
+     },
+     {
+      "style": "wavy_shoulder",
+      "ms_to_idle": 4617.9
+     },
+     {
+      "style": "long_curly",
+      "ms_to_idle": 3312.6
+     },
+     {
+      "style": "ponytail_low",
+      "ms_to_idle": 3315.0
+     }
+    ],
+    "ms_median": 3313.8
+   },
+   "capture_viewport_latency": {
+    "ms": [
+     315.1,
+     300.5,
+     312.9,
+     264.3,
+     283.6,
+     272.5
+    ],
+    "ms_median": 292.1,
+    "ms_max": 315.1
+   },
+   "head_only_vsync1": {
+    "frames_sampled": 598,
+    "fps_mean": 59.805897459548454,
+    "fps_1pct_low": 54.55180239155102,
+    "fps_1pct_low_mean": 24.098998686604574,
+    "frame_ms_mean": 16.720759030100343,
+    "frame_ms_p50": 16.6894,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 18.3312,
+    "frame_ms_max": 106.7862
+   },
+   "body_cloth_vsync1": {
+    "frames_sampled": 602,
+    "fps_mean": 60.10953034806373,
+    "fps_1pct_low": 51.57137994698462,
+    "fps_1pct_low_mean": 43.20534709375632,
+    "frame_ms_mean": 16.63629700996678,
+    "frame_ms_p50": 16.6393,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 19.3906,
+    "frame_ms_max": 29.8525
+   },
+   "body_static_vsync1": {
+    "frames_sampled": 601,
+    "fps_mean": 60.023024073007804,
+    "fps_1pct_low": 54.63227018935545,
+    "fps_1pct_low_mean": 32.9375339668319,
+    "frame_ms_mean": 16.66027354409318,
+    "frame_ms_p50": 16.6616,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 18.304199999999998,
+    "frame_ms_max": 53.9737
+   },
+   "body_animation_vsync1": {
+    "frames_sampled": 337,
+    "fps_mean": 33.69405232588338,
+    "fps_1pct_low": 25.356641157885665,
+    "fps_1pct_low_mean": 21.95921588031935,
+    "frame_ms_mean": 29.67882848664693,
+    "frame_ms_p50": 29.3141,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 39.4374,
+    "frame_ms_max": 45.887
+   },
+   "ai_panel_vsync1": {
+    "frames_sampled": 600,
+    "fps_mean": 59.92022879860269,
+    "fps_1pct_low": 45.61606780372318,
+    "fps_1pct_low_mean": 44.460549043320135,
+    "frame_ms_mean": 16.688854833333338,
+    "frame_ms_p50": 16.6558,
+    "frame_ms_p95": null,
+    "frame_ms_p99": 21.9221,
+    "frame_ms_max": 24.0509
+   }
+  }
+ },
+ "latency_ab": {
+  "main_O1_vs_baseline": {
+   "cand": [
+    {
+     "run": "cand1",
+     "hairstyle_switch_ms_median": 4022.8,
+     "capture_ms_median": 448.0
+    },
+    {
+     "run": "cand2",
+     "hairstyle_switch_ms_median": 3616.6,
+     "capture_ms_median": 467.9
+    },
+    {
+     "run": "cand3",
+     "hairstyle_switch_ms_median": 3301.6,
+     "capture_ms_median": 361.7
+    },
+    {
+     "run": "cand4",
+     "hairstyle_switch_ms_median": 3191.3,
+     "capture_ms_median": 385.0
+    },
+    {
+     "run": "cand5",
+     "hairstyle_switch_ms_median": 3399.4,
+     "capture_ms_median": 357.1
+    },
+    {
+     "run": "cand6",
+     "hairstyle_switch_ms_median": 3210.5,
+     "capture_ms_median": 399.4
+    },
+    {
+     "run": "cand7",
+     "hairstyle_switch_ms_median": 3334.1,
+     "capture_ms_median": 372.0
+    }
+   ],
+   "base": [
+    {
+     "run": "base1",
+     "hairstyle_switch_ms_median": 3234.6,
+     "capture_ms_median": 352.5
+    },
+    {
+     "run": "base2",
+     "hairstyle_switch_ms_median": 3940.5,
+     "capture_ms_median": 473.4
+    },
+    {
+     "run": "base3",
+     "hairstyle_switch_ms_median": 3104.2,
+     "capture_ms_median": 312.6
+    },
+    {
+     "run": "base4",
+     "hairstyle_switch_ms_median": 3106.9,
+     "capture_ms_median": 274.5
+    },
+    {
+     "run": "base5",
+     "hairstyle_switch_ms_median": 3044.0,
+     "capture_ms_median": 289.1
+    },
+    {
+     "run": "base6",
+     "hairstyle_switch_ms_median": 3118.9,
+     "capture_ms_median": 323.3
+    },
+    {
+     "run": "base7",
+     "hairstyle_switch_ms_median": 3167.8,
+     "capture_ms_median": 293.5
+    }
+   ]
+  },
+  "hypotheses_O3_and_noalloc": {
+   "o3": [
+    {
+     "run": "o31",
+     "hairstyle_switch_ms_median": 3023.0,
+     "capture_ms_median": 279.1
+    },
+    {
+     "run": "o32",
+     "hairstyle_switch_ms_median": 3083.3,
+     "capture_ms_median": 314.6
+    },
+    {
+     "run": "o33",
+     "hairstyle_switch_ms_median": 3151.7,
+     "capture_ms_median": 280.2
+    }
+   ],
+   "noalloc": [
+    {
+     "run": "noalloc1",
+     "hairstyle_switch_ms_median": 3275.6,
+     "capture_ms_median": 348.4
+    },
+    {
+     "run": "noalloc2",
+     "hairstyle_switch_ms_median": 3590.9,
+     "capture_ms_median": 373.0
+    },
+    {
+     "run": "noalloc3",
+     "hairstyle_switch_ms_median": 3197.4,
+     "capture_ms_median": 364.9
+    }
+   ],
+   "base": [
+    {
+     "run": "base1",
+     "hairstyle_switch_ms_median": 3224.8,
+     "capture_ms_median": 307.4
+    },
+    {
+     "run": "base2",
+     "hairstyle_switch_ms_median": 3037.9,
+     "capture_ms_median": 324.0
+    },
+    {
+     "run": "base3",
+     "hairstyle_switch_ms_median": 3083.9,
+     "capture_ms_median": 294.2
+    }
+   ]
+  },
+  "O1_with_stb_tu_vs_baseline": {
+   "stb": [
+    {
+     "run": "stb1",
+     "hairstyle_switch_ms_median": 2933.2,
+     "capture_ms_median": 282.4
+    },
+    {
+     "run": "stb2",
+     "hairstyle_switch_ms_median": 3121.7,
+     "capture_ms_median": 264.2
+    },
+    {
+     "run": "stb3",
+     "hairstyle_switch_ms_median": 3054.8,
+     "capture_ms_median": 273.0
+    }
+   ],
+   "base": [
+    {
+     "run": "base1",
+     "hairstyle_switch_ms_median": 2922.4,
+     "capture_ms_median": 272.9
+    },
+    {
+     "run": "base2",
+     "hairstyle_switch_ms_median": 2933.8,
+     "capture_ms_median": 274.8
+    },
+    {
+     "run": "base3",
+     "hairstyle_switch_ms_median": 2895.7,
+     "capture_ms_median": 256.4
+    }
+   ]
+  },
+  "O2_final_vs_baseline": {
+   "o2": [
+    {
+     "run": "o21",
+     "hairstyle_switch_ms_median": 3084.2,
+     "capture_ms_median": 299.9
+    },
+    {
+     "run": "o22",
+     "hairstyle_switch_ms_median": 3131.8,
+     "capture_ms_median": 296.9
+    },
+    {
+     "run": "o23",
+     "hairstyle_switch_ms_median": 3291.8,
+     "capture_ms_median": 283.9
+    },
+    {
+     "run": "o24",
+     "hairstyle_switch_ms_median": 3216.9,
+     "capture_ms_median": 304.3
+    }
+   ],
+   "base": [
+    {
+     "run": "base1",
+     "hairstyle_switch_ms_median": 3068.7,
+     "capture_ms_median": 292.4
+    },
+    {
+     "run": "base2",
+     "hairstyle_switch_ms_median": 3070.7,
+     "capture_ms_median": 302.4
+    },
+    {
+     "run": "base3",
+     "hairstyle_switch_ms_median": 3109.7,
+     "capture_ms_median": 313.3
+    },
+    {
+     "run": "base4",
+     "hairstyle_switch_ms_median": 3272.4,
+     "capture_ms_median": 291.8
+    }
+   ]
+  }
+ },
+ "tests": {
+  "ctest_LE_slow": "6/6 pass (garment_engine_quick, timeline_math, platform, ipc_shutdown, body_collider, perf_profiler)",
+  "run_all": [
+   {
+    "run": 1,
+    "result": "12/14 (garment, capture failed with layout errors)"
+   },
+   {
+    "run": 2,
+    "result": "14/14"
+   },
+   {
+    "run": 3,
+    "build": "final",
+    "result": "14/14"
+   },
+   {
+    "targeted": "garment+capture x2",
+    "result": "pass, pass"
+   }
+  ],
+  "agent_unit": "4/4",
+  "agent_e2e": {
+   "A": "4/4",
+   "B": "8/8",
+   "C": "5/5",
+   "D": "7/7",
+   "J": "8/8"
+  },
+  "agent_live_deepseek": {
+   "status": "done",
+   "all_verified": true,
+   "model_calls": 16,
+   "tool_calls": 24,
+   "tool_failures_recovered": 3,
+   "cost_usd": 0.011,
+   "wall_s": 163,
+   "images_sent_to_cloud": false
+  },
+  "photo_workflow_gui": {
+   "build_s": 239.7,
+   "head_vertices": 26805,
+   "scan_detail": {
+    "scan_reached_fraction": 0.981,
+    "distance_mm_p50": 0.62,
+    "distance_mm_p90": 2.46
+   },
+   "real_ears": "not available (ear research code not installed); FLAME ears kept"
+  },
+  "glb_validation": [
+   {
+    "file": "artifacts/exports/character_redistributable.glb",
+    "errors": [],
+    "warnings": [],
+    "generator": "Character Creator",
+    "asset_extras": {
+     "export_mode": 0,
+     "licence_summary": "no FLAME/SMPL geometry: original accessories + clo3d garments (garment drape is SMPL-conditioned; see node licences)",
+     "subject": "girl"
+    },
+    "vertices": 2562,
+    "triangles": 4403,
+    "licences": [
+     "CLO3D Atelier pattern (user-owned, no licence declared) draped on the SMPL body (non-commercial model): derivative status unresolved, not cleared for commercial redistribution",
+     "FaceBuilder original procedural geometry (accessory)"
+    ],
+    "trimesh": {
+     "geometries": 3,
+     "vertices": 2562,
+     "faces": 4403,
+     "bounds": [
+      [
+       -0.3,
+       -1.588,
+       -0.245
+      ],
+      [
+       0.304,
+       -0.1,
+       0.159
+      ]
+     ]
+    },
+    "pass": true
+   },
+   {
+    "file": "artifacts/exports/character_research_full.glb",
+    "errors": [],
+    "warnings": [],
+    "generator": "Character Creator",
+    "asset_extras": {
+     "export_mode": 1,
+     "licence_summary": "RESEARCH ONLY: contains FLAME-2020-derived head and SMPL body (non-commercial)",
+     "subject": "girl"
+    },
+    "vertices": 62416,
+    "triangles": 110782,
+    "joints": 24,
+    "animations": [
+     {
+      "name": "static_pose",
+      "channels": 25,
+      "frames": 2
+     }
+    ],
+    "images": [
+     {
+      "mime": "image/png",
+      "size": [
+       2048,
+       2048
+      ]
+     },
+     {
+      "mime": "image/png",
+      "size": [
+       1024,
+       1024
+      ]
+     },
+     {
+      "mime": "image/png",
+      "size": [
+       1024,
+       1024
+      ]
+     }
+    ],
+    "licences": [
+     "CLO3D Atelier pattern (user-owned, no licence declared) draped on the SMPL body (non-commercial model): derivative status unresolved, not cleared for commercial redistribution",
+     "FLAME 2020 derived (MPI FLAME licence: non-commercial research) + subject photos of unverified provenance",
+     "FaceBuilder original procedural geometry (accessory)",
+     "SMPL Model License: non-commercial scientific research only (MPI)"
+    ],
+    "trimesh": {
+     "geometries": 19,
+     "vertices": 62416,
+     "faces": 110782,
+     "bounds": [
+      [
+       -0.311,
+       -1.588,
+       -0.242
+      ],
+      [
+       2.073,
+       0.556,
+       0.168
+      ]
+     ]
+    },
+    "pass": true
+   }
+  ]
+ }
+}

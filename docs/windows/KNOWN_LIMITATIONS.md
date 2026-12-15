@@ -25,26 +25,24 @@ specific to Windows or was already present in the Linux baseline (`a89b496`, tag
 
 | Item | Status | Notes |
 |---|---|---|
-| Body animation | ~20 FPS on the test laptop | CPU-bound per posed frame: body-collider exterior mask, hair light volume, normals, face rig. With cloth off it is 24 FPS. Static scenes render at ~300 FPS. See `PERFORMANCE.md`. |
+| Body animation | ~32 FPS mean, 1 % low (percentile) ~25 FPS | Was ~19 FPS at `b838639`. Still CPU-bound per posed frame: cloth body collision (~9 ms) and the pose collider (~6 ms) remain the largest stages, and the 30 FPS 1 % low target is **not** met. See `ANIMATION_PERFORMANCE.md`. |
 | Cloth simulation | ~10 ms per step (CPU) | Holds 60 FPS with VSync; ~76 FPS uncapped. |
 
 ## Tests
 
-Results of `tests/run_all.py` are in `TESTING.md`. These failures were present **before** the port; none of them are
-regressions caused by the port:
+Results of `tests/run_all.py` are in `TESTING.md`. The three failures that predated the port (`test_feature_editor`
+`state.features`, agent e2e B's missing `tools/hair_tone.py`, agent e2e D's garment expectation) are fixed on
+`feature/windows-production-hardening`; see `GUI_REGRESSIONS.md` and `AGENT_TESTING.md`.
 
 | Suite / scenario | Failure | Cause |
 |---|---|---|
-| `test_feature_editor.py` | `KeyError('features')` | The test reads `studio.get_state().state.features`, which the editor has never produced (also absent at `a89b496`). |
-| `agent e2e` B | hair-pigment pixel check reads 0 | The scenario calls `tools/hair_tone.py`, which does not exist in the repository (also absent at `a89b496`). The other checks in B pass. |
-| `agent e2e` D | "loose skirt is dynamic cloth, blouse skin-following" | Both garments report `dynamic_pbd`. This is garment-engine classification, which the port did not change. |
-| `test_garment.py` step E | `CONTROL_OCCLUDED` on "Garment type" (once) | Timing-dependent: a status line above the combo can appear between the pointer move and the press. It did not reproduce; the final run passed 15/15. |
+| `test_garment.py`, `test_capture.py` | `CONTROL_OCCLUDED` / `CONTROL_CLIPPED` together, once in five runs | Layout errors consistent with an editor window that came up smaller than configured. Not reproduced; open. |
 
 ## AI assistant
 
 | Item | Status | Notes |
 |---|---|---|
-| Live model (DeepSeek / OpenAI-compatible) | **BLOCKED** | No API key was available on the test machine. Only the deterministic paths ran: the agent unit tests, the scripted planner end-to-end tests, and the panel ↔ agent ↔ editor loop in `test_studio.py`. Live-model behaviour on Windows is unverified. |
+| Live model (DeepSeek / OpenAI-compatible) | Verified once | One live DeepSeek run completed with every change verified (`AGENT_TESTING.md`). Text only: viewport images are not sent to the cloud (`FB_CLOUD_VISION` unset). One run is not a model-quality evaluation. |
 | Bridge reach | Local only, by design | Named pipe with `PIPE_REJECT_REMOTE_CLIENTS` and a DACL for the current user only. There is no network listener. |
 
 ## Photo pipeline
