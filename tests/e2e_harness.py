@@ -13,12 +13,14 @@ import os
 import subprocess
 import sys
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cc_testenv
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJ = ROOT   # the editor runs from the repository root
-BIN = os.path.join(ROOT, "app/build/bin/character-creator")
+BIN = cc_testenv.editor_bin()
 OUT = os.path.join(ROOT, "artifacts/e2e_harness")
-HEAD = {"girl": os.path.join(ROOT, "assets/heads/girl_ohp_head.obj"), "face5": os.path.join(ROOT, "assets/heads/face5_ohp_head.obj")}
+HEAD = {"girl": cc_testenv.asset("heads/girl_ohp_head.obj"), "face5": cc_testenv.asset("heads/face5_ohp_head.obj")}
 
 
 def save_open(tag, wait=40):

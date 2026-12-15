@@ -35,11 +35,21 @@ export interface Control {
 
 export type Selector = string | { id?: string; label?: string; panel?: string; role?: string; nth?: number; match?: "exact" | "contains" };
 
+/** Directory where the editor writes current.json (cc::platform::runtimeDir in the editor). */
+export function runtimeDir(): string {
+  if (process.platform === "win32") {
+    const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local");
+    return path.join(base, "CharacterCreator", "run");
+  }
+  const rt = process.env.XDG_RUNTIME_DIR;
+  return rt ? path.join(rt, "character-creator") : `/tmp/character-creator-${os.userInfo().uid}`;
+}
+
+/** Endpoint of the newest running editor: a Unix socket path, or on Windows a \\.\pipe\ name.
+ *  net.createConnection() opens either form natively, so the transport needs no platform code. */
 export function discoverSocket(): string {
   if (process.env.FB_BRIDGE_SOCKET) return process.env.FB_BRIDGE_SOCKET;
-  const rt = process.env.XDG_RUNTIME_DIR;
-  const dir = rt ? path.join(rt, "character-creator") : `/tmp/character-creator-${os.userInfo().uid}`;
-  const disc = JSON.parse(fs.readFileSync(path.join(dir, "current.json"), "utf8"));
+  const disc = JSON.parse(fs.readFileSync(path.join(runtimeDir(), "current.json"), "utf8"));
   return disc.socket as string;
 }
 

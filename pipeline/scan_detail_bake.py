@@ -27,6 +27,7 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from real_ears import parse_obj_full
 from scan_wrap import load_obj_quads, vertex_normals
+from cc_paths import asset
 
 Image.MAX_IMAGE_PIXELS = None
 N = 2048
@@ -69,6 +70,20 @@ def raster_uv(VT, FT, faces, size):
 
 
 def rss(tag):
+    """Current and peak resident memory of this process (diagnostic log line)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes as wt
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD)] + \
+                       [(n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                                       "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                                       "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        c = PMC(cb=ctypes.sizeof(PMC))
+        ctypes.WinDLL("psapi").GetProcessMemoryInfo(ctypes.WinDLL("kernel32").GetCurrentProcess(), ctypes.byref(c), c.cb)
+        print(f"[mem] {tag}: now {c.WorkingSetSize >> 20} MB, peak {c.PeakWorkingSetSize >> 20} MB", flush=True)
+        return
     import resource
     now = [l for l in open("/proc/self/status") if l.startswith("VmRSS")][0].split()[1]
     print(f"[mem] {tag}: now {int(now) // 1024} MB, peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB", flush=True)
@@ -173,7 +188,7 @@ def main():
     # texture would land on the wrong folds: its detail and normals are damped there.
     import cv2
     old = np.asarray(Image.open(build / "skin.png").convert("RGB").resize((N, N)), np.float32)
-    reg = json.loads((Path(__file__).resolve().parents[1] / "assets/heads/neutral_studio_regions.json").read_text())
+    reg = json.loads(asset("heads/neutral_studio_regions.json").read_text())
     vr = np.asarray(reg["vertex_region"])
     if len(V) > len(vr):                                   # real-scan ears (real_ears.py) appended after the studio head
         vr = np.concatenate([vr, np.full(len(V) - len(vr), reg["names"].index("Ear"))])

@@ -16,8 +16,9 @@ import { ChatModel } from "../models/types.js";
 import { Budget, DEFAULT_BUDGET } from "../policies/safety.js";
 import { createVisionProvider } from "../image/vision.js";
 import { createImageProvider } from "../image/generate.js";
+import { moduleDir, PATH_LIST_SEP } from "../platform.js";
 
-export const AGENT_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+export const AGENT_ROOT = path.resolve(moduleDir(import.meta.url), "../../..");
 export const REPO_ROOT = path.resolve(AGENT_ROOT, "..");
 
 export interface ApprovalRequest {
@@ -72,7 +73,7 @@ export class AgentRunner {
   }
 
   approvedRoots(): string[] {
-    const extra = (process.env.FB_PROJECT_ROOTS ?? "").split(":").filter(Boolean);
+    const extra = (process.env.FB_PROJECT_ROOTS ?? "").split(PATH_LIST_SEP).filter(Boolean);
     return [path.join(REPO_ROOT, "artifacts"), this.outDir, ...extra];
   }
 

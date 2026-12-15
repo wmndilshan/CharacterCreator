@@ -468,6 +468,7 @@ private:
     void rebuildCapsuleRadii();
     void rebuildBodyCollider();
     std::shared_ptr<clo3d::DeformableBodyCollider> bodyCollider_;
+    bool bodyColliderFresh_ = false;   // built from the rest pose; snapped on its first posed update
     std::shared_ptr<clo3d::DeformableBodyCollider> liveCollider_;
     std::shared_ptr<clo3d::GarmentSimulation> liveSim_;
     std::unique_ptr<WearablesEngine> wearables_;

@@ -681,10 +681,13 @@
                       "input poll, head turn animation (35 deg), coupled guide physics + 2.5 m/s wind, guide TBO upload, periodic 3D LightVol rebuild, "
                       "head+ears+eyes+oral+hair render, live ImGui Hair Studio panel, buffer swap. Separate 30-frame GL_TIME_ELAPSED pass measures exact GPU pass breakdown.";
         // kernel memory-compaction stalls (system-wide, /proc/vmstat): the driver's large allocations can stall here
+        // Linux only; -1 elsewhere (reported as unavailable, not as zero stalls)
         auto vmstatCompactStall = []() -> long {
+#ifdef __linux__
             std::ifstream f("/proc/vmstat");
             std::string k; long v = 0;
             while (f >> k >> v) if (k == "compact_stall") return v;
+#endif
             return -1;
         };
         const int warm0 = 40;
@@ -715,7 +718,7 @@
                         glFinish(); // clean timing epoch boundary before the 300-frame window
                     }
                     auto tFrame0 = std::chrono::high_resolution_clock::now();
-                    struct rusage ru0; getrusage(RUSAGE_SELF, &ru0);
+                    const cc::platform::ProcessUsage ru0 = cc::platform::processUsage();
                     long cs0 = vmstatCompactStall();
                     glfwPollEvents();
                     gFBH->update(1.0 / 60.0, fbhLights());
@@ -750,21 +753,24 @@
                         swapMs += std::chrono::duration<double, std::milli>(tFrame1 - tSub).count();
                         ft.push_back(std::chrono::duration<double, std::milli>(tFrame1 - tFrame0).count());
                         if (ft.back() > 45.0) { // spike/stall attribution: which phase, page faults, context switches
-                            struct rusage ru1; getrusage(RUSAGE_SELF, &ru1);
+                            const cc::platform::ProcessUsage ru1 = cc::platform::processUsage();
                             stalls.push_back({{"style", name}, {"q", q}, {"frame", f - warm}, {"ms", ft.back()},
                                               {"update_ms", std::chrono::duration<double, std::milli>(tUpd - tFrame0).count()},
                                               {"submit_ms", std::chrono::duration<double, std::milli>(tSub - tUpd).count()},
                                               {"swap_ms", std::chrono::duration<double, std::milli>(tFrame1 - tSub).count()},
-                                              {"major_faults", ru1.ru_majflt - ru0.ru_majflt}, {"minor_faults", ru1.ru_minflt - ru0.ru_minflt},
-                                              {"invol_ctx_switches", ru1.ru_nivcsw - ru0.ru_nivcsw}, {"vol_ctx_switches", ru1.ru_nvcsw - ru0.ru_nvcsw},
+                                              {"major_faults", ru1.hasFaultSplit ? nlohmann::json(ru1.majorFaults - ru0.majorFaults) : nlohmann::json()},
+                                              {"minor_faults", ru1.minorFaults - ru0.minorFaults},
+                                              {"invol_ctx_switches", ru1.hasContextSwitches ? nlohmann::json(ru1.involuntaryCtxSwitches - ru0.involuntaryCtxSwitches) : nlohmann::json()},
+                                              {"vol_ctx_switches", ru1.hasContextSwitches ? nlohmann::json(ru1.voluntaryCtxSwitches - ru0.voluntaryCtxSwitches) : nlohmann::json()},
                                               {"sim_ms", gFBH->sim().stats.ms}, {"volume_ms", gFBH->renderer().lastStats.volumeMs},
                                               {"system_compaction_stalls", vmstatCompactStall() - cs0}});
+#ifdef __linux__
                             if (ft.back() > 100.0) { // which other processes hold the GPU device at this moment
                                 nlohmann::json clients = nlohmann::json::array();
                                 std::error_code ec;
                                 for (const auto& pe : fs::directory_iterator("/proc", ec)) {
                                     const std::string pid = pe.path().filename().string();
-                                    if (pid.empty() || !std::isdigit(static_cast<unsigned char>(pid[0])) || pid == std::to_string(getpid())) continue;
+                                    if (pid.empty() || !std::isdigit(static_cast<unsigned char>(pid[0])) || pid == std::to_string(cc::platform::processId())) continue;
                                     bool dri = false;
                                     for (const auto& fd : fs::directory_iterator(pe.path() / "fd", ec)) {
                                         std::error_code e2; auto tgt = fs::read_symlink(fd.path(), e2);
@@ -774,6 +780,7 @@
                                 }
                                 stalls.back()["other_gpu_clients"] = clients;
                             }
+#endif
                             std::cerr << "STALL " << stalls.back().dump() << "\n";
                         }
                         simSum += gFBH->sim().stats.ms;

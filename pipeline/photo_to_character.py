@@ -25,13 +25,13 @@ import scipy.sparse.linalg as spla
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cc_paths import ROOT as P13, FACE_LANDMARKER as MP_MODEL, FLAME_DIR, flame_model   # noqa: E402
+from cc_paths import ROOT as P13, FACE_LANDMARKER as MP_MODEL, FLAME_DIR, asset, flame_model   # noqa: E402
 LMK_EMB = FLAME_DIR / "landmark_embedding.npy"
 FLAME_MASKS = FLAME_DIR / "FLAME_masks.pkl"
-TRANSFER_NPZ = P13 / "assets/parametric/studio_transfer.npz"
-NEUTRAL_OBJ = P13 / "assets/heads/neutral_studio_head.obj"
-NEUTRAL_RIG = P13 / "assets/heads/neutral_studio_rig.json"
-SKIN_NEUTRAL = P13 / "assets/skin/skin_neutral_base.png"
+TRANSFER_NPZ = asset("parametric/studio_transfer.npz")
+NEUTRAL_OBJ = asset("heads/neutral_studio_head.obj")
+NEUTRAL_RIG = asset("heads/neutral_studio_rig.json")
+SKIN_NEUTRAL = asset("skin/skin_neutral_base.png")
 
 # MediaPipe 478 -> iBUG 68 (same vetted mapping as phase_f51/src/f51_flame.py)
 MP_TO_IBUG68 = [
@@ -643,7 +643,7 @@ def write_obj_like(path: Path, V: np.ndarray) -> None:
 
 def uv_region_mask(uvs, tris_v, tris_vt, names, size) -> np.ndarray:
     """UV-space mask (size x size, float 0/1) of the studio-head triangles in the given anatomical regions"""
-    regp = Path(__file__).resolve().parents[1] / "assets/heads/neutral_studio_regions.json"
+    regp = asset("heads/neutral_studio_regions.json")
     m = np.zeros((size, size), np.float32)
     if not regp.exists():
         return m
@@ -1186,12 +1186,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     head_obj.write_text("".join(lines_out))
 
     eye_ok = sample_iris_profile_and_make_eye(bgr, lms, P13 / "pipeline/eye_texture.py", eye_png)
-    mtl_txt = (P13 / "assets/heads/neutral_studio_head.mtl").read_text()
+    mtl_txt = asset("heads/neutral_studio_head.mtl").read_text()
     mtl_txt = mtl_txt.replace("../skin/skin_neutral_base.png", "skin.png")
     if eye_ok:
         mtl_txt = mtl_txt.replace("map_Kd eye_face5_opushp.png", "map_Kd eye.png")
     else:
-        eye_tex_abs = (P13 / "assets/heads/eye_face5_opushp.png").resolve().as_posix()
+        eye_tex_abs = asset("heads/eye_face5_opushp.png").resolve().as_posix()
         mtl_txt = mtl_txt.replace("map_Kd eye_face5_opushp.png", f"map_Kd {eye_tex_abs}")
     head_mtl.write_text(mtl_txt)
 
@@ -1294,17 +1294,17 @@ def bake_scan_detail(out_dir: Path) -> None:
     import shutil
     import tempfile
     tools = Path(__file__).resolve().parent
-    emb = tools.parent / "assets/third_party/scanstore_female_head/flame_embedding.npz"
+    emb = asset("third_party/scanstore_female_head/flame_embedding.npz")
     meta_p = out_dir / "character_meta.json"
     meta = json.loads(meta_p.read_text())
     if not emb.exists():
         meta["scan_detail"] = {"skipped": "no registered scan base (run scan_wrap.py prepare)"}
         meta_p.write_text(json.dumps(meta, indent=2)); return
     work = Path(tempfile.mkdtemp(prefix="scan_", dir=str(out_dir)))
-    # Both steps run memory-capped (pipeline/safe_run.sh: own cgroup, no swap): with the editor open, an uncapped
-    # wrap / bake pushed this 8 GB machine into swap thrash and froze the desktop. Over the cap only the step dies.
-    safe = tools / "safe_run.sh"
-    cap = [str(safe)] if safe.exists() and shutil.which("systemd-run") else []
+    # Both steps run memory-capped (pipeline/safe_run.py: a cgroup scope on Linux, a Job Object on Windows): with the
+    # editor open, an uncapped wrap / bake pushed an 8 GB machine into swap thrash and froze the desktop. Over the
+    # cap only the step dies.
+    cap = [sys.executable, str(tools / "safe_run.py")]
     why = {75: "not enough free memory (close other heavy apps)", 137: "stopped at its memory cap"}
     rc = subprocess.run(cap + [sys.executable, str(tools / "scan_wrap.py"), "wrap", str(out_dir), str(work / "wrap")],
                         check=False).returncode

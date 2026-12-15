@@ -449,7 +449,7 @@
     skinBuilder.layers = fb::defaultSkinLayers();
     fb::EyeBuilderState eyeBuilder;
     fb::PartAssetLibrary partLibrary;
-    partLibrary.setRootDir((finalRoot / "assets" / "custom_parts").string());
+    partLibrary.setRootDir(cc::assets::resolve("custom_parts").string());
     auto bakeProceduralSkinNow = [&]() {
         skinBuilder.dirty = false;
         std::vector<uint8_t> rgba;
@@ -482,7 +482,7 @@
     if (!cfg.bundleDir.empty()) std::snprintf(ccUi.bundleDir, sizeof(ccUi.bundleDir), "%s", cfg.bundleDir.c_str());
     ccUi.morphTreeNode = cfg.uiMorphNode;
     ccUi.uiScale = cfg.uiScale;
-    ccUi.thumbsDir = !cfg.thumbsDir.empty() ? cfg.thumbsDir : (finalRoot / "assets" / "thumbs").string();
+    ccUi.thumbsDir = !cfg.thumbsDir.empty() ? cfg.thumbsDir : cc::assets::resolve("thumbs").string();
     ccUi.showEditFacial = cfg.uiEditFacial;
     ccUi.showActorMixer = cfg.uiActorMixer;
     ccUi.showHDFaceControl = cfg.uiHdFaceControl;
@@ -559,8 +559,7 @@
     std::vector<double> liveFrameMs;
     int liveN = 0;
 #include "bridge_dispatch.inl"
-    std::signal(SIGTERM, fbOnTermSignal);
-    std::signal(SIGINT, fbOnTermSignal);
+    cc::platform::installTerminationHandler(fbOnTermSignal);   // SIGTERM/SIGINT, or Ctrl+C / console close on Windows
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
@@ -881,10 +880,30 @@
                     as.launchMsg = "Agent not built: run 'npm install && npm run build' in agent/";
                 } else {
                     // node from PATH, else an nvm install (a desktop launch does not source the shell profile)
-                    const std::string cmd = "NODE=$(command -v node || ls -d \"$HOME\"/.config/nvm/versions/node/*/bin/node \"$HOME\"/.nvm/versions/node/*/bin/node"
-                                            " 2>/dev/null | tail -1); [ -n \"$NODE\" ] || exit 3; cd \"" + as.agentDir + "\" && FB_BRIDGE_SOCKET=\"" +
-                                            as.bridgeSocket + "\" nohup \"$NODE\" \"" + daemon.string() + "\" > \"" + as.agentLog + "\" 2>&1 &";
-                    as.launchMsg = std::system(cmd.c_str()) == 0 ? "Starting the assistant..." : "Node.js not found: install Node 20+ to use the assistant";
+                    fs::path node = cc::platform::findOnPath("node");
+#ifndef _WIN32
+                    if (node.empty()) {
+                        std::error_code nec;
+                        const char* home = std::getenv("HOME");
+                        for (const char* rel : {"/.config/nvm/versions/node", "/.nvm/versions/node"}) {
+                            if (!home) break;
+                            for (const auto& d : fs::directory_iterator(fs::path(std::string(home) + rel), nec))
+                                if (fs::exists(d.path() / "bin/node")) node = d.path() / "bin/node";
+                        }
+                    }
+#endif
+                    if (node.empty()) {
+                        as.launchMsg = "Node.js not found: install Node 20+ to use the assistant";
+                    } else {
+                        cc::platform::ProcessSpec ps;
+                        ps.program = node;
+                        ps.args = {daemon.string()};
+                        ps.workingDir = as.agentDir;
+                        ps.env = {{"FB_BRIDGE_SOCKET", as.bridgeSocket}};
+                        ps.outputLog = as.agentLog;
+                        std::string spawnErr;
+                        as.launchMsg = cc::platform::spawnDetached(ps, &spawnErr) ? "Starting the assistant..." : "Could not start the assistant: " + spawnErr;
+                    }
                     as.launchT = fb::AutomationBridge::now();
                 }
             }
@@ -1485,6 +1504,14 @@
                     if (gBody) { std::string bj; gBody->toJson(bj); app["body"] = nlohmann::json::parse(bj); }
                     if (gGarmentEngine) app["garment_document"] = gGarmentEngine->documentJson();   // Phase 19 (clo3d schema v4)
                     app["timeline"] = nlohmann::json::parse(timeline.toJson());
+                    {   // Face Mesh editor layer: sparse rest-frame offsets (metres) by OBJ vertex index
+                        nlohmann::json idx = nlohmann::json::array(), delta = nlohmann::json::array();
+                        for (size_t k = 0; k < sc.meshIdx.size() && k < sc.meshDelta.size(); ++k) {
+                            idx.push_back(sc.meshIdx[k]);
+                            delta.push_back({sc.meshDelta[k].x, sc.meshDelta[k].y, sc.meshDelta[k].z});
+                        }
+                        app["mesh_sculpt"] = {{"vertex_count", meshData.restPositions.size()}, {"idx", idx}, {"delta_m", delta}};
+                    }
                     {   // facial expression state (FACS, smile, brows, blink, gaze, jaw, visemes)
                         nlohmann::json fx = nlohmann::json::array();
                         for (float v : exprParams.facs) fx.push_back(v);
@@ -1611,6 +1638,25 @@
                         if (bj.contains("tintColor") && bj["tintColor"].size() == 3)
                             br.tintColor = glm::vec3(bj["tintColor"][0], bj["tintColor"][1], bj["tintColor"][2]);
                         br.tintMix = bj.value("tintMix", br.tintMix);
+                    }
+                    {   // Face Mesh editor layer; a project without one clears any sculpt of the current session
+                        auto& sc = exprParams.sculpt;
+                        sc.meshIdx.clear();
+                        sc.meshDelta.clear();
+                        const auto& ms = app.value("mesh_sculpt", nlohmann::json::object());
+                        const size_t nV = meshData.restPositions.size();
+                        if (ms.value("vertex_count", size_t(0)) != nV && ms.contains("idx")) {
+                            gFBH->status = "Mesh sculpt skipped: it was made on a head with a different vertex count";
+                        } else if (ms.contains("idx") && ms.contains("delta_m") && ms["idx"].size() == ms["delta_m"].size()) {
+                            for (size_t k = 0; k < ms["idx"].size(); ++k) {
+                                const uint32_t vi = ms["idx"][k].get<uint32_t>();
+                                const auto& d = ms["delta_m"][k];
+                                if (vi >= nV || !d.is_array() || d.size() != 3) continue;
+                                sc.meshIdx.push_back(vi);
+                                sc.meshDelta.push_back(glm::vec3(d[0].get<float>(), d[1].get<float>(), d[2].get<float>()));
+                            }
+                        }
+                        if (gMeshEd) gMeshEd->loadLayer(sc);
                     }
                     if (app.contains("sculpt")) {
                         const auto& scj = app["sculpt"];

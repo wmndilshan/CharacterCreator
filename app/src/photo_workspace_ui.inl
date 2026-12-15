@@ -57,10 +57,7 @@ static const Cls kPaint[] = {{1, "Skin"}, {17, "Hair"}, {2, "Brow"}, {4, "Eye"},
 
 static std::string projectRoot() {
     if (!S.root.empty()) return S.root;
-    std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    for (fs::path p = exe.parent_path(); !p.empty() && p != p.parent_path(); p = p.parent_path())
-        if (fs::exists(p / "pipeline/photo_points.py")) { S.root = p.string(); break; }
+    S.root = cc::platform::projectRoot().string();
     return S.root;
 }
 
@@ -129,7 +126,7 @@ static bool load(const std::string& dir) {
         std::ifstream f(fs::path(dir) / "alignment.json");
         al = nlohmann::json::parse(f);
     } catch (...) { S.status = "No alignment.json in " + dir + " - run Detect"; return false; }
-    const std::string refDir = (fs::path(projectRoot()) / "assets/ui/photo_ref").string();
+    const std::string refDir = cc::assets::resolve("ui/photo_ref").string();
     nlohmann::json rj;
     try { std::ifstream f(fs::path(refDir) / "ref_points.json"); rj = nlohmann::json::parse(f); } catch (...) {}
     for (auto& [name, e] : rj.items()) {
@@ -218,28 +215,31 @@ static void save() {
     S.status = "Saved";
 }
 
-static std::string python() {   // repo-local .venv, then a venv next to the checkout, then the system python
-    for (const fs::path& venv : {fs::path(projectRoot()) / ".venv/bin/python", fs::path(projectRoot()).parent_path() / "venv/bin/python"})
-        if (fs::exists(venv)) return venv.string();
-    return std::string("python3");
-}
 
 // background: parsing + MediaPipe for every given photo, then alignment points (keeps edited points)
 static void detect() {
     if (S.busy.load()) return;
     std::string dir = S.dir.empty() ? (fs::path(projectRoot()) / "artifacts/photo_ws/obs").string() : S.dir;
-    std::string args;
+    std::vector<std::string> views;   // "front=<path>" ... (one argv entry each: no shell quoting)
     for (int i = 0; i < 4; ++i)
-        if (S.paths[i][0] && fs::exists(S.paths[i])) args += std::string(" ") + kViewNames[i] + "=\"" + S.paths[i] + "\"";
-    if (args.empty()) { S.status = "Choose at least the front photo"; return; }
+        if (S.paths[i][0] && fs::exists(S.paths[i])) views.push_back(std::string(kViewNames[i]) + "=" + S.paths[i]);
+    if (views.empty()) { S.status = "Choose at least the front photo"; return; }
     S.busy = 1;
     S.status = "Detecting landmarks and segmenting views...";
-    const std::string py = python(), root = projectRoot();
     S.worker = std::thread([=]() {
         fs::create_directories(dir);
-        const std::string c1 = "MPLCONFIGDIR=/tmp \"" + py + "\" \"" + root + "/pipeline/prepare_photo_views.py\" \"" + dir + "\"" + args + " > \"" + dir + "/prep.log\" 2>&1";
-        const std::string c2 = "\"" + py + "\" \"" + root + "/pipeline/photo_points.py\" \"" + dir + "\" > \"" + dir + "/points.log\" 2>&1";
-        const int rc = std::system(c1.c_str()) == 0 ? std::system(c2.c_str()) : -1;
+        const fs::path root = cc::platform::projectRoot();
+        auto step = [&](const char* script, std::vector<std::string> args, const char* log) {
+            cc::platform::ProcessSpec ps;
+            ps.program = cc::platform::pythonExecutable(root);
+            ps.args = {cc::platform::toUtf8(root / "pipeline" / script), dir};
+            ps.args.insert(ps.args.end(), args.begin(), args.end());
+            ps.workingDir = root;
+            ps.env = {{"MPLCONFIGDIR", cc::platform::toUtf8(fs::temp_directory_path())}, {"PYTHONUTF8", "1"}};
+            ps.outputLog = fs::path(dir) / log;
+            return cc::platform::runProcess(ps);
+        };
+        const int rc = step("prepare_photo_views.py", views, "prep.log") == 0 ? step("photo_points.py", {}, "points.log") : -1;
         S.dir = dir;
         S.status = rc == 0 ? "Detection finished" : "Detection failed (see " + dir + "/prep.log)";
         S.reload = true;

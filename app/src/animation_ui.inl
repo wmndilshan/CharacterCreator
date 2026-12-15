@@ -575,13 +575,8 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                             ImGui::TextColored(kColAccent, "Extracting MediaPipe poses...");
                         } else if (ImGui::Button("Import Video (MediaPipe)##mgImpVid", ImVec2(-1, 0)) && ui.mgVideoPath[0]) {
                             std::string vp = ui.mgVideoPath;
-                            std::string outG = bd.assetDir() + "/imported_mp_graph.json";
                             sVidBusy = true;
-                            sVidFut = std::async(std::launch::async, [vp, outG]() -> std::string {
-                                std::string cmd = "python3 pipeline/video_to_motion_graph.py \"" + vp + "\" --out-graph \"" + outG + "\" >/tmp/fb_mp_import.log 2>&1";
-                                int rc = std::system(cmd.c_str());
-                                return rc == 0 ? outG : std::string();
-                            });
+                            sVidFut = std::async(std::launch::async, [vp]() -> std::string { return cc::app::importVideoMotionGraph(vp); });
                         }
                         ImGui::SetNextItemWidth(-1);
                         ImGui::InputTextWithHint("##mgJsonPath", "Graph file (.fbmg.json)", ui.mgGraphPath, sizeof(ui.mgGraphPath));

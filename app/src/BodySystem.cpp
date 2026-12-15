@@ -636,6 +636,7 @@ void BodySystem::rebuildBodyCollider() {
     bc->enableArmSideQueries(0.0f);
     bc->setQueryMargin(0.025f);
     bodyCollider_ = std::move(bc);
+    bodyColliderFresh_ = true;
 }
 
 void BodySystem::rebuildIndexBuffer() {
@@ -916,6 +917,9 @@ void BodySystem::poseNow() {
                                         posed_.pos[size_t(v) * 3 + 2] - headAlign_.z);
         }
         bodyCollider_->update(wv);
+        // A freshly built collider starts from the rest (T) pose. Its first update must not read as body motion,
+        // or contact friction drags the cloth along a sweep that never happened (arms T -> A in one step).
+        if (bodyColliderFresh_) { bodyCollider_->snapToCurrent(); bodyColliderFresh_ = false; }
     }
     if (wearables_) {
         wearables_->updatePose(R, rootOffset_, posed_.pos, headAlign_, 1.0f / 60.0f, true);
@@ -2783,6 +2787,9 @@ void BodySystem::stepCloth(double dt) {
     if (useBvh && !handledByLiveSim) {
         lastBodyPenFrac_ = totPenVerts ? float(totPen) / float(totPenVerts) : 0.0f;
         lastBodyMaxDepthMm_ = maxPenMm;
+        // This step has consumed the body motion since the last pose update. Until the next update the body is
+        // static, so friction must not see that motion again (the live clo3d path does the same with liveCollider_).
+        bodyCollider_->snapToCurrent();
     }
     lastClothMs = msSince(t0);
 }

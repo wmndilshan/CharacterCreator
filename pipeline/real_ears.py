@@ -29,7 +29,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cc_paths import EAR_RESEARCH_SRC   # noqa: E402
+from cc_paths import EAR_RESEARCH_SRC, asset   # noqa: E402
 if not EAR_RESEARCH_SRC.is_dir():
     sys.exit(f"real_ears: ear research code not found at {EAR_RESEARCH_SRC} (set CC_EAR_RESEARCH_SRC); FLAME ears are kept")
 sys.path.insert(0, str(EAR_RESEARCH_SRC))
@@ -141,7 +141,7 @@ def main():
     # "attachment-loop vertices lie outside the replaced skin region"). The attacher reads only fl.masks[side_ear] and
     # em.a: give it the studio head's full auricle (regions json 'Ear') with `a` interpolated from the nearest FLAME
     # ear vertices. The research code itself is untouched.
-    regions = json.loads((Path(__file__).resolve().parents[1] / "assets/heads/neutral_studio_regions.json").read_text())
+    regions = json.loads(asset("heads/neutral_studio_regions.json").read_text())
     vr = np.asarray(regions["vertex_region"])
     ear_reg = vr == regions["names"].index("Ear")
     orig_weights = s4.flame_ear_weights

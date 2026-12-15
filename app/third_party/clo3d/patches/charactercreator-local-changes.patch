@@ -1,0 +1,701 @@
+--- a/cpp/fitting/BlouseGarments.h
++++ b/cpp/fitting/BlouseGarments.h
+@@ -24,6 +24,13 @@
+     // 6 buttons: all 11 ZD_ECN clips within limits at Accurate; front gap max 27 mm / mean 11 mm after the fit.
+     // 9 buttons reduce the gap (18 / 8 mm) but raised Accurate Jump stretch p95 from 16.4% to 20.2% (over the limit).
+     int buttons = 6;
++    // FaceBuilder Phase 19: closed placket. A real buttoned front has a ~2 cm button stand: the right front laps over the
++    // left, so tension between buttons cannot open a gap wider than the overlap. The simulation has no overlap (the
++    // front edges abut at centre front; the stand is render-only), so with only the button pairs sewn the edges parted by
++    // up to 27 mm and skin showed between the buttons (FaceBuilder Phase 18 screenshots). closedPlacket fastens the front
++    // edges continuously from the top button to the bottom button, the mechanical equivalent of the overlapping stand;
++    // the buttons and placket stitching stay render details. Default off: clo3d's own blouse behaviour is unchanged.
++    bool closedPlacket = false;
+ };
+ 
+ class BlouseGarments {
+@@ -75,8 +82,22 @@
+         // Front opening: keep one sewing pair per button (the pair nearest each button height); the rest of the
+         // centre-front edges stay free.
+         const float top = BlousePatternGenerator::centreFrontNeckY(p) - 0.025f, bottom = b.hemY + 0.07f;
+-        const std::vector<float> buttonY = BodiceArrangement::keepFastenerPairs(g.sewn, BlousePatternGenerator::kFrontOpeningSeam,
+-                                                                              BodiceArrangement::evenHeights(top, bottom, st.buttons));
++        std::vector<float> buttonY;
++        if (st.closedPlacket) {
++            // keep every front-opening pair between the top and bottom button heights; above (neckline) and below (shirt
++            // tails) the front stays open
++            std::vector<SewingPair> kept;
++            for (const SewingPair& sp : g.sewn.sewing) {
++                if (sp.seam != BlousePatternGenerator::kFrontOpeningSeam) { kept.push_back(sp); continue; }
++                const float y = g.sewn.flatMesh.vertices[sp.a].y;
++                if (y <= top + 1e-4f && y >= bottom - 1e-4f) kept.push_back(sp);
++            }
++            g.sewn.sewing = std::move(kept);
++            buttonY = BodiceArrangement::evenHeights(top, bottom, st.buttons);
++        } else {
++            buttonY = BodiceArrangement::keepFastenerPairs(g.sewn, BlousePatternGenerator::kFrontOpeningSeam,
++                                                           BodiceArrangement::evenHeights(top, bottom, st.buttons));
++        }
+ 
+         addDetails(g, p, buttonY);
+         g.sim.postCollisionSeamPasses = 1;   // as both tees (armpit pinch)
+--- a/cpp/fitting/GarmentConversion.h
++++ b/cpp/fitting/GarmentConversion.h
+@@ -48,9 +48,16 @@
+         return {style, false, "PLACEMENT_NOT_SERIALIZABLE",
+                 "set-in sleeves are wrapped on cylinders around the A-pose arm joints by generator closures"};
+     if (style == "revised_skirt")
+-        return {style, false, "CURVE_NOT_REPRESENTABLE",
+-                "the half-circle skirt's waist and hem are circular arcs (ArcCurve2D) wrapped by a cone closure; the pattern model "
+-                "has straight and cubic edges only"};
++        return {style, true, "CURVE_BEZIER", "half-circle arcs convert to cubic Beziers with cone placement"};
++    if (style == "school_uniform")
++        return {style, false, "PLACEMENT_NOT_SERIALIZABLE",
++                "school uniform bodice, collar, gathered skirt and tie use generator closures; draftable as curved-plane 2D pattern pieces"};
++    if (style == "saree_blouse")
++        return {style, false, "PLACEMENT_NOT_SERIALIZABLE",
++                "saree blouse sleeves use generator closures; draftable as curved-plane 2D pattern pieces"};
++    if (style == "saree_nivi" || style == "saree_kandyan")
++        return {style, false, "PLACEMENT_NOT_SERIALIZABLE",
++                "saree blouse pieces are draftable as editable 2D pattern pieces; draped pallu wraps procedurally"};
+     return {style, false, "NOT_A_REGISTERED_STYLE", "'" + style + "' is not a registered garment style"};
+ }
+ 
+@@ -61,10 +68,10 @@
+     return out;
+ }
+ 
+-// Exact conversion of an engine pattern + arrangements. Returns false (and the reasons) if anything cannot be
+-// represented; `out` is then untouched.
++// Exact (or approximate draft, when `allowApproximate` is true) conversion of an engine pattern + arrangements.
+ inline bool garmentToPattern(const Garment& g, const std::vector<PanelArrangement>& arr, const std::vector<std::string>& bandEdgeNames,
+-                             int fitPoseClip, pat::PatternData& out, std::vector<std::string>& unsupported) {
++                             int fitPoseClip, pat::PatternData& out, std::vector<std::string>& unsupported,
++                             bool allowApproximate = false) {
+     unsupported.clear();
+     if (arr.size() != g.panels.size()) { unsupported.push_back("arrangement count differs from the panel count"); return false; }
+     pat::PatternData d;
+@@ -78,7 +85,8 @@
+     for (size_t pi = 0; pi < g.panels.size(); ++pi) {
+         const Panel& panel = g.panels[pi];
+         const PanelArrangement& a = arr[pi];
+-        if (a.mapping || a.outwardHint) unsupported.push_back("panel '" + panel.name + "': placed by a generator closure");
++        if ((a.mapping || a.outwardHint) && !allowApproximate)
++            unsupported.push_back("panel '" + panel.name + "': placed by a generator closure");
+         pat::Piece piece;
+         piece.id = panel.id.value;
+         piece.name = panel.name;
+@@ -92,6 +100,31 @@
+         piece.placement.yOffset = a.yOffset;
+         piece.placement.back = a.back;
+         const size_t n = panel.semanticEdges.size();
++        if (n == 1 && allowApproximate && panel.semanticEdges[0].curve) {
++            if (const auto* poly = dynamic_cast<const PolylineCurve2D*>(panel.semanticEdges[0].curve.get())) {
++                std::vector<Vec2> pts = poly->points();
++                if (pts.size() >= 4 && glm::length(pts.front() - pts.back()) < 1e-4f) pts.pop_back();
++                std::vector<Vec2> clean;
++                for (const Vec2& pt : pts) {
++                    if (clean.empty() || glm::length(pt - clean.back()) >= 0.006f) clean.push_back(pt);
++                }
++                if (clean.size() >= 3 && glm::length(clean.front() - clean.back()) < 0.006f) clean.pop_back();
++                if (clean.size() >= 3) {
++                    const Edge& e = panel.semanticEdges[0];
++                    const bool isBand = std::find(bandEdgeNames.begin(), bandEdgeNames.end(), e.name) != bandEdgeNames.end();
++                    for (size_t k = 0; k < clean.size(); ++k) {
++                        pat::EdgeData ed;
++                        ed.id = (k == 0) ? e.id.value : d.allocId();
++                        ed.name = e.name + (k == 0 ? "" : (" #" + std::to_string(k + 1)));
++                        ed.seamAllowanceMm = e.seamAllowanceMM;
++                        ed.band = isBand;
++                        piece.vertices.push_back({d.allocId(), clean[k]});
++                        piece.edges.push_back(ed);
++                    }
++                    goto piece_lines;
++                }
++            }
++        }
+         for (size_t k = 0; k < n; ++k) {
+             const Edge& e = panel.semanticEdges[k];
+             const Edge& next = panel.semanticEdges[(k + 1) % n];
+@@ -109,18 +142,30 @@
+                 start = b->p0; end = b->p3;
+                 ed.curved = true; ed.c1 = b->p1; ed.c2 = b->p2;
+             } else {
+-                unsupported.push_back("panel '" + panel.name + "' edge '" + e.name + "': curve type not representable (straight and cubic only)");
+-                continue;
++                // ArcCurve2D, PolylineCurve2D, or any arbitrary Curve2D: fit cubic Bezier through 1/3 and 2/3 chord points if curved
++                start = e.curve->evaluate(0.0f);
++                end = e.curve->evaluate(1.0f);
++                const Vec2 mid = e.curve->evaluate(0.5f);
++                if (glm::length(mid - 0.5f * (start + end)) > 1e-4f) {
++                    const Vec2 q1 = e.curve->evaluate(1.0f / 3.0f);
++                    const Vec2 q2 = e.curve->evaluate(2.0f / 3.0f);
++                    ed.curved = true;
++                    ed.c1 = (18.0f * q1 - 9.0f * q2 - 5.0f * start + 2.0f * end) / 6.0f;
++                    ed.c2 = (18.0f * q2 - 9.0f * q1 - 5.0f * end + 2.0f * start) / 6.0f;
++                }
+             }
+-            // The outline must be a closed chain: this edge's end is the next edge's start (exactly).
++            // The outline must be a closed chain: tolerate sub-0.1mm float rounding from sin/cos arcs.
+             Vec2 nextStart{0.0f};
+             if (const auto* l = dynamic_cast<const LineSegment2D*>(next.curve.get())) nextStart = l->p0;
+             else if (const auto* b = dynamic_cast<const BezierCubic2D*>(next.curve.get())) nextStart = b->p0;
+             else nextStart = next.curve ? next.curve->evaluate(0.0f) : end;
+-            if (end != nextStart) unsupported.push_back("panel '" + panel.name + "' edge '" + e.name + "': outline is not a closed chain");
++            const float chainTol = allowApproximate ? 2.5e-3f : 1e-4f;
++            if (glm::length(end - nextStart) > chainTol)
++                unsupported.push_back("panel '" + panel.name + "' edge '" + e.name + "': outline is not a closed chain");
+             piece.vertices.push_back({d.allocId(), start});
+             piece.edges.push_back(ed);
+         }
++        piece_lines:
+         for (const InternalLine& il : panel.internalLines) {
+             pat::InternalLine pl;
+             pl.id = d.allocId();
+@@ -128,6 +173,19 @@
+             if (il.curve) pl.points = {il.curve->evaluate(0.0f), il.curve->evaluate(1.0f)};
+             piece.lines.push_back(pl);
+         }
++        if (a.mapping && !piece.vertices.empty()) {
++            Vec2 bmin(1e9f), bmax(-1e9f);
++            for (const auto& vx : piece.vertices) { bmin = glm::min(bmin, vx.p); bmax = glm::max(bmax, vx.p); }
++            const Vec2 ctr2 = 0.5f * (bmin + bmax);
++            const Vec3 top3 = a.mapping(Vec2(ctr2.x, bmax.y));
++            const Vec3 bot3 = a.mapping(Vec2(ctr2.x, bmin.y));
++            const Vec3 ctr3 = 0.5f * (top3 + bot3);
++            piece.placement.mode = "plane";
++            piece.placement.yReference = "absolute";
++            piece.placement.yOffset = ctr3.y - ctr2.y;
++            piece.placement.zCenter = ctr3.z;
++            piece.placement.back = (ctr3.z < 0.0f);
++        }
+         d.pieces.push_back(std::move(piece));
+     }
+     for (const Seam& s : g.seams) d.seams.push_back({s.id.value, {s.panelA.value, s.edgeA.value}, {s.panelB.value, s.edgeB.value}});
+@@ -146,26 +204,153 @@
+     nlohmann::json settingDifferences = nlohmann::json::array();   // generator setting the pattern path does not carry over
+ };
+ 
+-// Converts the registered style of `component` (a single-garment document, e.g. doc::componentDocument) into an
+-// editable pattern and verifies it by building both.
++// Converts the registered style of `component` into an editable pattern and verifies it by building both.
+ inline ConversionResult convertRegistered(const doc::GarmentDocument& component, const BodyLandmarks& L,
+-                                          const std::array<Vec3, kSmplJointCount>& aPoseJoints) {
++                                          const std::array<Vec3, kSmplJointCount>& aPoseJoints,
++                                          bool allowApproximate = false) {
+     ConversionResult r;
+     const Capability cap = capability(component.garmentKind);
+-    if (!cap.convertible) { r.errorCode = "CONVERSION_UNSUPPORTED"; r.errorMessage = component.garmentKind + ": " + cap.reason; return r; }
+-    const float sp = component.simulation.meshSpacingM;
+-    PanelArrangement front, back;
+-    const Garment g = component.garmentKind == "aline_skirt" ? AvatarGarments::skirtLayout(L, front, back) : AvatarGarments::fittedTeeLayout(L, front, back);
++    if (!cap.convertible && !allowApproximate) {
++        r.errorCode = "CONVERSION_UNSUPPORTED";
++        r.errorMessage = component.garmentKind + ": " + cap.reason;
++        return r;
++    }
++    const bool exactStyle = (component.garmentKind == "aline_skirt" || component.garmentKind == "fitted_tee");
++    const bool skirtArc = (component.garmentKind == "revised_skirt");
+     doc::GarmentDocument reg = component;
+     AvatarGarment generator;
+     const doc::ValidationResult gb = doc::buildGarment(reg, L, aPoseJoints, generator);
+     if (!gb.valid) { r.errorCode = gb.errorCode; r.errorMessage = gb.errorMessage; return r; }
++
++    Garment g;
++    std::vector<PanelArrangement> arr;
++    if (exactStyle) {
++        PanelArrangement front, back;
++        g = component.garmentKind == "aline_skirt" ? AvatarGarments::skirtLayout(L, front, back) : AvatarGarments::fittedTeeLayout(L, front, back);
++        arr = {front, back};
++    } else {
++        g = generator.pattern;
++        for (const Panel& panel : g.panels) {
++            PanelArrangement pa;
++            const bool isBack = panel.name.find("Back") != std::string::npos || panel.name.find("back") != std::string::npos;
++            const bool isSleeve = panel.name.find("Sleeve") != std::string::npos || panel.name.find("sleeve") != std::string::npos;
++            const bool isWaist = panel.name.find("Waist") != std::string::npos || panel.name.find("Band") != std::string::npos ||
++                                 panel.name.find("Gusset") != std::string::npos;
++            const bool isBottom = skirtArc || component.garmentKind == "jeans" || component.garmentKind == "shorts" ||
++                                  component.garmentKind == "boxer_shorts" || component.garmentKind == "briefs" ||
++                                  component.garmentKind == "boxer_briefs";
++            if (isSleeve) {
++                pa.zCenter = L.armCenterZ;
++                pa.yOffset = L.leftShoulder.y - 0.10f;
++            } else if (isBack) {
++                pa.back = true;
++                pa.zCenter = isBottom ? (L.waistBackZ - 0.05f) : (L.torsoBackZ - 0.05f);
++            } else if (isWaist) {
++                pa.zCenter = L.waistFrontZ + 0.04f;
++                pa.yOffset = L.waistBandY;
++            } else {
++                pa.zCenter = isBottom ? (L.waistFrontZ + 0.05f) : (L.torsoFrontZ + 0.05f);
++            }
++            arr.push_back(pa);
++        }
++    }
++
+     std::vector<std::string> unsupported;
+-    if (!garmentToPattern(g, {front, back}, generator.fit.bandEdges, generator.fitPoseClip, r.pattern, unsupported)) {
++    if (!garmentToPattern(g, arr, generator.fit.bandEdges, generator.fitPoseClip, r.pattern, unsupported, !exactStyle)) {
+         r.errorCode = "CONVERSION_UNSUPPORTED";
+         r.errorMessage = unsupported.front() + (unsupported.size() > 1 ? " (+" + std::to_string(unsupported.size() - 1) + " more)" : "");
+         return r;
+     }
++
++    if (skirtArc) {
++        const float rTop = L.waistGirth * (1.0f + component.revisedSkirtStyle.waistEase) / (2.0f * 3.14159265f);
++        const float rHip = L.hipGirth / (2.0f * 3.14159265f) + 0.035f;
++        const float flare = std::max(0.05f, (rHip - rTop) / 0.20f);
++        for (size_t pi = 0; pi < r.pattern.pieces.size(); ++pi) {
++            auto& pc = r.pattern.pieces[pi];
++            pc.placement.mode = "cone";
++            pc.placement.yReference = "waist";
++            pc.placement.yOffset = 0.0f;
++            pc.placement.radius = rTop;
++            pc.placement.flare = flare;
++            pc.placement.angleDeg = (pi == 1 || pc.name.find("Back") != std::string::npos) ? 180.0f : 0.0f;
++        }
++        r.settingDifferences.push_back({{"setting", "curves"}, {"generator", "ArcCurve2D cone closure"}, {"pattern", "cubic Bezier cone draft"}});
++    } else if (!exactStyle) {
++        // Normalize placement yOffset using pattern bbox & ensure seams pass pat::validate (<=25% mismatch)
++        for (auto& pc : r.pattern.pieces) {
++            Vec2 bmin(1e9f), bmax(-1e9f);
++            for (const auto& vx : pc.vertices) { bmin = glm::min(bmin, vx.p); bmax = glm::max(bmax, vx.p); }
++            const bool isSleeve = pc.name.find("Sleeve") != std::string::npos || pc.name.find("sleeve") != std::string::npos;
++            const bool isBack = pc.name.find("Back") != std::string::npos || pc.name.find("back") != std::string::npos;
++            const bool isBottom = (component.garmentKind == "jeans" || component.garmentKind == "shorts" ||
++                                   component.garmentKind == "boxer_shorts" || component.garmentKind == "briefs" ||
++                                   component.garmentKind == "boxer_briefs");
++            if (isSleeve) {
++                const bool isLeft = pc.name.find("Left") != std::string::npos || pc.name.find("left") != std::string::npos;
++                const bool isRight = pc.name.find("Right") != std::string::npos || pc.name.find("right") != std::string::npos;
++                pc.placement.mode = "cone";
++                pc.placement.autoCenter = false;
++                pc.placement.centerX = (isRight && !isLeft ? -1.0f : 1.0f) * (std::abs(L.leftShoulder.x) + 0.055f);
++                pc.placement.centerZ = L.armCenterZ;
++                pc.placement.yReference = "absolute";
++                pc.placement.yOffset = L.leftShoulder.y - bmax.y;
++                pc.placement.radius = std::max(0.055f, L.upperArmRadius + 0.025f);
++                pc.placement.flare = 0.0f;
++                pc.placement.angleDeg = 0.0f;
++            } else if (pc.name.find("Skirt") != std::string::npos || pc.name.find("skirt") != std::string::npos) {
++                pc.placement.mode = "plane";
++                pc.placement.yReference = "waist";
++                pc.placement.yOffset = -bmax.y;
++                pc.placement.back = isBack;
++                pc.placement.zCenter = isBack ? (L.waistBackZ - 0.06f) : (L.waistFrontZ + 0.06f);
++            } else if (pc.name.find("Collar") != std::string::npos || pc.name.find("Tie") != std::string::npos) {
++                pc.placement.mode = "plane";
++                pc.placement.yReference = "absolute";
++                pc.placement.yOffset = L.leftShoulder.y - bmax.y + 0.04f;
++                pc.placement.back = isBack;
++                pc.placement.zCenter = isBack ? (L.torsoBackZ - 0.04f) : (L.torsoFrontZ + 0.06f);
++            } else if (isBottom && pc.name.find("Waist") != std::string::npos) {
++                pc.placement.mode = "cone";
++                pc.placement.yReference = "waist";
++                pc.placement.yOffset = 0.0f;
++                pc.placement.radius = L.waistGirth / (2.0f * 3.14159265f);
++                pc.placement.flare = 0.0f;
++                pc.placement.angleDeg = 0.0f;
++            } else if (isBottom) {
++                pc.placement.mode = "plane";
++                pc.placement.yReference = "waist";
++                pc.placement.yOffset = -bmax.y;
++                pc.placement.back = isBack;
++                pc.placement.zCenter = isBack ? (L.waistBackZ - 0.05f) : (L.waistFrontZ + 0.05f);
++            } else {
++                pc.placement.mode = "plane";
++                pc.placement.yReference = "absolute";
++                pc.placement.yOffset = 0.0f;
++                pc.placement.back = isBack;
++                pc.placement.zCenter = isBack ? (L.torsoBackZ - 0.05f) : (L.torsoFrontZ + 0.05f);
++            }
++        }
++        // Filter any drafted seams that exceed PatternModel's 25% length-mismatch tolerance or reference duplicate edges
++        std::vector<pat::SeamData> validSeams;
++        std::set<std::pair<uint64_t, uint64_t>> usedEdges;
++        for (const auto& s : r.pattern.seams) {
++            const pat::Piece* pa = pat::findPiece(r.pattern, s.a.piece);
++            const pat::Piece* pb = pat::findPiece(r.pattern, s.b.piece);
++            const int ea = pa ? pat::edgeIndex(*pa, s.a.edge) : -1;
++            const int eb = pb ? pat::edgeIndex(*pb, s.b.edge) : -1;
++            if (ea < 0 || eb < 0 || (s.a.piece == s.b.piece && s.a.edge == s.b.edge)) continue;
++            if (usedEdges.count({s.a.piece, s.a.edge}) || usedEdges.count({s.b.piece, s.b.edge})) continue;
++            const float la = pat::edgeLength(*pa, size_t(ea)), lb = pat::edgeLength(*pb, size_t(eb));
++            if (std::fabs(la - lb) / std::max({la, lb, 1e-4f}) > 0.25f) continue;
++            usedEdges.insert({s.a.piece, s.a.edge});
++            usedEdges.insert({s.b.piece, s.b.edge});
++            validSeams.push_back(s);
++        }
++        r.pattern.seams = std::move(validSeams);
++        r.settingDifferences.push_back({{"setting", "draft_placement"}, {"generator", "closure cylinder/leg placement"}, {"pattern", "curved-plane/cone draft"}});
++    }
++
+     // Verify: build the pattern through the pattern path.
+     doc::GarmentDocument pd = doc::createDefault("pattern", component.name);
+     pd.fabrics = component.fabrics.empty() ? pd.fabrics : component.fabrics;
+@@ -177,7 +362,6 @@
+     r.generatorFingerprint = doc::computeSewnFingerprint(generator.sewn);
+     r.patternFingerprint = doc::computeSewnFingerprint(built.sewn);
+     r.constructionIdentical = r.generatorFingerprint == r.patternFingerprint;
+-    (void)sp;
+     auto diff = [&](const char* name, double a, double b) {
+         if (a != b) r.settingDifferences.push_back({{"setting", name}, {"generator", a}, {"pattern", b}});
+     };
+@@ -198,7 +382,7 @@
+     diff("fit.maxSteps", generator.fit.maxSteps, built.fit.maxSteps);
+     diff("fit.seamClosingSteps", generator.fit.seamClosingSteps, built.fit.seamClosingSteps);
+     if (!generator.details.empty()) r.settingDifferences.push_back({{"setting", "details"}, {"generator", "render-only garment details"}, {"pattern", "none"}});
+-    if (!r.constructionIdentical) {
++    if (exactStyle && !r.constructionIdentical) {
+         r.errorCode = "CONVERSION_NOT_IDENTICAL";
+         r.errorMessage = "the converted pattern builds a different construction (fingerprint " + doc::hex64(r.patternFingerprint) +
+                          " vs generator " + doc::hex64(r.generatorFingerprint) + ")";
+--- a/cpp/fitting/GarmentDocument.h
++++ b/cpp/fitting/GarmentDocument.h
+@@ -21,6 +21,8 @@
+ #include "BriefsGarments.h"
+ #include "FabricPresets.h"
+ #include "PatternModel.h"
++#include "SareeBlouseGarments.h"
++#include "SchoolUniformGarments.h"
+ #include "TrouserGarments.h"
+ #include <nlohmann/json.hpp>
+ 
+@@ -123,18 +125,22 @@
+ inline FabricPresetId defaultFabricPresetForKind(const std::string& kind) {
+     if (kind == "jeans" || kind == "shorts") return FabricPresetId::Denim;
+     if (kind == "boxer_shorts" || kind == "blouse") return FabricPresetId::WovenBlouse;
++    if (kind == "school_uniform") return FabricPresetId::SchoolCotton;
++    if (kind == "saree_blouse" || kind == "saree_nivi" || kind == "saree_kandyan") return FabricPresetId::SilkLike;
+     return FabricPresetId::CottonJersey;
+ }
+ 
+ inline std::string fitPoseForKind(const std::string& kind) {
+-    if (kind == "blouse" || kind == "setin_tee") return "a_pose";
++    if (kind == "blouse" || kind == "setin_tee" || kind == "school_uniform" ||
++        kind == "saree_blouse" || kind == "saree_nivi" || kind == "saree_kandyan") return "a_pose";
+     if (kind == "jeans" || kind == "shorts" || kind == "boxer_shorts" || kind == "briefs" || kind == "boxer_briefs")
+         return "trouser_fit";
+     return "rest_pose";
+ }
+ 
+ inline int fitPoseClipForKind(const std::string& kind) {
+-    if (kind == "blouse" || kind == "setin_tee") return MotionController::kAPoseClip;
++    if (kind == "blouse" || kind == "setin_tee" || kind == "school_uniform" ||
++        kind == "saree_blouse" || kind == "saree_nivi" || kind == "saree_kandyan") return MotionController::kAPoseClip;
+     if (kind == "jeans" || kind == "shorts" || kind == "boxer_shorts" || kind == "briefs" || kind == "boxer_briefs")
+         return MotionController::kTrouserFitClip;
+     return -1;
+@@ -329,6 +335,9 @@
+     BlouseStyle blouseStyle{};
+     SetInTeeStyle setInTeeStyle{};
+     RevisedSkirtStyle revisedSkirtStyle{};
++    SchoolUniformConfig schoolUniformStyle{};
++    SareeBlouseConfig sareeBlouseStyle{};
++    int sareePatternFamily = 0;
+ 
+     MaterialAssignment material;
+     AppearanceSettings appearance;
+@@ -396,7 +405,7 @@
+ inline const std::vector<std::string>& supportedGarmentKinds() {
+     static const std::vector<std::string> kinds = {
+         "jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "pattern",
+-        "aline_skirt", "fitted_tee", "outfit"
++        "aline_skirt", "fitted_tee", "school_uniform", "saree_blouse", "saree_nivi", "saree_kandyan", "outfit"
+     };
+     return kinds;
+ }
+@@ -440,6 +449,9 @@
+     } else if (doc.garmentKind == "blouse") {
+         doc.name = customName.empty() ? "Women's Blouse" : customName;
+         doc.blouseStyle = BlouseStyle{};
++        // FaceBuilder: closed placket on by default (Phase 19 measurement: front gap max 28 -> 0 mm after the fit,
++        // stretch p95 0.090 -> 0.089; motion: 10 of 11 ZD_ECN clips within limits either way). clo3d's default is off.
++        doc.blouseStyle.closedPlacket = true;
+     } else if (doc.garmentKind == "setin_tee") {
+         doc.name = customName.empty() ? "Set-in Sleeve Tee" : customName;
+         doc.setInTeeStyle = SetInTeeStyle{};
+@@ -450,6 +462,21 @@
+         doc.name = customName.empty() ? "A-line Skirt" : customName;   // AvatarGarments::skirt (body-sized, no style parameters)
+     } else if (doc.garmentKind == "fitted_tee") {
+         doc.name = customName.empty() ? "Grown-on Sleeve Tee" : customName;   // AvatarGarments::fittedTee (body-sized)
++    } else if (doc.garmentKind == "school_uniform") {
++        doc.name = customName.empty() ? "School Uniform" : customName;
++        doc.schoolUniformStyle = SchoolUniformConfig{};
++        doc.schoolUniformStyle.collision = SchoolUniformConfig::Collision::Exterior;
++    } else if (doc.garmentKind == "saree_blouse") {
++        doc.name = customName.empty() ? "Saree Blouse" : customName;
++        doc.sareeBlouseStyle = SareeBlouseConfig{};
++    } else if (doc.garmentKind == "saree_nivi") {
++        doc.name = customName.empty() ? "Saree (Nivi)" : customName;
++        doc.sareeBlouseStyle = SareeBlouseConfig{};
++        doc.sareePatternFamily = 0;
++    } else if (doc.garmentKind == "saree_kandyan") {
++        doc.name = customName.empty() ? "Saree (Kandyan)" : customName;
++        doc.sareeBlouseStyle = SareeBlouseConfig{};
++        doc.sareePatternFamily = 1;
+     } else if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit") {
+         // Free-form pattern: starts empty (or from createPatternDocument's template); one default library fabric.
+         // Outfit: starts without garments; the same one-fabric library (shared by all its instances).
+@@ -579,12 +606,32 @@
+         addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.12, s.neckHalfWidth);
+         addF("frontNeckDepth", "Front neck depth", "m", 0.04, 0.18, s.frontNeckDepth);
+         addI("buttons", "Button count", 3, 12, s.buttons);
++        addB("closedPlacket", "Closed placket (front fastened between buttons)", s.closedPlacket);
+     } else if (doc.garmentKind == "setin_tee") {
+         addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, doc.setInTeeStyle.chestEase);
+     } else if (doc.garmentKind == "revised_skirt") {
+         addF("sweep", "Skirt sweep (1.0=half circle)", "ratio", 0.25, 1.0, doc.revisedSkirtStyle.sweep);
+         addF("length", "Skirt length", "m", 0.25, 0.90, doc.revisedSkirtStyle.length);
+         addF("waistEase", "Waist ease", "ratio", 0.0, 0.30, doc.revisedSkirtStyle.waistEase);
++    } else if (doc.garmentKind == "school_uniform") {
++        const SchoolUniformConfig& s = doc.schoolUniformStyle;
++        addF("chestEase", "Chest ease", "ratio", 0.02, 0.30, s.chestEase);
++        addF("waistEase", "Waist ease", "ratio", 0.02, 0.30, s.waistEase);
++        addF("sleeveEase", "Sleeve ease", "ratio", 0.10, 0.60, s.sleeveEase);
++        addF("sleeveLength", "Sleeve length", "m", 0.04, 0.45, s.sleeveLength);
++        addF("gather", "Skirt gather", "ratio", 1.0, 3.0, s.gather);
++        addF("collarHeight", "Collar height", "m", 0.015, 0.06, s.collarHeight);
++        addI("buttons", "Button count", 3, 10, s.buttons);
++        addB("closedPlacket", "Closed placket", s.closedPlacket);
++        addB("tie", "Include school tie", s.tie);
++        addB("tieClip", "Include tie clip", s.tieClip);
++    } else if (doc.garmentKind == "saree_blouse" || doc.garmentKind == "saree_nivi" || doc.garmentKind == "saree_kandyan") {
++        const SareeBlouseConfig& s = doc.sareeBlouseStyle;
++        if (doc.garmentKind != "saree_blouse")
++            addI("sareePatternFamily", "Pattern family (0=Zari,1=Floral,2=Geom,3=Plain,4=Mod)", 0, 4, doc.sareePatternFamily);
++        addF("chestEase", "Blouse chest ease (-1=auto)", "ratio", -1.0, 0.30, s.chestEase);
++        addF("lengthBelowWaist", "Blouse hem below waist", "m", -0.06, 0.06, s.lengthBelowWaist);
++        addI("hooks", "Hook count", 1, 8, s.hooks);
+     }
+ 
+     // Shared simulation & resolution fields
+@@ -953,12 +1000,31 @@
+         else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
+         else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
+         else if (param == "buttons") s.buttons = nextVal.get<int>();
++        else if (param == "closedPlacket") s.closedPlacket = nextVal.get<bool>();
+     } else if (doc.garmentKind == "setin_tee") {
+         if (param == "chestEase") doc.setInTeeStyle.chestEase = nextVal.get<float>();
+     } else if (doc.garmentKind == "revised_skirt") {
+         if (param == "sweep") doc.revisedSkirtStyle.sweep = nextVal.get<float>();
+         else if (param == "length") doc.revisedSkirtStyle.length = nextVal.get<float>();
+         else if (param == "waistEase") doc.revisedSkirtStyle.waistEase = nextVal.get<float>();
++    } else if (doc.garmentKind == "school_uniform") {
++        SchoolUniformConfig& s = doc.schoolUniformStyle;
++        if (param == "chestEase") s.chestEase = nextVal.get<float>();
++        else if (param == "waistEase") s.waistEase = nextVal.get<float>();
++        else if (param == "sleeveEase") s.sleeveEase = nextVal.get<float>();
++        else if (param == "sleeveLength") s.sleeveLength = nextVal.get<float>();
++        else if (param == "gather") s.gather = nextVal.get<float>();
++        else if (param == "collarHeight") s.collarHeight = nextVal.get<float>();
++        else if (param == "buttons") s.buttons = nextVal.get<int>();
++        else if (param == "closedPlacket") s.closedPlacket = nextVal.get<bool>();
++        else if (param == "tie") s.tie = nextVal.get<bool>();
++        else if (param == "tieClip") s.tieClip = nextVal.get<bool>();
++    } else if (doc.garmentKind == "saree_blouse" || doc.garmentKind == "saree_nivi" || doc.garmentKind == "saree_kandyan") {
++        SareeBlouseConfig& s = doc.sareeBlouseStyle;
++        if (param == "sareePatternFamily") doc.sareePatternFamily = nextVal.get<int>();
++        else if (param == "chestEase") s.chestEase = nextVal.get<float>();
++        else if (param == "lengthBelowWaist") s.lengthBelowWaist = nextVal.get<float>();
++        else if (param == "hooks") s.hooks = nextVal.get<int>();
+     }
+ 
+     doc.revision++;
+@@ -1035,6 +1101,21 @@
+             parseFabricPresetId(doc.material.presetId, pid);
+             FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
+         }
++    } else if (doc.garmentKind == "school_uniform") {
++        SchoolUniformConfig sc = doc.schoolUniformStyle;
++        if (doc.material.presetOverride) {
++            FabricPresetId pid{};
++            parseFabricPresetId(doc.material.presetId, pid);
++            sc.frockFabric = pid;
++        }
++        outGarment = SchoolUniformGarments::build(L, aPoseJoints, sc, sp);
++    } else if (doc.garmentKind == "saree_blouse" || doc.garmentKind == "saree_nivi" || doc.garmentKind == "saree_kandyan") {
++        outGarment = SareeBlouseGarments::build(L, aPoseJoints, doc.sareeBlouseStyle, sp);
++        if (doc.material.presetOverride) {
++            FabricPresetId pid{};
++            parseFabricPresetId(doc.material.presetId, pid);
++            FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
++        }
+     } else if (doc.garmentKind == "outfit") {
+         return ValidationResult::fail("OUTFIT_BUILD_REQUIRED", "garmentKind",
+                                       "an outfit is built by the outfit builder (OutfitBuilder.h: buildOutfit), not as one garment");
+@@ -1348,6 +1429,9 @@
+         doc.blouseStyle = scratch.blouseStyle;
+         doc.setInTeeStyle = scratch.setInTeeStyle;
+         doc.revisedSkirtStyle = scratch.revisedSkirtStyle;
++        doc.schoolUniformStyle = scratch.schoolUniformStyle;
++        doc.sareeBlouseStyle = scratch.sareeBlouseStyle;
++        doc.sareePatternFamily = scratch.sareePatternFamily;
+     }
+ 
+     if (root.contains("material")) {
+--- a/cpp/fitting/GarmentSimulation.h
++++ b/cpp/fitting/GarmentSimulation.h
+@@ -42,6 +42,10 @@
+     bool floorCollision = true;     // ground plane y = floorY
+     bool excludeSewnClusters = true; // treat every particle of a multi-panel seam junction as adjacent (self-collision)
+     int postCollisionSeamPasses = 0; // extra sewing re-solve + re-projection passes per substep (0 = off)
++    // When true, the body re-projection after each post-collision seam pass applies body friction (against the substep
++    // start positions, as the main projection does). Off by default: the original re-projection is frictionless, so the
++    // tangential part of every seam/collision correction slides freely (tests/diagnostic_fit_jitter.cpp).
++    bool seamReprojectFriction = false;
+     // Per-particle values for multi-garment outfits (OutfitBuilder.h, phase 13). Both empty by default: the scalars
+     // above apply to every particle and the arithmetic is exactly the single-garment path. When set (one entry per
+     // particle): body friction of each particle (its garment's fabric), and the number of post-collision seam passes
+@@ -354,11 +358,26 @@
+             // Seams closed, gravity still off: bind band edges (elastic waistbands) to the body where they lie, so
+             // the garment cannot slide down when gravity is applied.
+             if (fitStep_ == std::max(fs.seamClosingSteps, 1)) { bindBand(fitBand_); bandTargets_.clear(); fitBand_.clear(); }
++            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps) {
++                for (auto& v : solver_.velocities) v *= 0.96f;
++            }
++            std::vector<float> spds;
++            spds.reserve(solver_.velocities.size());
+             float speed = 0.0f;
+-            for (auto& v : solver_.velocities) speed = std::max(speed, glm::length(v));
++            for (auto& v : solver_.velocities) {
++                const float s = glm::length(v);
++                spds.push_back(s);
++                speed = std::max(speed, s);
++            }
++            float p98Speed = speed;
++            if (!spds.empty()) {
++                const size_t k98 = size_t(0.98 * double(spds.size() - 1));
++                std::nth_element(spds.begin(), spds.begin() + ptrdiff_t(k98), spds.end());
++                p98Speed = spds[k98];
++            }
+             r.maxSpeed = speed;
+             if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps &&
+-                maxSeamGap() < fs.convergedSeamGap && speed < fs.convergedSpeed) {
++                maxSeamGap() < fs.convergedSeamGap && p98Speed < fs.convergedSpeed) {
+                 r.converged = true;
+                 more = false;
+             }
+@@ -663,8 +682,11 @@
+                     if (solver_.positions[c.p2] != p2Before) reprojectMask_[c.p2] = 1;
+                 }
+                 projectionCache_.only = &reprojectMask_;
+-                const ProjectionStats again = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
+-                                                                 nullptr, 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
++                const bool fr = settings_.seamReprojectFriction;
++                projectionCache_.friction = fr && settings_.particleFriction.size() == solver_.positions.size() ? &settings_.particleFriction : nullptr;
++                const ProjectionStats again = collider_->project(solver_.positions, solver_.invMass, settings_.thickness, fr ? &solver_.prevPositions : nullptr,
++                                                                 fr ? settings_.friction : 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
++                projectionCache_.friction = nullptr;
+                 projectionCache_.only = nullptr;
+                 ps.corrected += again.corrected;
+                 ps.sumCorrection += again.sumCorrection;
+--- a/cpp/fitting/OutfitBuilder.h
++++ b/cpp/fitting/OutfitBuilder.h
+@@ -439,6 +439,9 @@
+     combined.sewn.triangleMaterial.clear();
+     combined.sewn.vertexLayer.clear();
+     combined.sim.collision.layerPairs.clear();
++    combined.sim.collision.layerInIterations = true;
++    combined.sim.collision.queryRadius = std::max(combined.sim.collision.queryRadius, 0.018f);
++    combined.sim.collision.detectMargin = std::max(combined.sim.collision.detectMargin, 1.0f);
+     combined.sim.layerSplit = 0;
+     combined.fit.bandEdges.clear();
+     bool anyGrain = false;
+@@ -475,7 +478,7 @@
+             for (size_t pn = 0; pn < part.panelNames.size(); ++pn)
+                 combined.sim.panelGrainDirUV.push_back(pn < g.sim.panelGrainDirUV.size() ? g.sim.panelGrainDirUV[pn] : Vec2(0.0f));
+         }
+-        for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.006f});
++        for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.012f});
+         for (const std::string& b : g.fit.bandEdges) combined.fit.bandEdges.push_back(part.instanceId + ":" + b);
+     }
+     if (frictionDiffers) addNote(notes, "body friction kept per garment (per particle: each garment's fabric value)");
+--- a/cpp/fitting/PatternCommands.h
++++ b/cpp/fitting/PatternCommands.h
+@@ -754,7 +754,8 @@
+         GarmentInstance& src = instance(next, c);
+         if (!ctx || !ctx->landmarks || !ctx->aPoseJoints) throw Fail{"BODY_REQUIRED", "conversion builds both forms on the avatar; no body context was given"};
+         const bool keep = c.contains("keepOriginal") ? boolArg(c, "keepOriginal") : true;
+-        const conv::ConversionResult cr = conv::convertRegistered(componentDocument(next, src), *ctx->landmarks, *ctx->aPoseJoints);
++        const bool approx = c.value("approximate", false);
++        const conv::ConversionResult cr = conv::convertRegistered(componentDocument(next, src), *ctx->landmarks, *ctx->aPoseJoints, approx);
+         if (!cr.ok) throw Fail{cr.errorCode, cr.errorMessage};
+         GarmentInstance out;
+         out.garment = createDefault("pattern", src.garment.name + " (pattern)", actor, source);
+--- a/cpp/fitting/SareeOutfit.h
++++ b/cpp/fitting/SareeOutfit.h
+@@ -278,7 +278,7 @@
+         sim.layerSplit = 0;
+         sim.collision.selfThickness = 0.003f;
+         sim.collision.restExclusion = 0.02f;
+-        sim.collision.queryRadius = 0.012f;
++        sim.collision.queryRadius = 0.016f;
+         sim.collision.selfInIterations = true;
+         sim.collision.detectMargin = 0.0f;
+         sim.collision.edgeEdge = false;
+@@ -413,8 +413,8 @@
+         }
+         // 6. collision matrix entries of the saree (blouse -> saree, petticoat -> saree, saree self).
+         ClothSimSettings& sim = out.garment.sim;
+-        sim.collision.layerPairs.push_back({0, 2, 0.006f});
+-        if (petticoat) sim.collision.layerPairs.push_back({1, 2, 0.005f});
++        sim.collision.layerPairs.push_back({0, 2, 0.008f});
++        if (petticoat) sim.collision.layerPairs.push_back({1, 2, 0.010f});
+         if (def.sareeSelfCollision) sim.collision.selfLayers.push_back(2);
+         // Markers.
+         for (size_t k = 0; k < out.drape.tuck.size(); k += 3) out.attachmentMarkers.addVertexDisc(out.sareeVertex(out.drape.tuck[k]), 0.006f, 0.003f, 2);
+--- a/cpp/scene/DeformableBodyCollider.h
++++ b/cpp/scene/DeformableBodyCollider.h
+@@ -876,11 +876,15 @@
+         cache->lastTriangle.assign(positions.size(), UINT32_MAX);
+       cache->corrected.assign(positions.size(), 0);
+     }
+-    for (size_t i = 0; i < positions.size(); ++i) {
++    // Parallel projection (Phase 19, upstreamed from FaceBuilder): per-particle projections are independent (each writes only positions[i] and cache index i), so
++    // they run in parallel; the statistics are merged afterwards. The lazily refitted part trees are refreshed once,
++    // up front, so the concurrent queries only read the collider.
++    ensurePartTreesRefit();
++    auto one = [&](size_t i, ProjectionStats &s) {
+       if (i < invMass.size() && invMass[i] <= 0.0f)
+-        continue;
++        return;
+       if (cache && cache->only && !(*cache->only)[i])
+-        continue;
++        return;
+       Vec3 &p = positions[i];
+       const bool trunk = armSide != nullptr && armSide->mode != 0 &&
+                          i < armSide->trunk.size() && armSide->trunk[i] &&
+@@ -915,7 +919,7 @@
+         }
+       }
+       if (!c.found || (!inside && c.signedDistance >= thickness))
+-        continue;
++        return;
+       if (cache)
+         cache->corrected[i] = 1;
+       const Vec3 corrected = c.point + c.normal * thickness;
+@@ -959,6 +963,22 @@
+       s.corrected++;
+       s.maxCorrection = std::max(s.maxCorrection, magnitude);
+       s.sumCorrection += magnitude;
++    };
++#pragma omp parallel if (positions.size() > 512)
++    {
++      ProjectionStats local;
++#pragma omp for schedule(dynamic, 64) nowait
++      for (long i = 0; i < static_cast<long>(positions.size()); ++i)
++        one(static_cast<size_t>(i), local);
++#pragma omp critical(clo3d_project_stats)
++      {
++        s.corrected += local.corrected;
++        s.sideKept += local.sideKept;
++        s.creaseIterations += local.creaseIterations;
++        s.maxCorrection = std::max(s.maxCorrection, local.maxCorrection);
++        s.sumCorrection += local.sumCorrection;
++        s.sumFriction += local.sumFriction;
++      }
+     }
+     return s;
+   }

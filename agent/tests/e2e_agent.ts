@@ -12,6 +12,7 @@ import { ScriptedModel, Script, sequence } from "../src/models/scripted.js";
 import { BridgeError } from "../src/bridge/client.js";
 import { ImageProvider } from "../src/image/generate.js";
 import { State } from "../src/graph/agentGraph.js";
+import { projectPython } from "../src/platform.js";
 
 type Check = { name: string; pass: boolean; detail?: unknown };
 type Outcome = { test: string; pass: boolean; checks: Check[]; seconds: number; trace?: unknown; artifacts?: string[]; notes?: string[]; error?: string };
@@ -32,7 +33,7 @@ async function runAgent(ed: Editor, model: ScriptedModel, text: string, approve:
 }
 function pngDiff(a: string, b: string): number {
   // mean absolute RGB difference (0-255) via Python/PIL (independent of the editor)
-  const p = spawnSync("python3", ["-c", `import sys;from PIL import Image,ImageChops,ImageStat;a=Image.open(sys.argv[1]).convert('RGB');b=Image.open(sys.argv[2]).convert('RGB').resize(a.size);print(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3)`, a, b], { encoding: "utf8" });
+  const p = spawnSync(projectPython(REPO_ROOT), ["-c", `import sys;from PIL import Image,ImageChops,ImageStat;a=Image.open(sys.argv[1]).convert('RGB');b=Image.open(sys.argv[2]).convert('RGB').resize(a.size);print(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3)`, a, b], { encoding: "utf8" });
   return Number(p.stdout.trim());
 }
 async function st(ed: Editor) { return (await ed.bridge.call("studio.get_state")).state; }
@@ -99,7 +100,7 @@ const tests: Record<string, () => Promise<Outcome>> = {
       const afterFace = await closeup("B_after_face");
       const d = pngDiff(before, afterFace);
       // hair pixels darker and less red after the pigment change (tools/hair_tone.py: non-backdrop pixels of the top band)
-      const tone = (f: string) => spawnSync("python3", [path.join(REPO_ROOT, "tools/hair_tone.py"), f], { encoding: "utf8" }).stdout.trim().split(" ").map(Number);
+      const tone = (f: string) => spawnSync(projectPython(REPO_ROOT), [path.join(REPO_ROOT, "tools/hair_tone.py"), f], { encoding: "utf8" }).stdout.trim().split(" ").map(Number);
       const [l0, r0] = tone(caps[0]), [l1, r1] = tone(after);
       check(checks, "hair pigment shifts away from auburn after 'dark brown' (hair-pixel redness drops > 40%)", r1 < r0 * 0.6, { default_lob: { lum: l0, red: r0 }, after: { lum: l1, red: r1 } });
       check(checks, "rendered face close-up changed (mean |dRGB| > 1)", d > 1, d);
@@ -206,7 +207,7 @@ const tests: Record<string, () => Promise<Outcome>> = {
       check(checks, "timeline restored", JSON.stringify(re.timeline.tracks) === JSON.stringify(saved.timeline.tracks));
       // exports land in the bundle/exports dir of the first editor; validate independently
       const glbs = s.toolLog.filter((e) => e.name === "project.export_glb").flatMap((e) => e.artifacts ?? []);
-      const val = glbs.map((g) => { const p = spawnSync("python3", [path.join(REPO_ROOT, "pipeline/validate_glb.py"), g], { encoding: "utf8" }); return { file: g, ok: p.status === 0, tail: (p.stdout + p.stderr).slice(-300) }; });
+      const val = glbs.map((g) => { const p = spawnSync(projectPython(REPO_ROOT), [path.join(REPO_ROOT, "pipeline/validate_glb.py"), g], { encoding: "utf8" }); return { file: g, ok: p.status === 0, tail: (p.stdout + p.stderr).slice(-300) }; });
       check(checks, "two GLBs exported and valid", val.length >= 2 && val.every((v) => v.ok), val);
       return { test: "J", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: glbs };
     } finally { if (ed2) await ed2.close(); else await ed.close().catch(() => {}); }

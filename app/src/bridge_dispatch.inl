@@ -187,12 +187,19 @@
             bridgeTrace.open(bridgeOutDir / "bridge_trace.jsonl", std::ios::app);
             bridgeAllowedRoots = {finalRoot / "artifacts", bridgeOutDir, fs::path(ccUi.bundleDir).parent_path()};
             if (const char* r = std::getenv("FB_PROJECT_ROOTS")) {
+#ifdef _WIN32
+                constexpr char kRootSep = ';';   // ':' is part of a drive letter
+#else
+                constexpr char kRootSep = ':';
+#endif
                 std::stringstream ss(r); std::string item;
-                while (std::getline(ss, item, ':')) if (!item.empty()) bridgeAllowedRoots.push_back(item);
+                while (std::getline(ss, item, kRootSep)) if (!item.empty()) bridgeAllowedRoots.push_back(cc::platform::fromUtf8(item));
             }
             // discovery file for agents (the socket path only; no secrets)
-            nlohmann::json disc = {{"socket", bridge.path()}, {"pid", int(getpid())}, {"protocol", fb::AutomationBridge::kProtocol}, {"out", bridgeOutDir.string()}};
-            std::ofstream(fs::path(bridge.path()).parent_path() / "current.json") << disc.dump(1);
+            // Linux: next to the socket; Windows: %LOCALAPPDATA%\CharacterCreator\run (a pipe has no directory).
+            nlohmann::json disc = {{"socket", bridge.path()}, {"pid", cc::platform::processId()}, {"protocol", fb::AutomationBridge::kProtocol},
+                                   {"out", cc::platform::toUtf8(bridgeOutDir)}, {"platform", cc::platform::kPlatformName}};
+            if (const fs::path rd = cc::platform::runtimeDir(); !rd.empty()) std::ofstream(rd / "current.json") << disc.dump(1);
             std::cout << "[bridge] listening on " << bridge.path() << "\n";
             fb::assistantState().bridgeSocket = bridge.path();
             fb::assistantState().agentLog = (bridgeOutDir / "agent.log").string();
@@ -229,7 +236,7 @@
         bridgePending.erase(it);
     };
 
-    const std::set<std::string> kReadOnly = {"studio.hello", "studio.get_ui_tree", "studio.find_control", "studio.get_state", "studio.get_character_state",
+    const std::set<std::string> kReadOnly = {"studio.hello", "studio.gpu", "studio.get_ui_tree", "studio.find_control", "studio.get_state", "studio.get_character_state",
                                              "studio.get_timeline_state", "studio.get_scene_hierarchy", "studio.get_selected_object", "studio.get_errors",
                                              "studio.get_performance", "studio.capture_screenshot", "studio.capture_viewport", "studio.wait_for_idle",
                                              "studio.wait_for_condition", "studio.cancel", "session.open", "session.close", "cmd.list_channels", "cmd.catalog",
@@ -266,8 +273,17 @@
         }
         try {
             // ------------------------------------------------------------ session / meta
-            if (m == "studio.hello") {
-                ok({{"protocol", fb::AutomationBridge::kProtocol}, {"app", "Character Creator"}, {"pid", int(getpid())},
+            if (m == "studio.quit") {
+                // Graceful shutdown on every platform (Windows has no SIGTERM): same path as the termination signal,
+                // so the capture worker drains, GL objects are freed and the bridge endpoint is removed.
+                ok({{"quitting", true}}, "command");
+                gTermRequested = 1;
+            } else if (m == "studio.gpu") {
+                cc::rendering::GpuInfo g = cc::rendering::current();
+                cc::rendering::refreshMemory(g);
+                ok({{"gpu", cc::rendering::toJson(g)}}, "read");   // nested: ok() adds its own "version"
+            } else if (m == "studio.hello") {
+                ok({{"protocol", fb::AutomationBridge::kProtocol}, {"app", "Character Creator"}, {"pid", cc::platform::processId()}, {"platform", cc::platform::kPlatformName}, {"gpu", cc::rendering::toJson(cc::rendering::current())},
                     {"ui", useLegacyUiGlobal ? "legacy" : "studio"}, {"framebuffer", {lastFbW, lastFbH}},
                     {"out_dir", bridgeOutDir.string()}, {"session_owner", bridgeSessionClient},
                     {"paths", {"ui_event", "command", "read"}},
@@ -1218,11 +1234,9 @@
                             std::string vp = v.value("video_path", std::string());
                             if (vp.empty() || !fs::exists(vp)) { bad("NOT_FOUND", "video file not found"); return; }
                             for (char ch : vp) if (std::string(";|&$`<>!\"'").find(ch) != std::string::npos) { bad("INVALID_PARAMS", "unsafe path characters"); return; }
-                            std::string outG = b.assetDir() + "/imported_mp_graph.json";
-                            std::string cmd = "python3 \"" + (finalRoot / "pipeline/video_to_motion_graph.py").string() + "\" \"" + vp + "\" --out-graph \"" + outG + "\" >/tmp/fb_mp_import.log 2>&1";
-                            int rc = std::system(cmd.c_str());
                             std::string lerr;
-                            if (rc != 0 || !b.motionGraph.loadGraph(outG, lerr)) { bad("IMPORT_FAILED", lerr.empty() ? "video_to_motion_graph.py failed" : lerr); return; }
+                            const std::string outG = cc::app::importVideoMotionGraph(vp, &lerr);
+                            if (outG.empty() || !b.motionGraph.loadGraph(outG, lerr)) { bad("IMPORT_FAILED", lerr.empty() ? "video_to_motion_graph.py failed" : lerr); return; }
                             b.enabled = true; b.useMotionGraph = true; b.motion.setClip(-1); b.motionGraph.playing = true;
                             b.markPoseDirty();
                             res["graph_json"] = outG;
@@ -2293,7 +2307,7 @@
         glfwMakeContextCurrent(window);
         if (!capCtxWindow) std::cerr << "[bridge] capture: no shared context; captures will fail\n";
         capWorker = std::thread([&bridge, &bridgeTrace]() {
-            setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 10);   // background work below the render thread
+            cc::platform::lowerCurrentThreadPriority();   // background work below the render thread
             if (capCtxWindow) glfwMakeContextCurrent(capCtxWindow);
             std::unordered_map<GLuint, GLuint> fboOf;   // worker-context FBOs wrapping the shared renderbuffers
             for (;;) {

@@ -9,6 +9,7 @@
 """
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import cc_testenv
 from bridge_inventory import launch
 from bridge_client import BridgeError
 
@@ -153,7 +154,7 @@ def main():
         sock = b.call("studio.hello")
         env = dict(os.environ, FB_BRIDGE_SOCKET=b.path, FB_AGENT_SCRIPT_FILE=sf, FB_AGENT_OUT=os.path.join(OUT, "agent"))
         env.pop("DEEPSEEK_API_KEY", None)
-        daemon = subprocess.Popen(["node", os.path.join(ROOT, "ai-agent/dist/src/api/daemon.js")], env=env,
+        daemon = subprocess.Popen(["node", os.path.join(ROOT, "agent/dist/src/api/daemon.js")], env=env,
                                   stdout=open(os.path.join(OUT, "daemon.log"), "w"), stderr=subprocess.STDOUT)
         b.call("studio.wait_for_condition", pointer="/assistant/connected", op="eq", value=True, timeout_ms=30000)
         b.call("studio.type_text", selector={"label": "Assistant message"}, text="Give her long curly hair and a warm smile, then show me.", submit=False)

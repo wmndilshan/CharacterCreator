@@ -8,6 +8,10 @@
 #include "StudioPresets.hpp"
 #include "FBIcons.hpp"
 #include "FeatureFields.hpp"
+#include "cc/app/PipelineRunner.hpp"
+#include "cc/assets/AssetResolver.hpp"
+#include "cc/platform/Platform.hpp"
+#include "cc/platform/ProjectPaths.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"   // ImRect (animation editors)
@@ -3795,7 +3799,11 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
                 if (fs::exists(td)) ui.fileBrowserDir = td.string();
             }
             ImGui::SameLine();
+#ifdef _WIN32
+            if (const char* hm = std::getenv("USERPROFILE")) {
+#else
             if (const char* hm = std::getenv("HOME")) {
+#endif
                 if (ImGui::Button("Home")) ui.fileBrowserDir = hm;
             }
             ImGui::TextColored(kColTextMuted, "%s", ui.fileBrowserDir.c_str());

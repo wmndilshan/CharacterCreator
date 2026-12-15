@@ -40,7 +40,6 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <sys/resource.h>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -54,10 +53,14 @@
 #include <unordered_map>
 #include <vector>
 #include <set>
-#include <unistd.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
+#include "cc/assets/AssetResolver.hpp"
+#include "cc/platform/Platform.hpp"
+#include "cc/platform/ProjectPaths.hpp"
+#include "cc/rendering/GpuInfo.hpp"
+#include "cc/app/PipelineRunner.hpp"
 #include <condition_variable>
 #include <atomic>
 #include "AutomationBridge.hpp"   // Phase 18
@@ -68,7 +71,7 @@ extern int ImGui_ImplGlfw_InjectedMods;
 // SIGTERM/SIGINT request a normal close (capture worker drained, GL objects freed, bridge socket unlinked);
 // before, the test harness's SIGTERM killed the editor and left stale sockets in $XDG_RUNTIME_DIR
 static volatile std::sig_atomic_t gTermRequested = 0;
-static void fbOnTermSignal(int) { gTermRequested = 1; }   // Phase 18 (vendored backend): injected modifier state during automation
+static void fbOnTermSignal() { gTermRequested = 1; }   // Phase 18 (vendored backend): injected modifier state during automation
 
 namespace fs = std::filesystem;
 
@@ -163,10 +166,7 @@ struct AppTelemetry {
         simMs = curSimMs;
         gpuHeadMs = curGpuHeadMs;
         gpuHairMs = curGpuHairMs;
-        struct rusage ru{};
-        if (getrusage(RUSAGE_SELF, &ru) == 0) {
-            peakRssMiB = static_cast<double>(ru.ru_maxrss) / 1024.0;
-        }
+        peakRssMiB = cc::platform::processUsage().peakRssMiB;
         // Ignore cold warmup frames (first-frame FBO/shader/cache settle)
         if (frameIdx < 6 || swapDtMs <= 0.05) return;
         frameMs[head] = swapDtMs;
@@ -1466,6 +1466,23 @@ fb::CameraPreset parsePresetName(const std::string& s) {
     return fb::CameraPreset::Front;
 }
 
+// Asset folders (see cc/assets/AssetResolver.hpp): --assets <dir> (repeatable) > FB_ASSET_ROOT > user config >
+// ../CharacterCreatorAssets > <project>/assets > <exe dir>/assets. Must run before parseArgs, which resolves the
+// default head and rig.
+void configureAssetRoots(int argc, char** argv, const fs::path& exePath) {
+    cc::assets::ResolverConfig rc;
+    rc.projectRoot = cc::platform::projectRoot();
+    rc.executableDir = exePath.parent_path();
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string(argv[i]) == "--assets") rc.explicitRoots.push_back(cc::platform::fromUtf8(argv[++i]));
+    cc::assets::configure(cc::assets::discoverLayers(rc));
+    std::cout << "[assets] project root: " << cc::platform::toUtf8(rc.projectRoot) << "\n[assets] layers:\n"
+              << cc::assets::describe();
+    if (!cc::assets::exists("heads/neutral_studio_head.obj") && !cc::assets::exists("heads/face5_ohp_head.obj"))
+        std::cerr << "[assets] WARNING: no character heads found. Point --assets or FB_ASSET_ROOT at the runtime asset "
+                     "folder (docs/windows/ASSETS.md); the editor will not substitute placeholder geometry.\n";
+}
+
 AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
     AppConfig cfg;
     for (int i = 1; i < argc; ++i) {
@@ -1473,6 +1490,7 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
         auto nextVal = [&](std::string& dst) {
             if (i + 1 < argc) dst = argv[++i];
         };
+        if (a == "--assets") { ++i; continue; }   // consumed by configureAssetRoots()
         if (a == "--obj") nextVal(cfg.objPath);
         else if (a == "--rig") nextVal(cfg.rigPath);
         else if (a == "--hair") nextVal(cfg.hairPath);
@@ -1652,7 +1670,8 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
         cfg.height = 720;
     }
 
-    fs::path nativeRoot = exeDir.parent_path().parent_path(); // build/ -> app/
+    (void)exeDir;
+    fs::path nativeRoot = cc::platform::projectRoot() / "app";   // legacy app/assets research files
     if (cfg.shaderDir.empty()) {
         cfg.shaderDir = resolveExistingPath({
             (nativeRoot / "shaders").string(),
@@ -1669,10 +1688,10 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
             // Prefer the Opus-HP Face5 head (Carbon3 geometry + photo-baked skin/eyes), then Carbon3 / F5.2 / N1.10;
             // NEVER fall back to the contaminated face5_hairstyles/assets/face5_production_assembly.obj
             cfg.objPath = resolveExistingPath({
-                (nativeRoot.parent_path() / "assets" / "heads" / "neutral_studio_head.obj").string(),
-                (nativeRoot.parent_path() / "assets" / "heads" / "face5_ohp_head.obj").string(),
+                cc::assets::resolve("heads/neutral_studio_head.obj").string(),
+                cc::assets::resolve("heads/face5_ohp_head.obj").string(),
                 "assets/heads/face5_ohp_head.obj",
-                (nativeRoot.parent_path() / "assets" / "heads" / "face5_c3_head.obj").string(),
+                cc::assets::resolve("heads/face5_c3_head.obj").string(),
                 "assets/heads/face5_c3_head.obj",
                 (nativeRoot / "assets" / "phase_n110_production_assembly.obj").string(),
             });
@@ -1695,22 +1714,22 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
             });
         } else if (isFace5OhpObj) {
             cfg.rigPath = resolveExistingPath({
-                (nativeRoot.parent_path() / "assets" / "heads" / "face5_ohp_rig.json").string(),
+                cc::assets::resolve("heads/face5_ohp_rig.json").string(),
                 "assets/heads/face5_ohp_rig.json"
             });
         } else if (isGirlOhpObj) {
             cfg.rigPath = resolveExistingPath({
-                (nativeRoot.parent_path() / "assets" / "heads" / "girl_ohp_rig.json").string(),
+                cc::assets::resolve("heads/girl_ohp_rig.json").string(),
                 "assets/heads/girl_ohp_rig.json"
             });
         } else if (isFace5C3Obj) {
             cfg.rigPath = resolveExistingPath({
-                (nativeRoot.parent_path() / "assets" / "heads" / "face5_c3_rig.json").string(),
+                cc::assets::resolve("heads/face5_c3_rig.json").string(),
                 "assets/heads/face5_c3_rig.json"
             });
         } else if (isGirlC3Obj) {
             cfg.rigPath = resolveExistingPath({
-                (nativeRoot.parent_path() / "assets" / "heads" / "girl_c3_rig.json").string(),
+                cc::assets::resolve("heads/girl_c3_rig.json").string(),
                 "assets/heads/girl_c3_rig.json"
             });
         } else if (cfg.objPath.find("er3_face5_head") != std::string::npos) {
@@ -1743,7 +1762,7 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
     }
     if (cfg.hairTieJsonPath.empty()) {
         cfg.hairTieJsonPath = resolveExistingPath({
-            (nativeRoot.parent_path() / "assets" / "hairtie_poses.json").string(),
+            cc::assets::resolve("hairtie_poses.json").string(),
         });
     }
     if (cfg.provenancePath.empty()) {
@@ -1755,13 +1774,13 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
         char sbuf[32];
         std::snprintf(sbuf, sizeof(sbuf), "hair_style_%02d.bin", cfg.hairStyle);
         cfg.hairPath = resolveExistingPath({
-            (nativeRoot.parent_path() / "assets" / sbuf).string(),
+            cc::assets::resolve(sbuf).string(),
             std::string("") + sbuf,
         });
     }
     if (cfg.poreNormalPath.empty()) {
         cfg.poreNormalPath = resolveExistingPath({
-            (nativeRoot.parent_path() / "assets" / "skin" / "pore_micro_normal.png").string(),
+            cc::assets::resolve("skin/pore_micro_normal.png").string(),
             "assets/skin/pore_micro_normal.png",
             (nativeRoot / "assets" / "phase_n15_pore_normal.png").string(),
             (nativeRoot / "assets" / "phase_n14_pore_normal.png").string(),
@@ -1776,11 +1795,15 @@ AppConfig parseArgs(int argc, char** argv, const fs::path& exeDir) {
 
 int main(int argc, char** argv) {
     // Phase 19 diagnostics: FB_ALLOW_PTRACE=1 lets a non-parent debugger attach (yama ptrace_scope=1), to inspect stalls
+#ifdef __linux__
     if (const char* pt = std::getenv("FB_ALLOW_PTRACE"); pt && pt[0] == '1') prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
 
     auto tBoot0 = std::chrono::high_resolution_clock::now();
 
-    fs::path exePath = fs::weakly_canonical(fs::path(argv[0]));
+    fs::path exePath = cc::platform::executablePath();
+    if (exePath.empty()) exePath = fs::weakly_canonical(fs::path(argv[0]));
+    configureAssetRoots(argc, argv, exePath);
     AppConfig cfg = parseArgs(argc, argv, exePath.parent_path());
 
     // Strict Subject-Provenance Negative-Control CLI Check (runs headless without X11!)
@@ -1818,8 +1841,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    glfwSetErrorCallback([](int code, const char* desc) { std::cerr << "[glfw] error " << code << ": " << desc << "\n"; });
     if (!glfwInit()) {
+#ifdef _WIN32
+        std::cerr << "Error: glfwInit() failed (no usable display/OpenGL driver for this session).\n";
+#else
         std::cerr << "Error: glfwInit() failed. Check X11 DISPLAY environment.\n";
+#endif
         return 1;
     }
 
@@ -1854,6 +1882,38 @@ int main(int argc, char** argv) {
     const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     const char* glVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const char* glslVersion = reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+
+    {   // Which GPU really owns this context (Optimus: the NvOptimusEnablement export is only a request).
+        const cc::rendering::GpuInfo gpu = cc::rendering::queryCurrentContext();
+        cc::rendering::setCurrent(gpu);
+        std::cout << "[gpu] " << cc::rendering::summary(gpu) << "\n";
+        if (gpu.softwareRenderer)
+            std::cerr << "[gpu] WARNING: software OpenGL renderer; install/select the vendor driver (docs/windows/GPU_RENDERING.md)\n";
+        std::string report, require;
+        for (int i = 1; i + 1 < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--gpu-report") report = argv[++i];
+            else if (a == "--require-gpu") require = argv[++i];
+        }
+        if (!report.empty()) {
+            std::error_code gec;
+            fs::create_directories(fs::path(report).parent_path(), gec);
+            nlohmann::json j = cc::rendering::toJson(gpu);
+            j["platform"] = cc::platform::kPlatformName;
+            j["window"] = {cfg.width, cfg.height};
+            j["msaa"] = cfg.msaaSamples;
+            std::ofstream(report) << j.dump(1);
+        }
+        if (!require.empty()) {
+            auto lower = [](std::string s) { for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c))); return s; };
+            if (lower(gpu.renderer).find(lower(require)) == std::string::npos) {
+                std::cerr << "[gpu] REQUIRED GPU '" << require << "' is not the active renderer (got '" << gpu.renderer << "')\n";
+                glfwDestroyWindow(window);
+                glfwTerminate();
+                return 3;
+            }
+        }
+    }
 
     glEnable(GL_MULTISAMPLE);
 
@@ -1998,7 +2058,7 @@ int main(int argc, char** argv) {
         }
     }
     const std::string parametricBasisPath = resolveExistingPath({
-        "assets/parametric/flame_studio_basis.bin",
+        cc::assets::resolve("parametric/flame_studio_basis.bin").string(),
         "assets/parametric/flame_studio_basis.bin",
         "../assets/parametric/flame_studio_basis.bin"
     });
@@ -2091,7 +2151,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<fb::Texture2D> regionMaskTex;
     {
         std::string rmaskPath = resolveExistingPath({
-            (fs::path(cfg.shaderDir).parent_path().parent_path() / "assets" / "skin" / "face_region_masks.png").string(),
+            cc::assets::resolve("skin/face_region_masks.png").string(),
             "assets/skin/face_region_masks.png",
             "assets/skin/face_region_masks.png"
         });
@@ -2578,7 +2638,7 @@ int main(int argc, char** argv) {
         bvhOut.buildFromBuffers(verts, faces, regs);
     };
 
-    fs::path finalRoot = exePath.parent_path().parent_path().parent_path().parent_path(); // <root>/app/build/bin/<exe> -> <root>
+    fs::path finalRoot = cc::platform::projectRoot();   // repository root (cache/, artifacts/, pipeline/, agent/)
     struct ProductionHairStudioState {
         int styleIdx = 4; // ponytail_high default
         float lengthScale = 1.0f;
@@ -2799,7 +2859,7 @@ int main(int argc, char** argv) {
             return;
         }
         std::string rSkin = resolveExistingPath({
-            (finalRoot / "assets/skin" / fname).string(),
+            cc::assets::resolve("skin/" + std::string(fname)).string(),
             (fs::path("assets/skin") / fname).string(),
             (fs::path(cfg.objPath).parent_path() / fname).string(),
         });
@@ -2861,7 +2921,7 @@ int main(int argc, char** argv) {
             applySkinAtlasPreset(0);
         } else if (!sub->skinOverride.empty()) {
             std::string rSkin = resolveExistingPath({
-                (finalRoot / "assets/skin" / sub->skinOverride).string(),
+                cc::assets::resolve("skin/" + std::string(sub->skinOverride)).string(),
                 (fs::path("assets/skin") / sub->skinOverride).string(),
                 (fs::path(cfg.objPath).parent_path() / sub->skinOverride).string(),
             });
@@ -3009,9 +3069,9 @@ int main(int argc, char** argv) {
 
     auto ensureParametricNeutralHead = [&](bool resetHairStyle) -> bool {
         if (!gFBH) return false;
-        const std::string neutralObj = (finalRoot / "assets/heads/neutral_studio_head.obj").string();
-        const std::string neutralRig = (finalRoot / "assets/heads/neutral_studio_rig.json").string();
-        const std::string neutralSkin = (finalRoot / "assets/skin/skin_neutral_base.png").string();
+        const std::string neutralObj = cc::assets::resolve("heads/neutral_studio_head.obj").string();
+        const std::string neutralRig = cc::assets::resolve("heads/neutral_studio_rig.json").string();
+        const std::string neutralSkin = cc::assets::resolve("skin/skin_neutral_base.png").string();
         if (!fs::exists(neutralObj)) return false;
 
         if (cfg.objPath != neutralObj) {
@@ -3284,28 +3344,26 @@ int main(int argc, char** argv) {
         outMeta = (fs::path(outDir) / (detectOnly ? "detect_meta.json" : "character_meta.json")).string();
         std::error_code ec;
         fs::remove(outMeta, ec);
-        const std::string pyBin = resolveExistingPath({
-            (finalRoot / ".venv/bin/python").string(),
-            (finalRoot.parent_path() / "venv/bin/python").string(),
-            "venv/bin/python",
-            "python3"
-        });
-        const std::string script = (finalRoot / "pipeline/photo_to_character.py").string();
-        std::ostringstream cmd;
-        cmd << "MPLCONFIGDIR=/tmp \"" << pyBin << "\" \"" << script << "\" --front \"" << frontImg << "\"";
+        // Argument vector, no shell: paths with spaces/quotes/non-ASCII pass through intact on every platform.
+        cc::platform::ProcessSpec ps;
+        ps.program = cc::platform::pythonExecutable(finalRoot);
+        ps.args = {cc::platform::toUtf8(finalRoot / "pipeline" / "photo_to_character.py"), "--front", frontImg};
+        ps.env = {{"MPLCONFIGDIR", cc::platform::toUtf8(fs::temp_directory_path())}, {"PYTHONUTF8", "1"}};
         if (detectOnly) {
-            cmd << " --detect-only --out \"" << outDir << "\"";
+            ps.args.insert(ps.args.end(), {"--detect-only", "--out", outDir});
         } else {
-            if (!leftImg.empty() && fs::exists(leftImg)) cmd << " --left \"" << leftImg << "\"";
-            if (!rightImg.empty() && fs::exists(rightImg)) cmd << " --right \"" << rightImg << "\"";
+            if (!leftImg.empty() && fs::exists(leftImg)) ps.args.insert(ps.args.end(), {"--left", leftImg});
+            if (!rightImg.empty() && fs::exists(rightImg)) ps.args.insert(ps.args.end(), {"--right", rightImg});
             if (!landmarksJson.empty() && fs::exists(landmarksJson)) {
-                cmd << " --landmarks-json \"" << landmarksJson << "\"";
+                ps.args.insert(ps.args.end(), {"--landmarks-json", landmarksJson});
                 const fs::path alFile = fs::path(landmarksJson).parent_path() / "alignment.json";
-                if (fs::exists(alFile)) cmd << " --alignment-dir \"" << fs::path(landmarksJson).parent_path().string() << "\"";
+                if (fs::exists(alFile)) ps.args.insert(ps.args.end(), {"--alignment-dir", fs::path(landmarksJson).parent_path().string()});
             }
-            cmd << " --gender " << genderStr << " --out \"" << outDir << "\"";
+            ps.args.insert(ps.args.end(), {"--gender", genderStr, "--out", outDir});
         }
-        int rc = std::system(cmd.str().c_str());
+        std::string spawnErr;
+        int rc = cc::platform::runProcess(ps, &spawnErr);
+        if (rc < 0) std::cerr << "[photo] " << spawnErr << "\n";
         bool metaOk = false;
         if (fs::exists(outMeta)) {
             try {
@@ -3325,8 +3383,8 @@ int main(int argc, char** argv) {
         std::string ferr;
         fbhStudio.settings.targetStrands = cfg.fbhStrands;
         // local subject registry, else the tracked empty example (fresh checkout: every head is a custom head)
-        const fs::path regPath = fs::exists(finalRoot / "assets" / "subjects.json") ? finalRoot / "assets" / "subjects.json"
-                                                                                    : finalRoot / "assets" / "subjects.example.json";
+        const fs::path regPath = cc::assets::exists("subjects.json") ? cc::assets::resolve("subjects.json")
+                                                                 : cc::assets::resolve("subjects.example.json");
         if (!fbhStudio.init(regPath.string(), cfg.objPath, cfg.shaderDir,
                             (finalRoot / "cache").string(), ferr, cfg.allowResearchAssets)) {
             std::cerr << "Error: hair studio init failed: " << ferr << "\n";
@@ -3637,7 +3695,7 @@ int main(int argc, char** argv) {
         ImGuiIO& io = ImGui::GetIO();
         float sc = std::clamp(cfg.uiScale, 0.75f, 2.5f);
         std::string fontDir = resolveExistingPath({
-            (finalRoot / "assets" / "fonts").string(),
+            cc::assets::resolve("fonts").string(),
             "assets/fonts"
         });
         if (!fontDir.empty()) {
@@ -3823,7 +3881,7 @@ int main(int argc, char** argv) {
         std::string berr;
         bodySystem = std::make_unique<fb::BodySystem>();
         auto tb0 = std::chrono::high_resolution_clock::now();
-        if (bodySystem->init((finalRoot / "assets" / "body").string(), cfg.shaderDir, (finalRoot / "cache").string(), berr)) {
+        if (bodySystem->init(cc::assets::resolve("body").string(), cfg.shaderDir, (finalRoot / "cache").string(), berr)) {
             gBody = bodySystem.get();
             std::cout << "Body:            SMPL 6890 v + ZD-ECN, init "
                       << std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tb0).count()
@@ -3841,7 +3899,7 @@ int main(int argc, char** argv) {
             // the garment engine (clo3d document, design commands, worker-thread sew/fit/settle/bind)
             garmentEngine = std::make_unique<fb::GarmentEngine>();
             std::string gerr;
-            if (garmentEngine->init((finalRoot / "assets" / "clo3d").string(), gerr)) {
+            if (garmentEngine->init(cc::assets::resolve("clo3d").string(), gerr)) {
                 gGarmentEngine = garmentEngine.get();
                 if (!std::getenv("FB_GARMENT_NO_CACHE")) gGarmentEngine->setCacheDir((finalRoot / "cache" / "garment_fits").string());
                 fb::BodySystem* bodyPtr = gBody;

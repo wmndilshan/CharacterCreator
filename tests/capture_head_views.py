@@ -3,12 +3,14 @@
 usage: capture_head_views.py <tag> <head_dir> [out_root]   -> <out_root>/app_<tag>/captures/*.png"""
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cc_testenv
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bridge_client import wait_for_socket
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 tag, head = sys.argv[1], os.path.abspath(sys.argv[2])
 OUT = os.path.join(sys.argv[3] if len(sys.argv) > 3 else os.path.join(ROOT, "artifacts/tests/headshot"), f"app_{tag}")
 os.makedirs(OUT, exist_ok=True)
-p = subprocess.Popen([os.path.join(ROOT, "app/build/bin/character-creator"), "--obj", os.path.join(head, "head.obj"), "--rig", os.path.join(head, "rig.json"),
+p = cc_testenv.popen_editor([cc_testenv.editor_bin(), "--obj", os.path.join(head, "head.obj"), "--rig", os.path.join(head, "rig.json"),
                       "--fbh-style", "ponytail_low", "--body", "--body-cam", "0", "--bridge", "--bridge-out", OUT],
                      cwd=ROOT, stdout=open(os.path.join(OUT, "app.log"), "w"), stderr=subprocess.STDOUT)
 b = wait_for_socket(pid=p.pid); b.s.settimeout(600)
