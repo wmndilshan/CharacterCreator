@@ -948,7 +948,7 @@ bool BodySystem::update(double dt) {
     if (!ready_) return false;
     bool changed = false;
     if (aoStale_ && !interactiveShapeDrag) shapeDirty_ = true;
-    if (garmentsDirty_) { garmentsDirty_ = false; updateGarments(); }
+    if (garmentsDirty_) { garmentsDirty_ = false; ++clothWakeEpoch_; updateGarments(); }
     if (shapeDirty_) { rebuildShapeDependent(); changed = true; }
     bool liveActive = (liveSim_ != nullptr) && clothDynamics && clothPlaying;
     if (liveActive) {
@@ -2204,6 +2204,34 @@ void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& P) 
 // shape-calibrated 20 inscribed body capsules + Coulomb tangential friction + layer separation).
 void BodySystem::stepCloth(double dt) {
     if (show3DArrangement) return;
+    static const bool variableDtEnv = std::getenv("FB_CLOTH_VARIABLE_DT") != nullptr;
+    if (clothFixedStep && !variableDtEnv && !clothInFixedTick_) {
+        clothAccum_ += std::clamp(dt, 0.0, 0.25);
+        // a second (catch-up) tick only when ticks are cheap: an expensive cloth (tens of ms per tick on a laptop GPU
+        // machine) would otherwise spiral into two ticks every frame and halve the frame rate; it runs slower than
+        // real time instead
+        const int maxTicks = clothLastTickMs_ < 4.0 ? 2 : 1;
+        int ticks = 0;
+        double ms = 0.0;
+        while (clothAccum_ >= kClothStep * 0.999 && ticks < maxTicks) {
+            clothAccum_ -= kClothStep;
+            clothInFixedTick_ = true;
+            lastClothMs = 0.0;
+            stepCloth(kClothStep);
+            clothInFixedTick_ = false;
+            ms += lastClothMs;
+            clothLastTickMs_ = lastClothMs;
+            ++ticks;
+            ++clothTicks_;
+        }
+        if (clothAccum_ >= kClothStep) {   // still behind after this frame's ticks: drop the backlog, never catch up in one jump
+            clothDroppedTicks_ += uint64_t(clothAccum_ / kClothStep);
+            clothAccum_ = std::fmod(clothAccum_, kClothStep);
+        }
+        clothAccum_ = std::max(0.0, clothAccum_);
+        lastClothMs = ms;
+        return;
+    }
     bool any = false;
     for (const BodyGarment& g : garments_)
         any |= (g.visible && g.dynamic && (g.simInit || (liveSim_ && !g.engineInstance.empty() && g.simVertexEnd > g.simVertexBegin)));
@@ -2348,6 +2376,42 @@ void BodySystem::stepCloth(double dt) {
             }
         }
         if (!hasNonLiveDynamic) {
+            lastClothMs = msSince(t0);
+            return;
+        }
+    }
+
+    // ---- rest detection (non-live cloth). Once the body is still, nothing drives the cloth and it has stopped moving,
+    // another step only re-solves the same converged state: on a GTX 950M laptop that was ~12 ms of every frame, with
+    // collision-projection stalls of 80-150 ms. It then sleeps (the GPU mesh keeps the last solved shape). The
+    // signature covers everything the step reads besides the cloth's own state, so any change wakes it on the frame it
+    // happens; a moving cloth is never skipped, so collision is never skipped while it can matter.
+    {
+        static const bool noSleepEnv = std::getenv("FB_NO_CLOTH_SLEEP") != nullptr;
+        uint64_t sig = zdskin::fnv1a(posed_.pos.data(), posed_.pos.size() * sizeof(float));
+        const float knobs[14] = {float(clothSubsteps), float(clothIterations), clothGravityScale, windStrength, windAzimuthDeg,
+                                 windTurbulence, clothStiffnessScale, clothBendingScale, clothFriction, clothDamping,
+                                 float(clothToolMode), float(clothPlaying ? 1 : 0), float(clothDynamics ? 1 : 0),
+                                 float(clothWakeEpoch_ & 0xFFFFFF)};
+        sig = zdskin::fnv1a(knobs, sizeof(knobs), sig);
+        sig = zdskin::fnv1a(&clothWakeEpoch_, sizeof(clothWakeEpoch_), sig);
+        for (size_t gi = 0; gi < garments_.size(); ++gi) {
+            const BodyGarment& g = garments_[gi];
+            if (!g.visible || !g.dynamic) continue;
+            const uint64_t meta[5] = {gi, uint64_t(g.layer), g.target.size(), uint64_t(g.simInit), g.userPinned.size()};
+            sig = zdskin::fnv1a(meta, sizeof(meta), sig);
+            const float mat[4] = {g.density, g.stretchStiffness, g.bendingStiffness, g.friction};
+            sig = zdskin::fnv1a(mat, sizeof(mat), sig);
+            if (!g.target.empty()) sig = zdskin::fnv1a(g.target.data(), g.target.size() * sizeof(glm::vec3), sig);
+            if (!g.userPinned.empty()) sig = zdskin::fnv1a(g.userPinned.data(), g.userPinned.size(), sig);
+        }
+        const bool unchanged = !hasWind && !clothGrabActive && sig == nonLiveSig_;
+        nonLiveSig_ = sig;
+        if (!unchanged) { nonLiveIdleFrames_ = 0; nonLiveCalmWindows_ = 0; nonLiveWinReset_ = true; }
+        else ++nonLiveIdleFrames_;
+        nonLiveAsleep_ = clothRestSleep && !noSleepEnv && nonLiveCalmWindows_ >= std::max(1, clothRestCalmWindows);
+        if (nonLiveAsleep_) {
+            ++nonLiveSkipped_;
             lastClothMs = msSince(t0);
             return;
         }
@@ -2835,6 +2899,83 @@ void BodySystem::stepCloth(double dt) {
             }
         }
         uploadGarment(g, g.simPos);
+    }
+    {   // rest detection: how far the solved (displayed) cloth moved since the previous step
+        if (nonLiveFrameSnap_.size() != garments_.size()) nonLiveFrameSnap_.assign(garments_.size(), {});
+        nonLiveMoveScratch_.clear();
+        bool fresh = false;
+        for (size_t gi : stepOrder) {
+            const BodyGarment& g = garments_[gi];
+            std::vector<glm::vec3>& snap = nonLiveFrameSnap_[gi];
+            if (snap.size() != g.simPos.size()) fresh = true;
+            else
+                for (size_t i = 0; i < g.simPos.size(); ++i) nonLiveMoveScratch_.push_back(glm::length(g.simPos[i] - snap[i]));
+            snap = g.simPos;
+        }
+        if (fresh || nonLiveMoveScratch_.empty()) {
+            lastNonLiveMotionMm_ = lastNonLiveMotionMaxMm_ = lastNonLiveMotionMeanMm_ = 1e9f;
+        } else {
+            double sum = 0.0;
+            float mx = 0.0f;
+            for (float d : nonLiveMoveScratch_) { sum += d; mx = std::max(mx, d); }
+            const size_t k = std::min(nonLiveMoveScratch_.size() - 1, size_t(double(nonLiveMoveScratch_.size()) * 0.99));
+            std::nth_element(nonLiveMoveScratch_.begin(), nonLiveMoveScratch_.begin() + std::ptrdiff_t(k), nonLiveMoveScratch_.end());
+            lastNonLiveMotionMm_ = nonLiveMoveScratch_[k] * 1000.0f;
+            lastNonLiveMotionMaxMm_ = mx * 1000.0f;
+            lastNonLiveMotionMeanMm_ = float(sum / double(nonLiveMoveScratch_.size())) * 1000.0f;
+        }
+        // windowed mean shape: drift of each window mean from the anchor of the current calm streak
+        if (nonLiveWinSum_.size() != garments_.size()) { nonLiveWinSum_.assign(garments_.size(), {}); nonLiveWinReset_ = true; }
+        if (nonLiveWinPrevMean_.size() != garments_.size()) nonLiveWinPrevMean_.assign(garments_.size(), {});
+        if (nonLiveWinReset_) {
+            for (auto& v : nonLiveWinSum_) v.clear();
+            for (auto& v : nonLiveWinPrevMean_) v.clear();
+            nonLiveWinCount_ = 0;
+            nonLiveCalmWindows_ = 0;
+            nonLiveWinReset_ = false;
+        }
+        for (size_t gi : stepOrder) {
+            const BodyGarment& g = garments_[gi];
+            std::vector<glm::vec3>& sum = nonLiveWinSum_[gi];
+            if (sum.size() != g.simPos.size()) { sum.assign(g.simPos.size(), glm::vec3(0.0f)); nonLiveWinPrevMean_[gi].clear(); }
+            for (size_t i = 0; i < g.simPos.size(); ++i) sum[i] += g.simPos[i];
+        }
+        if (++nonLiveWinCount_ >= std::max(2, clothRestWindow)) {
+            // window mean vs the anchor (the mean shape where the current calm streak began)
+            const float inv = 1.0f / float(nonLiveWinCount_);
+            nonLiveMoveScratch_.clear();
+            bool comparable = true;
+            for (size_t gi : stepOrder) {
+                std::vector<glm::vec3>& sum = nonLiveWinSum_[gi];
+                if (nonLiveWinPrevMean_[gi].size() != sum.size()) comparable = false;
+                for (glm::vec3& v : sum) v *= inv;   // sum now holds this window's mean
+            }
+            if (comparable)
+                for (size_t gi : stepOrder) {
+                    const std::vector<glm::vec3>& m = nonLiveWinSum_[gi];
+                    const std::vector<glm::vec3>& anchor = nonLiveWinPrevMean_[gi];
+                    for (size_t i = 0; i < m.size(); ++i) nonLiveMoveScratch_.push_back(glm::length(m[i] - anchor[i]));
+                }
+            bool calmWin = false;
+            if (comparable && !nonLiveMoveScratch_.empty()) {
+                float mx = 0.0f;
+                for (float d : nonLiveMoveScratch_) mx = std::max(mx, d);
+                const size_t k = std::min(nonLiveMoveScratch_.size() - 1, size_t(double(nonLiveMoveScratch_.size()) * 0.99));
+                std::nth_element(nonLiveMoveScratch_.begin(), nonLiveMoveScratch_.begin() + std::ptrdiff_t(k), nonLiveMoveScratch_.end());
+                lastNonLiveDriftP99Mm_ = nonLiveMoveScratch_[k] * 1000.0f;
+                lastNonLiveDriftMaxMm_ = mx * 1000.0f;
+                calmWin = lastNonLiveDriftP99Mm_ < clothRestP99Mm && lastNonLiveDriftMaxMm_ < clothRestMaxMm;
+            } else {
+                lastNonLiveDriftP99Mm_ = lastNonLiveDriftMaxMm_ = 1e9f;
+            }
+            if (calmWin) ++nonLiveCalmWindows_;
+            else {   // the streak (re)starts here: this window's mean becomes the anchor
+                nonLiveCalmWindows_ = 0;
+                for (size_t gi : stepOrder) nonLiveWinPrevMean_[gi] = nonLiveWinSum_[gi];
+            }
+            for (size_t gi : stepOrder) std::fill(nonLiveWinSum_[gi].begin(), nonLiveWinSum_[gi].end(), glm::vec3(0.0f));
+            nonLiveWinCount_ = 0;
+        }
     }
     if (useBvh && !handledByLiveSim) {
         lastBodyPenFrac_ = totPenVerts ? float(totPen) / float(totPenVerts) : 0.0f;

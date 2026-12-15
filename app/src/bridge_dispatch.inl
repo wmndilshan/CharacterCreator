@@ -122,6 +122,14 @@
             j["memory"] = {{"rss_mib", pu.rssMiB}, {"peak_rss_mib", pu.peakRssMiB}, {"vram_total_mib", gi.vramTotalKiB / 1024.0},
                            {"vram_available_mib", gi.vramAvailableKiB / 1024.0}};
         }
+        if (gBody) {   // non-live cloth rest detection: is the converged cloth asleep, and how far did it move last step
+            const auto cr = gBody->clothRest();
+            j["cloth"] = {{"asleep", cr.asleep}, {"idle_frames", cr.idleFrames}, {"calm_windows", cr.calmWindows}, {"jitter_p99_mm", cr.jitterP99Mm}, {"jitter_max_mm", cr.jitterMaxMm},
+                          {"jitter_mean_mm", cr.jitterMeanMm}, {"drift_p99_mm", cr.driftP99Mm}, {"drift_max_mm", cr.driftMaxMm},
+                          {"skipped_frames", cr.skippedFrames}, {"last_cloth_ms", gBody->lastClothMs},
+                          {"sleep_enabled", gBody->clothRestSleep}, {"fixed_step", gBody->clothFixedStep},
+                          {"ticks", cr.ticks}, {"dropped_ticks", cr.droppedTicks}};
+        }
         {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
             const cc::perf::Report pr = cc::perf::report();
             nlohmann::json st = nlohmann::json::object();
@@ -1330,6 +1338,12 @@
                             if (v.contains("friction")) b.clothFriction = float(std::clamp(num("friction", 0.35), 0.0, 1.0));
                             if (v.contains("damping")) b.clothDamping = float(std::clamp(num("damping", 0.02), 0.0, 0.2));
                             if (v.contains("substeps")) b.clothSubsteps = std::clamp(int(std::lround(num("substeps", 3.0))), 1, 6);
+                            if (v.contains("fixed_step")) b.clothFixedStep = v.value("fixed_step", true);
+                            if (v.contains("rest_sleep")) b.clothRestSleep = v.value("rest_sleep", true);
+                            if (v.contains("rest_p99_mm")) b.clothRestP99Mm = float(std::clamp(num("rest_p99_mm", 1.5), 0.0, 20.0));
+                            if (v.contains("rest_max_mm")) b.clothRestMaxMm = float(std::clamp(num("rest_max_mm", 6.0), 0.0, 50.0));
+                            if (v.contains("rest_window")) b.clothRestWindow = std::clamp(int(std::lround(num("rest_window", 12.0))), 2, 240);
+                            if (v.contains("rest_calm_windows")) b.clothRestCalmWindows = std::clamp(int(std::lround(num("rest_calm_windows", 5.0))), 1, 60);
                             if (v.contains("iterations")) b.clothIterations = std::clamp(int(std::lround(num("iterations", 6.0))), 2, 16);
                             if (v.contains("tool_mode")) b.clothToolMode = std::clamp(int(std::lround(num("tool_mode", 0.0))), 0, 2);
                             if (v.contains("show_seams")) b.show3DSeams = v.value("show_seams", false);
