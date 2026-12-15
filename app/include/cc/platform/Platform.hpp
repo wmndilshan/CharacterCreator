@@ -68,6 +68,7 @@ MemoryStatus memoryStatus();
 /// has* flag is false, so reports never present a missing counter as a measured zero.
 struct ProcessUsage {
     double peakRssMiB = 0.0;           ///< peak resident set / peak working set
+    double rssMiB = 0.0;               ///< current resident set / working set
     std::uint64_t majorFaults = 0;     ///< Linux: hard faults (disk); Windows: not separable (hasFaultSplit=false)
     std::uint64_t minorFaults = 0;     ///< Linux: soft faults; Windows: total PageFaultCount
     std::int64_t voluntaryCtxSwitches = 0;
@@ -76,6 +77,9 @@ struct ProcessUsage {
     bool hasContextSwitches = false;
 };
 ProcessUsage processUsage();
+/// CPU time consumed by the calling thread so far (user + kernel), in ms; -1 when unavailable. A frame whose wall time
+/// is far above its main-thread CPU time was spent blocked or descheduled, not computing.
+double threadCpuMs();
 
 /// Run the calling thread below normal priority (background capture / bake workers must never steal frames).
 void lowerCurrentThreadPriority();

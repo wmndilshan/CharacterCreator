@@ -284,9 +284,17 @@ ProcessUsage processUsage() {
     PROCESS_MEMORY_COUNTERS pmc{};
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
         u.peakRssMiB = double(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+        u.rssMiB = double(pmc.WorkingSetSize) / (1024.0 * 1024.0);
         u.minorFaults = pmc.PageFaultCount;   // Windows counts soft + hard faults together
     }
     return u;
+}
+
+double threadCpuMs() {
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return -1.0;
+    auto ms = [](const FILETIME& f) { return double((std::uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e4; };   // 100 ns units
+    return ms(k) + ms(u);
 }
 
 void lowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }

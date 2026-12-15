@@ -8,7 +8,7 @@ named-pipe bridge). Mouse-click control is not used as an editing API; scenario 
 ```powershell
 cd agent
 npm test                       # unit tests: schemas, agentic loop
-node dist\tests\e2e_agent.js   # scripted planner against the real editor; every scenario by default (name some: ... K)
+node dist\tests\e2e_agent.js   # scripted planner against the real editor; every scenario by default (name some: ... K L M)
 ```
 
 | Suite | Result | Covers |
@@ -20,6 +20,8 @@ node dist\tests\e2e_agent.js   # scripted planner against the real editor; every
 | e2e D | PASS 7/7 | blouse and skirt through the garment engine, colours, a style parameter, dynamic cloth, project save |
 | e2e J | PASS 8/8 | approval-gated research export, project reload (hair, FACS, garments, timeline), two valid GLBs |
 | e2e K | PASS 6/6 | manual XGen-style guide groom through the `groom.*` tools: head hair with clump + noise, centre parting, brows and lashes from the face landmarks; internal commands only; rendered head changes (see `docs/architecture/manual_groom.md`) |
+| e2e L | PASS 6/6 | realistic guide groom from a built-in style: `groom.presets`, `groom.begin {from: style, style: long_curly}` gives guides plus curl and frizz modifiers and a scalp coverage layer; then trim, frizz and `groom.render` (specular, roughness); `groom.settings` reads the 2M point budget |
+| e2e M | PASS 6/6 | the XGen workflow: guides rebuilt to 10 CVs, density as a total count (80,000 strands), clump from guides, noise and cut with per-strand `rand(lo, hi)` expressions, `rand()` width and length; an out-of-range expression is refused (`OUT_OF_RANGE`) |
 
 ## What changed in this branch
 

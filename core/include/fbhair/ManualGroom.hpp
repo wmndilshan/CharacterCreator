@@ -20,10 +20,17 @@
 // The surface is abstract (GroomSurface): makeHeadSurface() adapts a HeadModel, tests use an analytic sphere.
 
 #include "Groom.hpp"
+#include "GroomExpr.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <functional>
+#include <map>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,7 +66,7 @@ struct Ramp {
 };
 
 // ------------------------------------------------------------------------------------------------ modifiers
-enum class ModType : int { Clump = 0, Noise = 1, Cut = 2, Curl = 3 };
+enum class ModType : int { Clump = 0, Noise = 1, Cut = 2, Curl = 3, Frizz = 4 };
 
 inline const char* modTypeName(ModType t) {
     switch (t) {
@@ -67,6 +74,7 @@ inline const char* modTypeName(ModType t) {
         case ModType::Noise: return "noise";
         case ModType::Cut: return "cut";
         case ModType::Curl: return "curl";
+        case ModType::Frizz: return "frizz";
     }
     return "clump";
 }
@@ -75,7 +83,72 @@ inline bool modTypeFromName(const std::string& s, ModType& out) {
     if (s == "noise") { out = ModType::Noise; return true; }
     if (s == "cut") { out = ModType::Cut; return true; }
     if (s == "curl" || s == "coil") { out = ModType::Curl; return true; }
+    if (s == "frizz" || s == "flyaways") { out = ModType::Frizz; return true; }
     return false;
+}
+
+// XGen-style per-primitive expressions (GroomExpr.hpp, docs/architecture/groom_expression_language.md): a numeric
+// attribute written as an expression - "rand(0.05, 0.09)", "value * rand(0.8, 1.2)", "lerp(0.6, 1, root_v)" -
+// takes a different value for every strand, stable for a given seed. Breaking uniformity per hair is what keeps a
+// groom from looking CG. Only attributes evaluated per strand accept one (exprAttrRange lists them).
+struct RandExprs {
+    std::map<std::string, Expr> r;   // attribute key -> compiled expression
+    bool has(const std::string& k) const { return r.count(k) != 0; }
+    bool empty() const { return r.empty(); }
+    // compile and store; false (nothing changed) with err filled when the text is invalid
+    bool set(const std::string& key, const std::string& text, ExprError& err) {
+        Expr e;
+        if (!e.compile(text, err)) return false;
+        r[key] = std::move(e);
+        return true;
+    }
+    // a lone rand(lo, hi) (what the range slider edits); false for any other expression
+    bool range(const std::string& key, glm::vec2& out) const {
+        const auto it = r.find(key);
+        return it != r.end() && it->second.isPlainRand(out);
+    }
+    void setRange(const std::string& key, const glm::vec2& range);   // below randExprText
+    std::string text(const std::string& key) const {
+        const auto it = r.find(key);
+        return it == r.end() ? std::string() : it->second.text();
+    }
+};
+// the attributes that accept an expression, with the range their per-strand values are clamped to
+inline bool exprAttrRange(const std::string& key, glm::vec2& range) {
+    static const std::map<std::string, glm::vec2> k = {
+        {"length_scale", {0.05f, 4.0f}}, {"width_mm", {0.005f, 0.6f}}, {"clump", {0.0f, 1.0f}},
+        {"magnitude_cm", {0.0f, 10.0f}}, {"amount", {0.0f, 0.95f}}, {"radius_mm", {0.0f, 30.0f}},
+        {"period_cm", {0.0f, 30.0f}}, {"magnitude_mm", {0.0f, 20.0f}}};   // the same ranges groom ops accept
+    const auto it = k.find(key);
+    if (it == k.end()) return false;
+    range = it->second;
+    return true;
+}
+// "rand(0.05, 0.09)" (spaces optional) -> (lo, hi); false if the text is not such an expression
+inline bool parseRandExpr(const std::string& t, glm::vec2& out) {
+    std::string s;
+    for (char c : t) if (!std::isspace(static_cast<unsigned char>(c))) s += c;
+    if (s.size() < 8 || s.compare(0, 5, "rand(") != 0 || s.back() != ')') return false;
+    const std::string body = s.substr(5, s.size() - 6);
+    const size_t comma = body.find(',');
+    if (comma == std::string::npos) return false;
+    try {
+        size_t u = 0, v = 0;
+        const float a = std::stof(body.substr(0, comma), &u), b = std::stof(body.substr(comma + 1), &v);
+        if (u != comma || v != body.size() - comma - 1 || !std::isfinite(a) || !std::isfinite(b)) return false;
+        out = glm::vec2(std::min(a, b), std::max(a, b));
+        return true;
+    } catch (...) { return false; }
+}
+inline std::string randExprText(const glm::vec2& r) {
+    char b[64];
+    std::snprintf(b, sizeof b, "rand(%g, %g)", double(r.x), double(r.y));
+    return b;
+}
+inline void RandExprs::setRange(const std::string& key, const glm::vec2& range) {
+    ExprError err;
+    Expr e;
+    if (e.compile(randExprText(glm::vec2(std::min(range.x, range.y), std::max(range.x, range.y))), err)) r[key] = std::move(e);
 }
 
 struct GroomModifier {
@@ -89,6 +162,7 @@ struct GroomModifier {
     Ramp clumpScale{{0.0f, 1.0f}, {1.0f, 0.2f}};
     float clumpDensity = 1.2f;     // clump centres per cm²
     float clumpVariance = 0.25f;   // random per-clump strength reduction 0..1
+    bool clumpUseGuides = false;   // clump centres at the guides (XGen clump "setup maps" from guides) instead of by density
     // Noise: displacement perpendicular to the strand
     float magnitude = 0.3f;        // cm
     float frequency = 3.0f;        // undulations along the strand
@@ -100,8 +174,21 @@ struct GroomModifier {
     float cutRandom = 1.0f;
     // Curl: helix around the strand
     float curlRadiusMm = 3.0f;
-    float curlCount = 4.0f;        // turns along the full strand
+    float curlCount = 4.0f;        // turns along the full strand (used when curlPeriodCm == 0)
+    float curlPeriodCm = 0.0f;     // > 0: one turn per this length, so short and long strands curl alike
+    // neighbouring strands coil together into ringlets: roots in the same ~curlGroupMm cell share the curl phase
+    // and turn count (1 = locked ringlets, 0 = every strand curls on its own, which reads as a wiry net)
+    float curlCoherence = 0.75f;
+    float curlGroupMm = 8.0f;
     Ramp curlScale{{0.0f, 0.0f}, {0.2f, 1.0f}, {1.0f, 1.0f}};
+    // Frizz: fine uncorrelated kinks on a fraction of the strands, growing toward the tip (XGen Frizz); a few of
+    // them become flyaways (larger, lower-frequency strays)
+    float frizzMm = 2.0f;
+    float frizzFrequency = 9.0f;   // kinks along the strand
+    float frizzFraction = 0.35f;   // strands affected
+    float flyawayFraction = 0.04f; // strands that stray (of all strands)
+    Ramp frizzScale{{0.0f, 0.0f}, {0.4f, 0.4f}, {1.0f, 1.0f}};
+    RandExprs expr;                // per-strand rand(lo, hi) attributes (clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm)
 };
 
 // ------------------------------------------------------------------------------------------------ descriptions
@@ -162,6 +249,9 @@ struct GroomDescription {
     float lengthScale = 1.0f;
     float widthMm = 0.07f;
     Ramp widthRamp{{0.0f, 1.0f}, {0.85f, 0.75f}, {1.0f, 0.15f}};
+    RandExprs expr;                // per-strand rand(lo, hi) attributes (width_mm, length_scale)
+    float volumeMm = 0.0f;         // root lift / body: strands stand off the head by up to this much (layered)
+    float hairlineSoftness = 0.0f; // 0..1: fine, short vellus hairs and thinner strands where the mask fades (hairline)
     float stiffness = 0.55f;       // simulation shape stiffness 0..1
     bool simulate = true;          // false: kinematic (brows, lashes)
     // shading
@@ -182,7 +272,10 @@ struct ManualGroomDoc {
     size_t surfaceVerts = 0;       // vertex count the masks / region maps were painted on
     int guidePoints = 20;          // driver-guide resolution (simulation / GPU skinning)
     float tipLighten = 0.08f;
-    int pointBudget = 900000;
+    // total render points: strands past it are dropped (reported as budget_dropped). 2M kept 26k of long_curly's 60k
+    // requested strands; 5M keeps all of them (4.6M points; GTX 950M: +~0.5 GB RAM, +~0.45 GB VRAM; the interactive
+    // tier's adaptive budget decides how many are drawn)
+    int pointBudget = 5000000;
 
     GroomDescription* activeDesc() { return (active >= 0 && active < int(descs.size())) ? &descs[size_t(active)] : nullptr; }
     const GroomDescription* activeDesc() const { return (active >= 0 && active < int(descs.size())) ? &descs[size_t(active)] : nullptr; }
@@ -201,7 +294,7 @@ inline GroomModifier makeModifier(ModType t, const std::string& name) {
 
 // next free modifier name ("Clumping1", "Noise2", ...)
 inline std::string nextModifierName(const GroomDescription& d, ModType t) {
-    const char* base = t == ModType::Clump ? "Clumping" : t == ModType::Noise ? "Noise" : t == ModType::Cut ? "Cut" : "Curl";
+    const char* base = t == ModType::Clump ? "Clumping" : t == ModType::Noise ? "Noise" : t == ModType::Cut ? "Cut" : t == ModType::Curl ? "Curl" : "Frizz";
     for (int i = 1; i < 1000; ++i) {
         std::string n = std::string(base) + std::to_string(i);
         bool used = false;
@@ -223,6 +316,8 @@ inline GroomDescription makeDescription(DescKind kind, const std::string& name, 
             d.density = 140.0f;
             d.cvCount = 20;
             d.widthMm = 0.07f;
+            d.volumeMm = 5.0f;
+            d.hairlineSoftness = 0.6f;
             d.simulate = true;
             d.stiffness = 0.55f;
             auto c = makeModifier(ModType::Clump, "Clumping1");
@@ -297,6 +392,8 @@ struct GroomSurface {
     std::vector<uint8_t> triScalp;         // 1 = scalp hair can grow here
     std::vector<uint8_t> triSkin;          // 1 = skin (face descriptions)
     std::vector<float> hairPrior;          // per vertex: default scalp density 0..1 (the head's natural hairline); empty = 1
+    std::vector<float> hairSd;             // per vertex: signed distance to the natural hairline (m, > 0 inside); may be empty
+    std::vector<float> earAux;             // per vertex: 0 at the ear .. 1 away from it (scalp layer fade); may be empty
     glm::vec3 C{0.0f};                     // head centre (spherical coordinates)
     std::function<float(const glm::vec3&, glm::vec3&)> sdf;   // signed distance (> 0 outside), gradient
 
@@ -405,6 +502,29 @@ inline float maskAt(const GroomSurface& S, const GroomDescription& D, size_t v) 
     return 1.0f;
 }
 
+// natural hairline prior from a signed distance (m, > 0 inside): full density inside, fading out over 6 mm past it
+inline float hairPriorFromSd(float sd) { return glm::smoothstep(-0.006f, 0.0f, sd); }
+
+// density mask inside triangle t at barycentric (w0, w1, w2). The natural hairline interpolates the signed distance and
+// fades it there, so the 6 mm band holds whatever the triangle size (interpolating the per-vertex prior instead smeared a
+// coarse forehead triangle's one hairline vertex across its whole area); a painted mask interpolates linearly.
+inline float maskInTri(const GroomSurface& S, const GroomDescription& D, const glm::uvec3& t, float w0, float w1, float w2) {
+    if (D.mask.size() != S.V.size() && D.kind == DescKind::Scalp && S.hairPrior.size() == S.V.size() &&
+        S.hairSd.size() == S.V.size())
+        return hairPriorFromSd(w0 * S.hairSd[t.x] + w1 * S.hairSd[t.y] + w2 * S.hairSd[t.z]);
+    return w0 * maskAt(S, D, t.x) + w1 * maskAt(S, D, t.y) + w2 * maskAt(S, D, t.z);
+}
+
+// mean density mask over triangle t (7-point quadrature where the vertices differ; exact for a linear mask)
+inline float maskMeanTri(const GroomSurface& S, const GroomDescription& D, const glm::uvec3& t) {
+    const float m0 = maskAt(S, D, t.x), m1 = maskAt(S, D, t.y), m2 = maskAt(S, D, t.z);
+    if (std::max(m0, std::max(m1, m2)) - std::min(m0, std::min(m1, m2)) <= 1e-4f) return (m0 + m1 + m2) / 3.0f;
+    const float c = 9.0f / 20.0f, e = 1.0f / 20.0f, mid = 2.0f / 15.0f;   // centroid, vertices, edge midpoints
+    return c * maskInTri(S, D, t, 1.f / 3, 1.f / 3, 1.f / 3) +
+           e * (maskInTri(S, D, t, 1, 0, 0) + maskInTri(S, D, t, 0, 1, 0) + maskInTri(S, D, t, 0, 0, 1)) +
+           mid * (maskInTri(S, D, t, .5f, .5f, 0) + maskInTri(S, D, t, 0, .5f, .5f) + maskInTri(S, D, t, .5f, 0, .5f));
+}
+
 // Head adapter: the head mesh skin triangles, scalp triangles inside the hairline (same eligibility as
 // HeadModel::sampleScalp, with a 1 cm margin so painting decides the final hairline), the exact union SDF.
 inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
@@ -444,8 +564,13 @@ inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
     // natural hairline: scalp eligibility keeps a 1 cm margin so a painted mask can move the hairline; an unpainted scalp
     // description grows inside the head's own hairline only
     S->hairPrior.resize(S->V.size());
-    for (size_t i = 0; i < S->V.size(); ++i)
-        S->hairPrior[i] = glm::smoothstep(-0.006f, 0.0f, H.scalpDist(S->V[i], S->N[i], 0.0f, 0.0f));
+    S->hairSd.resize(S->V.size());
+    S->earAux.resize(S->V.size());
+    for (size_t i = 0; i < S->V.size(); ++i) {
+        S->hairSd[i] = H.scalpDist(S->V[i], S->N[i], 0.0f, 0.0f);
+        S->hairPrior[i] = hairPriorFromSd(S->hairSd[i]);
+        S->earAux[i] = glm::smoothstep(0.002f, 0.015f, H.earMaskDist(S->V[i], true));
+    }
     return S;
 }
 
@@ -517,16 +642,47 @@ inline void restoreLengths(std::vector<glm::vec3>& c, const std::vector<float>& 
         c[k] = c[k - 1] + dir * seg[k - 1];
     }
 }
+// Push point p out of the surface to `clear`. `prev` is its predecessor, already resolved; segLen the segment's length
+// before collision. A few projections along the SDF gradient handle concave junctions of the sampled union SDF (neck /
+// shoulder). The gradient only leads back out the way the point went in when it is shallow: from deep inside, the
+// nearest surface may be an inner one (the orbits, the mouth) 10+ cm away, and following it drew straight segments
+// through the head that showed as dark strokes on the forehead. A push that would leave the point further than 1.5
+// segment lengths (+ 2 mm) from its predecessor is refused: the point is placed from the predecessor instead, at the
+// segment length with its inward component removed, so it slides along the skin.
+inline void collidePoint(const GroomSurface& S, const glm::vec3& prev, glm::vec3& p, float segLen, float clear,
+                         const glm::vec3& fallbackN) {
+    glm::vec3 g;
+    float sd = S.sdf(p, g);
+    if (sd >= clear - 1e-5f) return;
+    glm::vec3 q = p;
+    for (int it = 0; it < 4 && sd < clear - 1e-5f; ++it) {
+        q += safeNorm(g, fallbackN) * (clear - sd);
+        sd = S.sdf(q, g);
+    }
+    if (glm::length(q - prev) <= 1.5f * segLen + 0.002f) { p = q; return; }
+    glm::vec3 gp;
+    S.sdf(prev, gp);
+    const glm::vec3 n = safeNorm(gp, fallbackN);
+    const glm::vec3 d = p - prev;
+    glm::vec3 t = d - n * std::min(0.0f, glm::dot(d, n));
+    t = glm::length(t) > 1e-7f ? glm::normalize(t) : n;
+    q = prev + t * segLen;
+    for (int it = 0; it < 3; ++it) {   // settle onto the clearance shell (shallow now)
+        sd = S.sdf(q, g);
+        if (sd >= clear - 1e-5f) break;
+        q += safeNorm(g, n) * (clear - sd);
+    }
+    p = q;
+}
+
 // push points (except the root) out of the surface
 inline void collideCurve(const GroomSurface& S, std::vector<glm::vec3>& c, float clearanceM) {
     if (!S.sdf) return;
+    glm::vec3 prevOrig = c.empty() ? glm::vec3(0.0f) : c[0];
     for (size_t k = 1; k < c.size(); ++k) {
-        glm::vec3 g;
-        for (int it = 0; it < 4; ++it) {   // several projections: concave junctions of the sampled union SDF
-            const float sd = S.sdf(c[k], g);
-            if (sd >= clearanceM - 1e-5f) break;
-            c[k] += safeNorm(g, glm::vec3(0, 1, 0)) * (clearanceM - sd);
-        }
+        const glm::vec3 orig = c[k];
+        collidePoint(S, c[k - 1], c[k], glm::length(orig - prevOrig), clearanceM, glm::vec3(0, 1, 0));
+        prevOrig = orig;
     }
 }
 // change a curve's length: trim, or extend along the tip direction; keeps the point count
@@ -774,8 +930,28 @@ inline InterpW interpWeights(const GuideSet& G, const glm::vec3& root, const glm
         W.g[i] = cand[i];
         W.w[i] = a * a;
         W.q[i] = rotBetween(G.nrm[size_t(cand[i])], nrm);
-        sum += W.w[i];
     }
+    // a parting: neighbours that leave in opposite directions (one combed left, one right) must not be averaged; the
+    // blend ran straight down through the head and the collision then dragged its points to whatever surface was
+    // nearest inside (the orbits), leaving straight segments through the forehead. Each guide is compared with the
+    // dominant (nearest) one by its root-frame offset at mid-length: full weight within 60 degrees, none past 90.
+    if (k > 1 && G.n >= 3) {
+        const int mid = G.n / 2;
+        auto sig = [&](int i) {
+            const auto& c = G.c[size_t(cand[i])];
+            return W.q[i] * (c[size_t(mid)] - c[0]);
+        };
+        const glm::vec3 s0 = sig(0);
+        const float l0 = glm::length(s0);
+        if (l0 > 1e-6f)
+            for (int i = 1; i < k; ++i) {
+                const glm::vec3 si = sig(i);
+                const float li = glm::length(si);
+                if (li <= 1e-6f) continue;
+                W.w[i] *= glm::smoothstep(0.0f, 0.5f, glm::dot(si, s0) / (li * l0));
+            }
+    }
+    for (int i = 0; i < k; ++i) sum += W.w[i];
     W.n = k;
     if (sum <= 0.0f) { W.n = 1; W.w[0] = 1.0f; return W; }
     for (int i = 0; i < k; ++i) W.w[i] /= sum;
@@ -823,8 +999,10 @@ struct ManualBinding {
 
 struct ManualDescStats {
     std::string name;
-    int strands = 0, points = 0, drivers = 0, guides = 0;
-    float areaCm2 = 0.0f;
+    int strands = 0, points = 0, drivers = 0, guides = 0;   // strands: generated (roots sampled), before the point budget
+    int requested = 0;      // density x eligible area (before max_strands)
+    int kept = 0;           // strands left after the document's point budget (what the renderer receives)
+    float areaCm2 = 0.0f;   // eligible area (cm2; cm of line for along_guides)
 };
 
 struct ManualBuildResult {
@@ -872,6 +1050,7 @@ namespace manual_detail {
 struct Root {
     glm::vec3 p, n;
     int region = 0;
+    float edge = 1.0f;   // density mask at the root (low = at the hairline / mask border)
 };
 
 // roots for one description
@@ -931,7 +1110,7 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
         double w = S.triArea[i];
         {
             const auto& t = S.T[i];
-            w *= double(maskAt(S, D, t.x) + maskAt(S, D, t.y) + maskAt(S, D, t.z)) / 3.0;
+            w *= double(maskMeanTri(S, D, t));
         }
         if (D.area == GenArea::NearGuides) {
             float dmin = 1e30f;
@@ -952,7 +1131,23 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
     for (int k = 0; k < count; ++k) {
         const size_t j = size_t(std::lower_bound(cdf.begin(), cdf.end(), ud(rng) * acc) - cdf.begin());
         const auto& t = S.T[size_t(tri[std::min(j, tri.size() - 1)])];
-        const double r1 = std::sqrt(ud(rng)), r2 = ud(rng);
+        // the triangle was picked by its mask integral (area x mean mask); inside it the root follows the mask (accept
+        // with mask(x) / max vertex mask, redrawn in the same triangle so the count holds). Placing it uniformly let a
+        // large triangle with one vertex at the hairline grow roots at its far corner, 1-4 cm down the forehead or temple.
+        const float m0 = maskAt(S, D, t.x), m1 = maskAt(S, D, t.y), m2 = maskAt(S, D, t.z);
+        const float mMax = std::max(m0, std::max(m1, m2));   // the mask's maximum over the triangle is at a vertex
+        const bool varies = mMax - std::min(m0, std::min(m1, m2)) > 1e-4f;
+        double r1 = 0.0, r2 = 0.0;
+        if (!varies) { r1 = std::sqrt(ud(rng)); r2 = ud(rng); }
+        else {   // a sliver of a coarse triangle may hold the whole band: past the try budget, the best position drawn
+            float best = -1.0f;
+            for (int tries = 0; tries < 256; ++tries) {
+                const double a = std::sqrt(ud(rng)), b = ud(rng);
+                const float mx = maskInTri(S, D, t, float(1 - a), float(a * (1 - b)), float(a * b));
+                if (mx > best) { best = mx; r1 = a; r2 = b; }
+                if (ud(rng) * mMax <= mx) { r1 = a; r2 = b; break; }
+            }
+        }
         const float w0 = float(1 - r1), w1 = float(r1 * (1 - r2)), w2 = float(r1 * r2);
         const glm::vec3 p = S.V[t.x] * w0 + S.V[t.y] * w1 + S.V[t.z] * w2;
         const glm::vec3 nn = safeNorm(S.N[t.x] * w0 + S.N[t.y] * w1 + S.N[t.z] * w2, glm::vec3(0, 1, 0));
@@ -961,26 +1156,110 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
             const uint32_t v = (w0 >= w1 && w0 >= w2) ? t.x : (w1 >= w2 ? t.y : t.z);
             region = D.region[v];
         }
-        out.push_back({p, nn, region});
+        const float edge = maskInTri(S, D, t, w0, w1, w2);
+        out.push_back({p, nn, region, edge});
     }
     return out;
 }
 
-inline void applyClump(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots, float areaCm2) {
+// eligible area of a description (cm2; cm of line for along_guides) without generating it: the same weighting as
+// sampleRoots (surface class, density mask, near-guides falloff), which it runs with density 0 so no root is drawn
+inline float eligibleAreaCm2(const GroomSurface& S, const GroomDescription& D) {
+    if (!S.valid()) return 0.0f;
+    GroomDescription q = D;
+    q.density = 0.0f;
+    const GuideSet G = makeGuideSet(q, S, 2);
+    std::mt19937 rng(1u);
+    std::vector<std::string> warn;
+    float area = 0.0f;
+    sampleRoots(S, q, G, rng, area, warn);
+    return area;
+}
+
+// per-strand context of one description for its expressions, and the count of strands whose expression did not
+// give a finite number (those use the plain value; the build reports them)
+struct StrandExprInfo {
+    float guideId = 0.0f, rootU = 0.5f, rootV = 0.5f, length = 0.0f, normLength = 0.0f, region = 0.0f;
+};
+struct ExprScope {
+    const std::vector<StrandExprInfo>* info = nullptr;
+    std::map<std::string, std::atomic<int>>* failures = nullptr;   // pre-populated with every expression key
+};
+
+// value of an attribute for one strand: the plain value, or its expression evaluated for that strand (clamped to the
+// attribute's range). `hashId` keys rand() of a lone rand(lo, hi) exactly as before the expression engine (clump
+// draws per clump, the rest per strand); `ctxStrand` is the strand whose context the expression reads.
+inline float exprAt(const RandExprs& e, const char* key, float plain, uint32_t hashId, uint32_t seed,
+                    const ExprScope* sc = nullptr, size_t ctxStrand = size_t(-1), bool* failed = nullptr) {
+    if (e.r.empty()) return plain;
+    const auto it = e.r.find(key);
+    if (it == e.r.end()) return plain;
+    uint32_t h = 2166136261u;
+    for (const char* c = key; *c; ++c) h = (h ^ uint32_t(uint8_t(*c))) * 16777619u;
+    glm::vec2 range;
+    if (it->second.isPlainRand(range)) {   // unchanged draws for documents written before general expressions
+        const float t = hash11(hashId * 2654435761u ^ h ^ (seed * 374761393u + 0x2bu));
+        return glm::mix(range.x, range.y, t);
+    }
+    if (ctxStrand == size_t(-1)) ctxStrand = hashId;
+    ExprContext c;
+    c.strandId = float(ctxStrand);
+    c.seed = float(seed);
+    c.value = plain;
+    if (sc && sc->info && ctxStrand < sc->info->size()) {
+        const StrandExprInfo& si = (*sc->info)[ctxStrand];
+        c.guideId = si.guideId; c.rootU = si.rootU; c.rootV = si.rootV;
+        c.length = si.length; c.normalizedLength = si.normLength; c.regionId = si.region;
+    }
+    float v = plain;
+    if (!it->second.eval(c, h, v)) {
+        if (failed) *failed = true;
+        if (sc && sc->failures) {
+            const auto f = sc->failures->find(key);
+            if (f != sc->failures->end()) f->second.fetch_add(1, std::memory_order_relaxed);
+        }
+        return plain;
+    }
+    glm::vec2 lim;
+    return exprAttrRange(key, lim) ? glm::clamp(v, lim.x, lim.y) : v;
+}
+
+inline void applyClump(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots, float areaCm2,
+                       const std::vector<glm::vec3>* guideRoots = nullptr, const ExprScope* sc = nullptr) {
     const size_t nS = P.size();
     if (nS < 2) return;
     // clump centres: spacing from the clump density (centres per cm²)
     const float spacing = 0.01f / std::sqrt(std::max(0.01f, m.clumpDensity)) * 0.95f;
     std::vector<glm::vec3> rp(nS);
     for (size_t i = 0; i < nS; ++i) rp[i] = roots[i].p;
-    std::vector<int> centres = spacedSubset(rp, spacing, m.seed * 7919u + 11u);
+    std::vector<int> centres;
+    float reach = spacing * 3.0f;
+    if (m.clumpUseGuides && guideRoots && !guideRoots->empty()) {
+        // one clump per guide: the strand rooted nearest each guide carries the clump shape
+        float maxNN = 0.0f;
+        for (size_t g = 0; g < guideRoots->size(); ++g) {
+            int bi = -1;
+            float bd = 1e30f, nn = 1e30f;
+            for (size_t i = 0; i < nS; ++i) {
+                const float d = glm::length(rp[i] - (*guideRoots)[g]);
+                if (d < bd) { bd = d; bi = int(i); }
+            }
+            for (size_t h = 0; h < guideRoots->size(); ++h)
+                if (h != g) nn = std::min(nn, glm::length((*guideRoots)[h] - (*guideRoots)[g]));
+            if (nn < 1e29f) maxNN = std::max(maxNN, nn);
+            if (bi >= 0 && std::find(centres.begin(), centres.end(), bi) == centres.end()) centres.push_back(bi);
+        }
+        reach = maxNN > 0.0f ? maxNN * 1.5f : 1e30f;
+    } else {
+        centres = spacedSubset(rp, spacing, m.seed * 7919u + 11u);
+    }
     (void)areaCm2;
     if (centres.empty()) return;
     std::vector<std::vector<glm::vec3>> C(centres.size());
     for (size_t c = 0; c < centres.size(); ++c) C[c] = P[size_t(centres[c])];
     std::vector<float> strength(centres.size());
     for (size_t c = 0; c < centres.size(); ++c)
-        strength[c] = glm::clamp(m.clump, 0.0f, 1.0f) * (1.0f - glm::clamp(m.clumpVariance, 0.0f, 1.0f) * hash11(uint32_t(c) * 2654435761u + m.seed));
+        strength[c] = glm::clamp(exprAt(m.expr, "clump", m.clump, uint32_t(c), m.seed, sc, size_t(centres[c])), 0.0f, 1.0f) * (1.0f - glm::clamp(m.clumpVariance, 0.0f, 1.0f) * hash11(uint32_t(c) * 2654435761u + m.seed));
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < int(nS); ++i) {
         int best = -1;
@@ -990,7 +1269,7 @@ inline void applyClump(const GroomModifier& m, std::vector<std::vector<glm::vec3
             const float d = glm::length(rp[size_t(centres[c])] - rp[size_t(i)]);
             if (d < bd) { bd = d; best = int(c); }
         }
-        if (best < 0 || bd > spacing * 3.0f) continue;
+        if (best < 0 || bd > reach) continue;
         auto& s = P[size_t(i)];
         const auto& cc = C[size_t(best)];
         const int n = int(std::min(s.size(), cc.size()));
@@ -1002,8 +1281,8 @@ inline void applyClump(const GroomModifier& m, std::vector<std::vector<glm::vec3
     }
 }
 
-inline void applyNoise(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots) {
-    const float mag = m.magnitude * 0.01f;
+inline void applyNoise(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots,
+                       const ExprScope* sc = nullptr) {
     const float corr = glm::clamp(m.correlation, 0.0f, 1.0f);
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < int(P.size()); ++i) {
@@ -1011,6 +1290,7 @@ inline void applyNoise(const GroomModifier& m, std::vector<std::vector<glm::vec3
         const int n = int(s.size());
         if (n < 2) continue;
         const auto seg = segLengths(s);
+        const float mag = exprAt(m.expr, "magnitude_cm", m.magnitude, uint32_t(i), m.seed, sc) * 0.01f;
         const glm::vec3 own = hash3(uint32_t(i) * 2246822519u + m.seed) * 97.0f * (1.0f - corr);
         const glm::vec3 base = roots[size_t(i)].p * (30.0f * (1.0f - 0.8f * corr)) + own;
         for (int k = 1; k < n; ++k) {
@@ -1028,18 +1308,19 @@ inline void applyNoise(const GroomModifier& m, std::vector<std::vector<glm::vec3
     }
 }
 
-inline void applyCut(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P) {
+inline void applyCut(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const ExprScope* sc = nullptr) {
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < int(P.size()); ++i) {
         auto& s = P[size_t(i)];
         if (s.size() < 3) continue;
         const float r = hash11(uint32_t(i) * 374761393u + m.seed * 668265263u);
-        const float cut = glm::clamp(m.cutAmount, 0.0f, 0.95f) * glm::mix(1.0f, 2.0f * r, glm::clamp(m.cutRandom, 0.0f, 1.0f));
+        const float cut = glm::clamp(exprAt(m.expr, "amount", m.cutAmount, uint32_t(i), m.seed, sc), 0.0f, 0.95f) * glm::mix(1.0f, 2.0f * r, glm::clamp(m.cutRandom, 0.0f, 1.0f));
         setCurveLength(s, polyLength(s) * std::max(0.05f, 1.0f - cut));
     }
 }
 
-inline void applyCurl(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots) {
+inline void applyCurl(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const std::vector<Root>& roots,
+                      const ExprScope* sc = nullptr) {
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < int(P.size()); ++i) {
         auto& s = P[size_t(i)];
@@ -1047,19 +1328,65 @@ inline void applyCurl(const GroomModifier& m, std::vector<std::vector<glm::vec3>
         if (n < 3) continue;
         std::vector<glm::mat3> F;
         transportFrames(s, roots[size_t(i)].n, F);
-        const float phase = hash11(uint32_t(i) * 2654435761u + m.seed) * 2.0f * kPi;
-        const float cnt = m.curlCount * (0.85f + 0.3f * hash11(uint32_t(i) * 40503u + m.seed));
+        // ringlet group: nearest jittered cell centre (Voronoi) to the root
+        const float cell = std::max(0.5f, m.curlGroupMm) * 1e-3f;
+        const glm::vec3 q = roots[size_t(i)].p / cell;
+        const glm::ivec3 c0 = glm::ivec3(glm::floor(q));
+        uint32_t gid = 0;
+        float best = 1e30f;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const glm::ivec3 c = c0 + glm::ivec3(dx, dy, dz);
+                    const uint32_t h = uint32_t(c.x) * 73856093u ^ uint32_t(c.y) * 19349663u ^ uint32_t(c.z) * 83492791u;
+                    const glm::vec3 jit = glm::vec3(hash11(h), hash11(h * 31u + 7u), hash11(h * 131u + 13u));
+                    const float d2 = glm::dot(glm::vec3(c) + jit - q, glm::vec3(c) + jit - q);
+                    if (d2 < best) { best = d2; gid = h; }
+                }
+        const float coh = glm::clamp(m.curlCoherence, 0.0f, 1.0f);
+        const float gPhase = hash11(gid * 2654435761u + m.seed), sPhase = hash11(uint32_t(i) * 2654435761u + m.seed);
+        // shortest-arc blend of the group and strand phases (0..1 turn)
+        float dp = sPhase - gPhase;
+        dp -= std::round(dp);
+        const float phase = (gPhase + (1.0f - coh) * dp) * 2.0f * kPi;
+        const float jit = glm::mix(hash11(uint32_t(i) * 40503u + m.seed), hash11(gid * 40503u + m.seed), coh);
+        const float period = exprAt(m.expr, "period_cm", m.curlPeriodCm, uint32_t(i), m.seed, sc);
+        const float turns = period > 0.0f ? polyLength(s) / (period * 0.01f) : m.curlCount;
+        const float cnt = turns * (0.85f + 0.3f * jit);
+        const float radius = exprAt(m.expr, "radius_mm", m.curlRadiusMm, uint32_t(i), m.seed, sc);
         const auto base = s;
         for (int k = 1; k < n; ++k) {
             const float u = float(k) / float(n - 1);
             const float th = 2.0f * kPi * cnt * u + phase;
-            const float r = m.curlRadiusMm * 1e-3f * m.curlScale.eval(u);
+            const float r = radius * 1e-3f * m.curlScale.eval(u);
             s[size_t(k)] = base[size_t(k)] + (F[size_t(k)][1] * std::cos(th) + F[size_t(k)][2] * std::sin(th)) * r;
         }
     }
 }
 
+inline void applyFrizz(const GroomModifier& m, std::vector<std::vector<glm::vec3>>& P, const ExprScope* sc = nullptr) {
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < int(P.size()); ++i) {
+        auto& s = P[size_t(i)];
+        const int n = int(s.size());
+        if (n < 3) continue;
+        const float h = hash11(uint32_t(i) * 2654435761u + m.seed * 97u);
+        const bool flyaway = hash11(uint32_t(i) * 1597334677u + m.seed) < glm::clamp(m.flyawayFraction, 0.0f, 1.0f);
+        if (!flyaway && h >= glm::clamp(m.frizzFraction, 0.0f, 1.0f)) continue;
+        const float mag = (flyaway ? 4.0f : 1.0f) * exprAt(m.expr, "magnitude_mm", m.frizzMm, uint32_t(i), m.seed, sc) * 1e-3f * (0.5f + h);
+        const float freq = flyaway ? std::max(1.0f, m.frizzFrequency * 0.25f) : m.frizzFrequency;
+        const glm::vec3 base = hash3(uint32_t(i) * 2246822519u + m.seed) * 131.0f;
+        for (int k = 1; k < n; ++k) {
+            const float u = float(k) / float(n - 1);
+            const glm::vec3 tan = safeNorm(s[size_t(std::min(k + 1, n - 1))] - s[size_t(k - 1)]);
+            const glm::vec3 d = projT(vnoise3(base + glm::vec3(u * freq, 0.0f, 0.0f)) * 2.0f, tan);
+            s[size_t(k)] += d * mag * m.frizzScale.eval(u);
+        }
+    }
+}
+
 }  // namespace manual_detail
+using manual_detail::eligibleAreaCm2;   // public: the area a count is spread over (groom_strand_distribution.md)
 
 inline float driverClearanceM(DescKind k) { return k == DescKind::Scalp || k == DescKind::Custom ? 0.0012f : 0.0003f; }
 
@@ -1081,6 +1408,154 @@ inline float driverSpacingM(DescKind k) {
     return 0.009f;
 }
 
+// Curl class (1 straight .. 4 coily) of a groom, from the head hair's enabled curl modifiers: tight radius and short
+// period read as coily, wide and long as wavy.
+inline float manualCurlPattern(const ManualGroomDoc& doc) {
+    float best = 1.0f;
+    for (const auto& D : doc.descs) {
+        if (!D.visible || D.kind != DescKind::Scalp) continue;
+        for (const auto& m : D.modifiers) {
+            if (!m.enabled || m.type != ModType::Curl || m.curlRadiusMm <= 0.2f) continue;
+            const float per = m.curlPeriodCm > 0.0f ? m.curlPeriodCm : 6.0f;
+            // period 6 cm -> 2 (wavy), 2.2 -> 3 (curly), 0.9 -> 4 (coily)
+            const float c = glm::clamp(2.0f + 2.0f * std::log(6.0f / std::max(0.3f, per)) / std::log(6.0f / 0.9f), 1.5f, 4.0f);
+            best = std::max(best, c);
+        }
+    }
+    return best;
+}
+
+// Per-point self-shadowing ("vertShade", 110 = unoccluded): optical depth through the hair's own density along the
+// outward and upward directions, from a point-density grid. Inner layers and clump cores darken like real hair
+// instead of every strand being lit as if it were on the surface.
+inline void bakeManualShade(Groom& out, const glm::vec3& C) {
+    const size_t nP = out.pos.size();
+    if (nP == 0) return;
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    for (const auto& p : out.pos) { lo = glm::min(lo, p); hi = glm::max(hi, p); }
+    lo -= glm::vec3(0.01f);
+    hi += glm::vec3(0.01f);
+    const float cell = std::max(0.004f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)) / 96.0f);
+    const glm::ivec3 N = glm::max(glm::ivec3(1), glm::ivec3(glm::ceil((hi - lo) / cell)));
+    std::vector<float> dens(size_t(N.x) * N.y * N.z, 0.0f);
+    auto idx = [&](const glm::vec3& p, glm::ivec3& c) {
+        c = glm::ivec3(glm::floor((p - lo) / cell));
+        return c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < N.x && c.y < N.y && c.z < N.z;
+    };
+    // splat strand length (not point count: simplified strands have uneven spacing)
+    for (size_t s = 0; s < out.strandFirst.size(); ++s) {
+        const uint32_t a = out.strandFirst[s], n = out.strandCount[s];
+        for (uint32_t k = 1; k < n; ++k) {
+            const glm::vec3 p0 = out.pos[a + k - 1], p1 = out.pos[a + k];
+            const float L = glm::length(p1 - p0);
+            const int steps = std::max(1, int(L / (cell * 0.5f)));
+            for (int t = 0; t < steps; ++t) {
+                glm::ivec3 c;
+                if (idx(glm::mix(p0, p1, (float(t) + 0.5f) / float(steps)), c)) dens[(size_t(c.z) * N.y + c.y) * N.x + c.x] += L / float(steps);
+            }
+        }
+    }
+    // normalise by a dense-but-not-extreme cell (90th percentile of the occupied cells)
+    std::vector<float> occ;
+    for (float d : dens) if (d > 0.0f) occ.push_back(d);
+    if (occ.empty()) return;
+    std::nth_element(occ.begin(), occ.begin() + long(occ.size() * 9 / 10), occ.end());
+    const float ref = std::max(1e-6f, occ[occ.size() * 9 / 10]);
+    for (float& d : dens) d /= ref;
+    out.vertShade.assign(nP, 110);
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < int(nP); ++i) {
+        const glm::vec3 p = out.pos[size_t(i)];
+        glm::vec3 r = p - C;
+        r.y = std::max(r.y, -0.25f * glm::length(r));
+        const glm::vec3 dirs[2] = {safeNorm(r, glm::vec3(0, 1, 0)), safeNorm(safeNorm(r, glm::vec3(0, 1, 0)) + glm::vec3(0, 1.2f, 0))};
+        float tau = 0.0f;
+        for (const auto& d : dirs)
+            for (int st = 1; st <= 6; ++st) {
+                glm::ivec3 c;
+                if (idx(p + d * (cell * 1.1f * float(st)), c)) tau += dens[(size_t(c.z) * N.y + c.y) * N.x + c.x];
+            }
+        const float vis = std::exp(-0.22f * tau);
+        // same range as the procedural lock / crevice micro-AO (0.6 .. 1.04); bit 0 is the renderer's "woven" flag
+        out.vertShade[size_t(i)] = uint8_t(std::lround(110.0f * glm::mix(0.62f, 1.04f, vis))) & 0xFEu;
+    }
+}
+
+// Scalp coverage layer (the renderer's scalp base pass): the skin under the head hair is tinted with the hair colour
+// and fibre-striated along the local strand flow, so the scalp does not show through as bare skin between strands.
+// Hairline: the natural hairline distance, or the painted density mask where one is painted.
+template <class DescOutT>
+inline void buildManualScalpBase(const GroomSurface& S, const ManualGroomDoc& doc, const std::vector<DescOutT>& per, Groom& out) {
+    const size_t nV = S.V.size();
+    std::vector<float> m(nV, -1.0f);
+    bool painted = false, any = false;
+    std::vector<glm::vec3> roots, flows;
+    for (size_t di = 0; di < doc.descs.size(); ++di) {
+        const auto& D = doc.descs[di];
+        if (!D.visible || D.kind != DescKind::Scalp || per[di].strands.empty()) continue;
+        any = true;
+        painted = painted || D.mask.size() == nV;
+        for (size_t v = 0; v < nV; ++v) m[v] = std::max(m[v], maskAt(S, D, v));
+        for (size_t i = 0; i < per[di].strands.size(); i += 2) {
+            const auto& sp = per[di].strands[i];
+            if (sp.size() < 2) continue;
+            // flow: the strand's direction over its first ~8 mm
+            glm::vec3 q = sp.back();
+            float arc = 0.0f;
+            for (size_t k = 1; k < sp.size(); ++k) { arc += glm::length(sp[k] - sp[k - 1]); if (arc >= 0.008f) { q = sp[k]; break; } }
+            roots.push_back(sp[0]);
+            flows.push_back(q - sp[0]);
+        }
+    }
+    if (!any || roots.empty()) return;
+    // root grid for the nearest-flow lookup
+    const float cell = 0.01f;
+    std::unordered_map<int64_t, std::vector<int>> grid;
+    auto key = [&](const glm::ivec3& c) { return (int64_t(c.x + 512) << 40) | (int64_t(c.y + 512) << 20) | int64_t(c.z + 512); };
+    for (size_t i = 0; i < roots.size(); ++i) grid[key(glm::ivec3(glm::floor(roots[i] / cell)))].push_back(int(i));
+    std::vector<float> sd(nV, -1.0f);
+    for (size_t v = 0; v < nV; ++v) {
+        if (m[v] < 0.0f) continue;
+        sd[v] = (!painted && S.hairSd.size() == nV) ? S.hairSd[v] : (m[v] - 0.4f) * 0.03f;
+    }
+    std::vector<int64_t> remap(nV, -1);
+    for (size_t t = 0; t < S.T.size(); ++t) {
+        if (!S.triScalp[t]) continue;
+        const glm::uvec3 tr = S.T[t];
+        if (std::max(sd[tr.x], std::max(sd[tr.y], sd[tr.z])) < -0.010f) continue;
+        for (int c = 0; c < 3; ++c) {
+            const uint32_t v = tr[c];
+            if (remap[v] < 0) {
+                remap[v] = int64_t(out.scalpPos.size());
+                const glm::vec3 p = S.V[v], n = S.N[v];
+                // nearest strand root's flow, projected on the tangent plane
+                glm::vec3 fl(0.0f, -1.0f, 0.0f);
+                float bd = 1e30f;
+                const glm::ivec3 c0 = glm::ivec3(glm::floor(p / cell));
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            auto it = grid.find(key(c0 + glm::ivec3(dx, dy, dz)));
+                            if (it == grid.end()) continue;
+                            for (int ri : it->second) {
+                                const float d = glm::length(roots[size_t(ri)] - p);
+                                if (d < bd) { bd = d; fl = flows[size_t(ri)]; }
+                            }
+                        }
+                fl = safeNorm(projT(fl, n), safeNorm(projT(glm::vec3(0, -1, 0), n), glm::vec3(0, 0, -1)));
+                const float aux = S.earAux.size() == nV ? S.earAux[v] : 1.0f;
+                out.scalpPos.push_back(p + n * 0.00035f);
+                out.scalpNrm.push_back(n);
+                out.scalpFlow.push_back(fl);
+                out.scalpSd.push_back(sd[v]);
+                out.scalpAux.push_back(aux);
+                out.scalpAlpha.push_back(glm::smoothstep(-0.002f, 0.010f, sd[v]) * aux);
+            }
+            out.scalpIdx.push_back(uint32_t(remap[v]));
+        }
+    }
+}
+
 // Interpolate, modify, collide and assemble every visible description into one Groom.
 inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGroomDoc& doc) {
     using namespace manual_detail;
@@ -1098,6 +1573,10 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         std::vector<std::vector<glm::vec3>> strands;
         std::vector<Root> roots;
         std::vector<int> strandDriver;        // global driver index
+        std::vector<float> widthK;            // per strand width factor (hairline)
+        std::vector<uint8_t> vellus;          // short fine hairline strands
+        std::vector<StrandExprInfo> exprInfo; // per strand context for expressions
+        int widthExprFails = 0;               // width_mm expression evaluations without a finite value
     };
     std::vector<DescOut> per(doc.descs.size());
     std::vector<std::vector<glm::vec3>> driverCurves;
@@ -1123,10 +1602,56 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         const size_t nS = o.roots.size();
         o.strands.assign(nS, {});
         std::vector<InterpW> W(nS);
+        // expression context: root position around / up the head (in the description's own root frame), the
+        // dominant guide and, for length_scale, the guide-weighted length before scaling
+        std::map<std::string, std::atomic<int>> exprFails;
+        for (const auto& m : D.modifiers) for (const auto& kv : m.expr.r) exprFails[kv.first];
+        for (const auto& kv : D.expr.r) exprFails[kv.first];
+        const bool anyExpr = !exprFails.empty();
+        o.exprInfo.clear();
+        std::vector<float> guideLen;
+        if (anyExpr) {
+            o.exprInfo.assign(nS, {});
+            glm::vec3 c0(0.0f);
+            float y0 = 1e30f, y1 = -1e30f;
+            for (const auto& r : o.roots) { c0 += r.p; y0 = std::min(y0, r.p.y); y1 = std::max(y1, r.p.y); }
+            c0 /= float(nS);
+            for (size_t i = 0; i < nS; ++i) {
+                const glm::vec3 d = o.roots[i].p - c0;
+                float u = std::atan2(d.x, d.z) / (2.0f * kPi);
+                if (u < 0.0f) u += 1.0f;
+                o.exprInfo[i].rootU = u;
+                o.exprInfo[i].rootV = y1 > y0 ? (o.roots[i].p.y - y0) / (y1 - y0) : 0.5f;
+                o.exprInfo[i].region = float(o.roots[i].region);
+            }
+            for (const auto& g : Gs.c) guideLen.push_back(polyLength(g));
+        }
+        ExprScope scope{anyExpr ? &o.exprInfo : nullptr, anyExpr ? &exprFails : nullptr};
         #pragma omp parallel for schedule(dynamic, 256)
         for (int i = 0; i < int(nS); ++i) {
             W[size_t(i)] = interpWeights(Gs, o.roots[size_t(i)].p, o.roots[size_t(i)].n, o.roots[size_t(i)].region);
-            interpolateShape(Gs, W[size_t(i)], o.roots[size_t(i)].p, o.roots[size_t(i)].n, D.lengthScale, o.strands[size_t(i)]);
+            if (anyExpr) {
+                const InterpW& w = W[size_t(i)];
+                int gBest = w.n > 0 ? w.g[0] : 0;
+                float wBest = -1.0f, lenW = 0.0f, wSum = 0.0f;
+                for (int k = 0; k < w.n; ++k) {
+                    if (w.g[k] < 0) continue;
+                    if (w.w[k] > wBest) { wBest = w.w[k]; gBest = w.g[k]; }
+                    if (size_t(w.g[k]) < guideLen.size()) { lenW += w.w[k] * guideLen[size_t(w.g[k])]; wSum += w.w[k]; }
+                }
+                o.exprInfo[size_t(i)].guideId = float(std::max(0, gBest));
+                o.exprInfo[size_t(i)].length = wSum > 0.0f ? lenW / wSum * 100.0f : 0.0f;   // pre-scale, cm
+            }
+            interpolateShape(Gs, W[size_t(i)], o.roots[size_t(i)].p, o.roots[size_t(i)].n,
+                             exprAt(D.expr, "length_scale", D.lengthScale, uint32_t(i), D.seed, &scope), o.strands[size_t(i)]);
+        }
+        if (anyExpr) {   // from here on `length` is the interpolated strand's own length (cm), before modifiers
+            float Lmax = 0.0f;
+            for (size_t i = 0; i < nS; ++i) {
+                o.exprInfo[i].length = polyLength(o.strands[i]) * 100.0f;
+                Lmax = std::max(Lmax, o.exprInfo[i].length);
+            }
+            for (auto& si : o.exprInfo) si.normLength = Lmax > 0.0f ? si.length / Lmax : 0.0f;
         }
         // drivers: spaced subset of the roots, un-modified interpolated curves at the driver resolution
         std::vector<glm::vec3> rp(nS);
@@ -1163,10 +1688,75 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         for (const auto& m : D.modifiers) {
             if (!m.enabled) continue;
             switch (m.type) {
-                case ModType::Clump: applyClump(m, o.strands, o.roots, area); break;
-                case ModType::Noise: applyNoise(m, o.strands, o.roots); break;
-                case ModType::Cut: applyCut(m, o.strands); break;
-                case ModType::Curl: applyCurl(m, o.strands, o.roots); break;
+                case ModType::Clump: applyClump(m, o.strands, o.roots, area, &Gs.root, &scope); break;
+                case ModType::Noise: applyNoise(m, o.strands, o.roots, &scope); break;
+                case ModType::Cut: applyCut(m, o.strands, &scope); break;
+                case ModType::Curl: {
+                    // too few points a turn draws each curl as a zig-zag (neighbours cross into a net): say so
+                    double Lm = 0.0;   // longest strand before curling (axis length)
+                    for (size_t i = 0; i < o.strands.size(); i += 16) Lm = std::max(Lm, double(polyLength(o.strands[i])));
+                    applyCurl(m, o.strands, o.roots, &scope);
+                    const float per = m.curlPeriodCm > 0.0f ? m.curlPeriodCm * 0.01f : 0.0f;
+                    const float turns = per > 0.0f ? float(Lm) / per : m.curlCount;
+                    if (turns > 0.5f && float(D.cvCount) / turns < 5.0f) {
+                        char msg[200];
+                        std::snprintf(msg, sizeof msg, ": curl under-sampled (%.1f CVs a turn): raise cv_count toward %d or lengthen period_cm",
+                                      double(float(D.cvCount) / turns), std::min(96, int(std::ceil(turns * 7.0f)) + 8));
+                        R.warnings.push_back(D.name + msg);
+                    }
+                    break;
+                }
+                case ModType::Frizz: applyFrizz(m, o.strands, &scope); break;
+            }
+        }
+        // expressions that gave a non-finite value: those strands used the plain value. width_mm is evaluated when the
+        // strands are emitted (below) and reported there.
+        for (const auto& [k, n] : exprFails) {
+            const int c = n.load();
+            if (c <= 0 || k == "width_mm") continue;
+            const bool onDesc = D.expr.has(k);
+            std::string txt = onDesc ? D.expr.text(k) : std::string();
+            if (!onDesc) for (const auto& m : D.modifiers) if (m.expr.has(k)) { txt = m.expr.text(k); break; }
+            char msg[160];
+            std::snprintf(msg, sizeof msg, ": %s expression gave no finite value for %d of %zu strands (their plain value was used): ",
+                          k.c_str(), c, nS);
+            R.warnings.push_back(D.name + msg + txt);
+        }
+        // root volume (body): each strand stands off the head by its own layer height, reached over the first
+        // centimetres; the push is radial from the head centre (horizontal below it), so hanging lengths widen
+        // the silhouette instead of growing longer
+        o.widthK.assign(nS, 1.0f);
+        o.vellus.assign(nS, 0);
+        if (D.volumeMm > 0.0f && (D.kind == DescKind::Scalp || D.kind == DescKind::Custom)) {
+            #pragma omp parallel for schedule(static)
+            for (int i = 0; i < int(nS); ++i) {
+                auto& sp = o.strands[size_t(i)];
+                const float h = D.volumeMm * 1e-3f * (0.12f + 0.88f * std::sqrt(hash11(uint32_t(i) * 668265263u + D.seed + 3u)));
+                float arc = 0.0f;
+                for (size_t k = 1; k < sp.size(); ++k) {
+                    arc += glm::length(sp[k] - sp[k - 1]);
+                    glm::vec3 d = sp[k] - S.C;
+                    d.y = std::max(d.y, 0.0f);
+                    const glm::vec3 dir = safeNorm(glm::mix(o.roots[size_t(i)].n, safeNorm(d, o.roots[size_t(i)].n), 0.6f), o.roots[size_t(i)].n);
+                    sp[k] += dir * h * glm::smoothstep(0.0f, 0.035f, arc);
+                }
+            }
+        }
+        // hairline: thinner strands where the mask fades; a share of them become short fine vellus hairs
+        if (D.kind == DescKind::Scalp) {
+            for (int i = 0; i < int(nS); ++i) {
+                const float ef = glm::smoothstep(0.2f, 0.9f, o.roots[size_t(i)].edge);
+                o.widthK[size_t(i)] = glm::mix(0.5f, 1.0f, ef);
+                if (D.hairlineSoftness > 0.0f && hash11(uint32_t(i) * 374761393u + D.seed + 17u) < D.hairlineSoftness * (1.0f - ef)) {
+                    auto& sp = o.strands[size_t(i)];
+                    const float L = polyLength(sp);
+                    // vellus / baby hairs are 6-28 mm whatever the style's length (a share of a 50 cm curly strand
+                    // left 2-15 cm hairs lying across the forehead), never more than a quarter of the strand
+                    const float vl = glm::mix(0.006f, 0.028f, hash11(uint32_t(i) * 40503u + D.seed));
+                    setCurveLength(sp, std::max(0.004f, std::min(vl, 0.25f * L)));
+                    o.vellus[size_t(i)] = 1;
+                    o.widthK[size_t(i)] *= 0.6f;
+                }
             }
         }
         // collide
@@ -1175,20 +1765,18 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         #pragma omp parallel for schedule(static)
         for (int i = 0; i < int(nS); ++i) {
             auto& s = o.strands[size_t(i)];
+            glm::vec3 prevOrig = s.empty() ? glm::vec3(0.0f) : s[0];
             for (size_t k = 1; k < s.size(); ++k) {
                 const float u = float(k) / float(s.size() - 1);
-                glm::vec3 g;
                 const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
-                // a few projections: the SDF is a sampled union (head, ears, body capsules); one step along the
-                // gradient can stop short in a concave junction (neck / shoulder)
-                for (int it = 0; it < 4; ++it) {
-                    const float sd = S.sdf(s[k], g);
-                    if (sd >= clear - 1e-5f) break;
-                    s[k] += safeNorm(g, o.roots[size_t(i)].n) * (clear - sd);
-                }
+                const glm::vec3 orig = s[k];
+                collidePoint(S, s[k - 1], s[k], glm::length(orig - prevOrig), clear, o.roots[size_t(i)].n);
+                prevOrig = orig;
             }
         }
         st.strands = int(nS);
+        st.requested = D.area == GenArea::AlongGuides ? std::max(1, int(std::lround(D.density * area)))
+                                                      : int(std::lround(double(D.density) * double(area)));
         st.drivers = int(drv.size());
         R.descStats.push_back(st);
     }
@@ -1219,6 +1807,23 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         out.guidePinned[size_t(g)] = D.simulate ? 2 : M;
         out.guideStiff[size_t(g)] = D.simulate ? glm::clamp(D.stiffness, 0.0f, 1.0f) : 1.0f;
         out.guideLocalStiff[size_t(g)] = D.simulate ? 0.4f + 0.5f * glm::clamp(D.stiffness, 0.0f, 1.0f) : 1.0f;
+    }
+
+    // ---- per-strand point reduction: Douglas-Peucker keeps curl and frizz extremes and drops redundant points on
+    // straight runs, so the point budget holds far more strands (coverage) at the same render cost
+    for (auto& o : per) {
+        #pragma omp parallel for schedule(dynamic, 512)
+        for (int i = 0; i < int(o.strands.size()); ++i) {
+            auto& sp = o.strands[size_t(i)];
+            if (sp.size() <= 5) continue;
+            std::vector<int> keep;
+            simplifyDP(sp, 0.00030f, keep, 0.018f);
+            if (keep.size() < 4 || keep.size() >= sp.size()) continue;
+            std::vector<glm::vec3> r;
+            r.reserve(keep.size());
+            for (int k : keep) r.push_back(sp[size_t(k)]);
+            sp.swap(r);
+        }
     }
 
     // ---- render strands sorted by driver; point budget
@@ -1257,7 +1862,7 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         if (!hiSet && D.kind == DescKind::Scalp) { hiSig = melaninSigma(D.highlightEumelanin, D.highlightPheomelanin); hiSet = true; }
     if (!hiSet && !doc.descs.empty()) hiSig = melaninSigma(doc.descs[0].highlightEumelanin, doc.descs[0].highlightPheomelanin);
     int curG = -1;
-    std::vector<int> descPts(doc.descs.size(), 0);
+    std::vector<int> descPts(doc.descs.size(), 0), descKept(doc.descs.size(), 0);
     for (size_t si = 0; si < items.size(); ++si) {
         const auto& it = items[si];
         while (curG < it.driver) { ++curG; out.guideStrandBegin[size_t(curG)] = uint32_t(si); }
@@ -1268,11 +1873,22 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         out.strandCount.push_back(uint32_t(P.size()));
         out.strandGuide.push_back(it.driver);
         out.strandSeed.push_back(hash11(key));
-        out.strandVellus.push_back(0);
+        const auto& PO = per[size_t(it.desc)];
+        const bool vel = size_t(it.idx) < PO.vellus.size() && PO.vellus[size_t(it.idx)];
+        out.strandVellus.push_back(vel ? 1 : 0);
         out.strandBlunt.push_back(0);
         out.strandLoose.push_back(0);
         out.strandFace.push_back((D.kind == DescKind::Brows || D.kind == DescKind::Lashes) ? 1 : 0);
-        const float w = D.widthMm * 1e-3f * (0.85f + 0.3f * hash11(key ^ 0x51u)) * std::min(widthComp, 2.6f);
+        const float wk = size_t(it.idx) < PO.widthK.size() ? PO.widthK[size_t(it.idx)] : 1.0f;
+        const ExprScope wScope{&PO.exprInfo, nullptr};
+        float wPlain = D.widthMm;
+        if (D.expr.has("width_mm")) {
+            bool failed = false;
+            wPlain = exprAt(D.expr, "width_mm", D.widthMm, uint32_t(it.idx), D.seed, &wScope, size_t(-1), &failed);
+            if (failed) ++per[size_t(it.desc)].widthExprFails;
+        }
+        const float w = (D.expr.has("width_mm") ? wPlain
+                                                 : D.widthMm * (0.85f + 0.3f * hash11(key ^ 0x51u))) * 1e-3f * std::min(widthComp, 2.6f) * wk;
         out.strandWidth.push_back(w);
         glm::vec3 sig = melaninSigma(D.eumelanin, D.pheomelanin) * (1.0f + D.pigmentVariation * (hash11(key ^ 0xa7u) * 2.0f - 1.0f));
         out.strandSigma.push_back(sig);
@@ -1290,17 +1906,29 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
             out.ptWidth.push_back(w * std::max(0.02f, D.widthRamp.eval(u)));
         }
         descPts[size_t(it.desc)] += int(P.size());
+        ++descKept[size_t(it.desc)];
     }
     while (curG < nG) { ++curG; out.guideStrandBegin[size_t(curG)] = uint32_t(items.size()); }
+    for (size_t di = 0; di < per.size() && di < doc.descs.size(); ++di) {
+        if (per[di].widthExprFails <= 0) continue;
+        char msg[160];
+        std::snprintf(msg, sizeof msg, ": width_mm expression gave no finite value for %d strands (their plain value was used): ",
+                      per[di].widthExprFails);
+        R.warnings.push_back(doc.descs[di].name + msg + doc.descs[di].expr.text("width_mm"));
+    }
     for (auto& st : R.descStats) {
         const int di = doc.find(st.name);
-        if (di >= 0) st.points = descPts[size_t(di)];
+        if (di >= 0) { st.points = descPts[size_t(di)]; st.kept = descKept[size_t(di)]; }
     }
 
-    // ---- spec: a neutral sleek spec so the renderer takes the plain strand path (no tie / volume logic)
+    bakeManualShade(out, S.C);
+    buildManualScalpBase(S, doc, per, out);
+
+    // ---- spec: no ties, so the renderer takes the plain strand path; the curl class follows the head hair's
+    // curl modifier (the renderer picks its curly lock / volume paths from it)
     StyleSpec spec;
     spec.name = "groom:" + doc.name;
-    spec.curlPattern = 1.0f;
+    spec.curlPattern = manualCurlPattern(doc);
     spec.flyaways = 0.0f;
     spec.tipLighten = doc.tipLighten;
     for (const auto& D : doc.descs)
@@ -1458,21 +2086,45 @@ inline nlohmann::json modifierToJson(const GroomModifier& m) {
     switch (m.type) {
         case ModType::Clump:
             j["clump"] = m.clump; j["clump_scale"] = rampToJson(m.clumpScale); j["density"] = m.clumpDensity; j["variance"] = m.clumpVariance;
+            j["use_guides"] = m.clumpUseGuides;
             break;
         case ModType::Noise:
             j["magnitude_cm"] = m.magnitude; j["frequency"] = m.frequency; j["magnitude_scale"] = rampToJson(m.magScale);
             j["correlation"] = m.correlation; j["preserve_length"] = m.preserveLength;
             break;
         case ModType::Cut: j["amount"] = m.cutAmount; j["random"] = m.cutRandom; break;
-        case ModType::Curl: j["radius_mm"] = m.curlRadiusMm; j["count"] = m.curlCount; j["curl_scale"] = rampToJson(m.curlScale); break;
+        case ModType::Curl:
+            j["radius_mm"] = m.curlRadiusMm; j["count"] = m.curlCount; j["period_cm"] = m.curlPeriodCm; j["coherence"] = m.curlCoherence; j["group_mm"] = m.curlGroupMm; j["curl_scale"] = rampToJson(m.curlScale);
+            break;
+        case ModType::Frizz:
+            j["magnitude_mm"] = m.frizzMm; j["frequency"] = m.frizzFrequency; j["fraction"] = m.frizzFraction;
+            j["flyaways"] = m.flyawayFraction; j["frizz_scale"] = rampToJson(m.frizzScale);
+            break;
     }
+    for (const auto& [k, e] : m.expr.r) j[k] = e.text();   // the expression replaces the plain value
     return j;
 }
 
 // Apply modifier parameters from JSON (unknown keys are reported in `unknown`). Ranges are clamped by the caller.
-inline void modifierFromJson(const nlohmann::json& j, GroomModifier& m, std::vector<std::string>* unknown = nullptr) {
+// An invalid expression leaves its attribute unchanged and is reported in `invalid` ("key: message @pos").
+inline void modifierFromJson(const nlohmann::json& j, GroomModifier& m, std::vector<std::string>* unknown = nullptr,
+                             std::vector<std::string>* invalid = nullptr) {
     for (const auto& [k, v] : j.items()) {
-        auto f = [&](float& dst) { if (v.is_number()) dst = v.get<float>(); };
+        // a number sets the attribute (and drops its expression); a string is a per-strand expression. A lone
+        // rand(lo, hi) also sets the plain value to its midpoint (shown by UIs that know no expressions); any other
+        // expression keeps the plain value, which it can read as `value`.
+        auto f = [&](float& dst) {
+            const std::string key = k == "magnitude" ? "magnitude_cm" : k;
+            if (v.is_number()) { dst = v.get<float>(); m.expr.r.erase(key); return; }
+            if (!v.is_string()) return;
+            ExprError err;
+            if (!m.expr.set(key, v.get<std::string>(), err)) {
+                if (invalid) invalid->push_back(key + ": " + err.message + " (at " + std::to_string(err.pos) + ")");
+                return;
+            }
+            glm::vec2 r;
+            if (m.expr.range(key, r)) dst = 0.5f * (r.x + r.y);
+        };
         if (k == "type" || k == "name") continue;
         else if (k == "enabled") m.enabled = v.is_boolean() ? v.get<bool>() : m.enabled;
         else if (k == "seed") m.seed = v.is_number() ? uint32_t(v.get<double>()) : m.seed;
@@ -1480,8 +2132,16 @@ inline void modifierFromJson(const nlohmann::json& j, GroomModifier& m, std::vec
         else if (k == "clump_scale") rampFromJson(v, m.clumpScale);
         else if (k == "density") f(m.clumpDensity);
         else if (k == "variance") f(m.clumpVariance);
+        else if (k == "use_guides") m.clumpUseGuides = v.is_boolean() ? v.get<bool>() : m.clumpUseGuides;
         else if (k == "magnitude_cm" || k == "magnitude") f(m.magnitude);
-        else if (k == "frequency") f(m.frequency);
+        else if (k == "frequency") f(m.type == ModType::Frizz ? m.frizzFrequency : m.frequency);
+        else if (k == "magnitude_mm") f(m.frizzMm);
+        else if (k == "fraction") f(m.frizzFraction);
+        else if (k == "flyaways") f(m.flyawayFraction);
+        else if (k == "frizz_scale") rampFromJson(v, m.frizzScale);
+        else if (k == "period_cm") f(m.curlPeriodCm);
+        else if (k == "coherence") f(m.curlCoherence);
+        else if (k == "group_mm") f(m.curlGroupMm);
         else if (k == "magnitude_scale") rampFromJson(v, m.magScale);
         else if (k == "correlation") f(m.correlation);
         else if (k == "preserve_length") f(m.preserveLength);
@@ -1506,10 +2166,12 @@ inline nlohmann::json descToJson(const GroomDescription& d, bool withMaps = true
     nlohmann::json j = {{"name", d.name}, {"collection", d.collection}, {"kind", descKindName(d.kind)}, {"visible", d.visible},
                         {"area", genAreaName(d.area)}, {"density", d.density}, {"near_radius_mm", d.nearRadiusMm}, {"seed", d.seed},
                         {"max_strands", d.maxStrands}, {"cv_count", d.cvCount}, {"length_scale", d.lengthScale}, {"width_mm", d.widthMm},
-                        {"width_ramp", rampToJson(d.widthRamp)}, {"stiffness", d.stiffness}, {"simulate", d.simulate},
+                        {"width_ramp", rampToJson(d.widthRamp)}, {"volume_mm", d.volumeMm},
+                        {"hairline_softness", d.hairlineSoftness}, {"stiffness", d.stiffness}, {"simulate", d.simulate},
                         {"eumelanin", d.eumelanin}, {"pheomelanin", d.pheomelanin}, {"pigment_variation", d.pigmentVariation},
                         {"highlight_fraction", d.highlightFraction}, {"highlight_eumelanin", d.highlightEumelanin},
                         {"highlight_pheomelanin", d.highlightPheomelanin}, {"modifiers", mods}, {"guides", g}};
+    for (const auto& [k, e] : d.expr.r) j[k] = e.text();
     if (withMaps) {
         if (!d.mask.empty()) {
             std::vector<uint8_t> q(d.mask.size());
@@ -1534,9 +2196,23 @@ inline bool descFromJson(const nlohmann::json& j, GroomDescription& d, std::stri
         d.seed = j.value("seed", d.seed);
         d.maxStrands = j.value("max_strands", d.maxStrands);
         d.cvCount = j.value("cv_count", d.cvCount);
-        d.lengthScale = j.value("length_scale", d.lengthScale);
-        d.widthMm = j.value("width_mm", d.widthMm);
+        // length_scale / width_mm: a number or a per-strand expression (an invalid one fails the load)
+        for (const char* k : {"length_scale", "width_mm"}) {
+            float& dst = std::string(k) == "width_mm" ? d.widthMm : d.lengthScale;
+            if (!j.contains(k)) continue;
+            if (j[k].is_number()) { dst = j[k].get<float>(); d.expr.r.erase(k); continue; }
+            if (!j[k].is_string()) continue;
+            ExprError xe;
+            if (!d.expr.set(k, j[k].get<std::string>(), xe)) {
+                err = d.name + "." + k + ": invalid expression: " + xe.message + " (at " + std::to_string(xe.pos) + ")";
+                return false;
+            }
+            glm::vec2 r;
+            if (d.expr.range(k, r)) dst = 0.5f * (r.x + r.y);
+        }
         if (j.contains("width_ramp")) rampFromJson(j["width_ramp"], d.widthRamp);
+        d.volumeMm = j.value("volume_mm", 0.0f);                 // documents before these fields: unchanged look
+        d.hairlineSoftness = j.value("hairline_softness", 0.0f);
         d.stiffness = j.value("stiffness", d.stiffness);
         d.simulate = j.value("simulate", d.simulate);
         d.eumelanin = j.value("eumelanin", d.eumelanin);
@@ -1550,7 +2226,9 @@ inline bool descFromJson(const nlohmann::json& j, GroomDescription& d, std::stri
                 ModType t;
                 if (!modTypeFromName(mj.value("type", std::string()), t)) { err = "unknown modifier type"; return false; }
                 GroomModifier m = makeModifier(t, mj.value("name", nextModifierName(d, t)));
-                modifierFromJson(mj, m);
+                std::vector<std::string> bad;
+                modifierFromJson(mj, m, nullptr, &bad);
+                if (!bad.empty()) { err = d.name + "." + m.name + ": invalid expression: " + bad.front(); return false; }
                 d.modifiers.push_back(m);
             }
         if (j.contains("guides"))

@@ -462,6 +462,7 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
     M_ = g.M;
     nGuides_ = int(g.guideGroup.size());
     baseSigma_ = g.baseSigma;
+    manualGroom_ = g.manual;
     buildCards(g);
     hiSigma_ = g.hiSigma;
     tipLighten_ = g.tipLighten;
@@ -1005,7 +1006,10 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
             float tail = h[k];
             if (pendingBudget_ == 0) pendingBudget_ = indexBudget;
             if (tail > tailTargetMs || tail < tailTargetMs - 3.0f) {
-                float step = glm::clamp(1.0f + 0.6f * (tailTargetMs - 1.5f - tail) / tail, 0.93f, 1.03f);
+                // grow up to 15% a step while the tail is under half the target (a fast GPU reaches its level in
+                // seconds), 3% near it; shrinking is unchanged
+                const float up = tail < 0.5f * tailTargetMs ? 1.15f : 1.03f;
+                float step = glm::clamp(1.0f + 0.6f * (tailTargetMs - 1.5f - tail) / tail, 0.93f, up);
                 pendingBudget_ = std::clamp(uint32_t(float(pendingBudget_) * step), bMin, bMax);
             }
             framePeriods_.clear();
@@ -1109,7 +1113,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     const bool volOn = (volEnv >= 0) ? (volEnv != 0) : drawHairVolume;
     // wavy-or-curlier styles only (P3 X37, P5 X43): on sleek/straight styles the 32^3 density (~1 cm cells) is
     // coarser than the silhouette and reads as a dark halo or a blob where hair rests on the shoulders
-    const bool volStyleOk = styleCurl_ >= volMinCurl || volEnv == 2;
+    const bool volStyleOk = (styleCurl_ >= volMinCurl || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
     lastStats.hairVolume = volOn && volStyleOk;
     if (volOn && volStyleOk && volN_ > 0 && volSh_ && (activeUseLines || !hairVolumeLinesOnly)) {
         static const float dsEnv = std::getenv("FBH_HAIRVOL_DENS") ? float(std::atof(std::getenv("FBH_HAIRVOL_DENS"))) : -1.0f;

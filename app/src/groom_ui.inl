@@ -36,6 +36,7 @@ struct State {
     int selMod = 0;
     int tab = 0;
     bool startFromStyle = true;
+    int startPreset = 0;           // 0 = the hairstyle on the head now, i > 0 = builtin preset i-1
     char saveName[64] = "my_groom";
     std::string msg;
     bool msgErr = false;
@@ -148,6 +149,79 @@ static void field(CharacterCreatorContext& ctx, const char* label, float* v, flo
     ImGui::SliderFloat(id, v, lo, hi, fmt, log ? ImGuiSliderFlags_Logarithmic : 0);
     uiProbeNote(label);
     if (ImGui::IsItemDeactivatedAfterEdit()) regen = true;
+    (void)ctx;
+}
+
+// slider with an XGen-style expression toggle: on, the attribute is a per-strand expression (starts as
+// rand(lo, hi) around the slider value, like typing rand(0.05, 0.09) into an XGen field). A lone rand keeps a range
+// slider; any expression can be typed (docs/architecture/groom_expression_language.md). Invalid text is refused with
+// its position and the previous expression stays.
+static void exprField(CharacterCreatorContext& ctx, const char* label, const char* key, float* v, fbh::RandExprs& ex, float lo, float hi,
+                      const char* fmt, bool& regen, bool log = false) {
+    static std::map<std::string, std::string> sBuf, sErr;   // per field (label): text being edited, last compile error
+    bool on = ex.has(key);
+    ImGui::TextColored(kColTextMuted, "%s", label);
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - 58.0f));
+    char cid[112];
+    std::snprintf(cid, sizeof(cid), "expr##%s", label);
+    if (ImGui::Checkbox(cid, &on)) {
+        if (on) ex.setRange(key, glm::vec2(std::max(lo, *v * 0.75f), std::min(hi, *v * 1.25f)));
+        else ex.r.erase(key);
+        sBuf.erase(label);
+        sErr.erase(label);
+        regen = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Per-strand expression, e.g. rand(lo, hi), value * rand(0.8, 1.2), lerp(0.6, 1, root_v)");
+    uiProbeNote(std::string(label) + " expr");
+    char id[96];
+    std::snprintf(id, sizeof(id), "##%s", label);
+    ImGui::SetNextItemWidth(-1.0f);
+    glm::vec2 r;
+    bool slider = true;
+    if (on && ex.range(key, r)) {
+        char flo[32], fhi[32];
+        std::snprintf(flo, sizeof(flo), "lo %s", fmt);
+        std::snprintf(fhi, sizeof(fhi), "hi %s", fmt);
+        if (ImGui::DragFloatRange2(id, &r.x, &r.y, (hi - lo) * 0.002f, lo, hi, flo, fhi, ImGuiSliderFlags_AlwaysClamp)) {
+            ex.setRange(key, r);
+            sBuf.erase(label);
+        }
+        *v = 0.5f * (r.x + r.y);
+    } else if (!on) {
+        ImGui::SliderFloat(id, v, lo, hi, fmt, log ? ImGuiSliderFlags_Logarithmic : 0);
+    } else {
+        slider = false;   // a general expression: only its text below
+    }
+    if (slider) {
+        uiProbeNote(label);
+        if (ImGui::IsItemDeactivatedAfterEdit()) regen = true;
+    }
+    if (on) {   // the expression text (any expression; Enter or leaving the field applies it)
+        auto bit = sBuf.find(label);
+        if (bit == sBuf.end()) bit = sBuf.emplace(label, ex.text(key)).first;
+        char buf[fbh::Expr::kMaxText + 1];
+        std::snprintf(buf, sizeof(buf), "%s", bit->second.c_str());
+        char tid[112];
+        std::snprintf(tid, sizeof(tid), "##exprtext_%s", label);
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::InputText(tid, buf, sizeof(buf))) bit->second = buf;
+        uiProbeNote(std::string(label) + " expression");
+        if (ImGui::IsItemDeactivatedAfterEdit() && bit->second != ex.text(key)) {
+            fbh::ExprError err;
+            if (ex.set(key, bit->second, err)) {
+                sErr.erase(label);
+                if (ex.range(key, r)) *v = 0.5f * (r.x + r.y);
+                regen = true;
+            } else {
+                char m[256];
+                std::snprintf(m, sizeof(m), "%s (at %d) - not applied", err.message.c_str(), err.pos);
+                sErr[label] = m;
+            }
+        }
+        const auto eit = sErr.find(label);
+        if (eit != sErr.end()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", eit->second.c_str());
+    }
     (void)ctx;
 }
 
@@ -346,13 +420,33 @@ static bool drawHairModeSwitch(CharacterCreatorContext& ctx) {
                                         {fbicon::kSpline, "Guide groom", "Guide groom", "Manual groom: place and sculpt guide curves, generate strands from them (XGen-style)"}};
     if (ui20::segmented("##HairMode", &mode, kModes, 2, ui20::kDense)) {
         if (mode == 1) {
-            if (!s.manualMode()) run(ctx, "groom.begin", {{"from", st().startFromStyle && !s.groom().manual ? "style" : "empty"}, {"reset", s.manualDoc.descs.empty()}});
+            if (!s.manualMode()) {
+                nlohmann::json a = {{"from", st().startFromStyle && (!s.groom().manual || st().startPreset > 0) ? "style" : "empty"}, {"reset", true}};
+                const auto presets = fbh::builtinPresets();
+                if (st().startFromStyle && st().startPreset > 0 && st().startPreset <= int(presets.size())) a["style"] = presets[size_t(st().startPreset - 1)].name;
+                if (!run(ctx, "groom.begin", a) && a["from"] == "style") run(ctx, "groom.begin", {{"from", "empty"}, {"reset", true}});
+            }
         } else run(ctx, "groom.exit");
     }
     ImGui::SameLine();
     if (!s.manualMode()) {
         ImGui::Checkbox("start from this style", &st().startFromStyle);
-        ui20::tip("Start from this style", nullptr, "A new guide groom starts with guides taken from the current hairstyle (off: empty groom)");
+        ui20::tip("Start from this style", nullptr, "A new guide groom starts from a hairstyle: its guides carry the cut and flow, its texture "
+                  "(curl, clumps, frizz, volume, colour) becomes modifiers (off: empty groom)");
+        if (st().startFromStyle) {
+            static std::vector<std::string> labels;
+            if (labels.empty()) {
+                labels.push_back("Hairstyle on the head");
+                for (const auto& p : fbh::builtinPresets()) labels.push_back(p.name);
+            }
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##GroomStartPreset", labels[size_t(std::clamp(st().startPreset, 0, int(labels.size()) - 1))].c_str())) {
+                for (size_t i = 0; i < labels.size(); ++i)
+                    if (ImGui::Selectable(labels[i].c_str(), int(i) == st().startPreset)) st().startPreset = int(i);
+                ImGui::EndCombo();
+            }
+            uiProbeNote("Groom start preset");
+        }
     }
     ImGui::Spacing();
     return s.manualMode();
@@ -506,6 +600,21 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
         if (ImGui::InputInt("##Seed", &seed)) { D->seed = uint32_t(std::max(0, seed)); regen = true; }
         field(ctx, D->area == fbh::GenArea::AlongGuides ? "Density (per cm)" : "Density (per cm2)", &D->density, 0.5f, 2000.0f, "%.1f", regen, true);
         if (D->area != fbh::GenArea::Surface) field(ctx, "Near radius mm", &D->nearRadiusMm, 0.1f, 30.0f, "%.1f", regen);
+        {   // XGen-style total count: sets the density from the area the last build covered
+            static int totalCount = 0;
+            int built = 0;
+            for (const auto& st : ctx.studio->manualStats()) if (st.name == D->name) built = st.strands;
+            if (totalCount <= 0) totalCount = std::max(1000, built);
+            ImGui::TextColored(kColTextMuted, "Total count (sets density; built: %d)", built);
+            ImGui::SetNextItemWidth(-70.0f);
+            ImGui::InputInt("##TotalCount", &totalCount, 1000, 10000);
+            uiProbeNote("Total count");
+            totalCount = std::clamp(totalCount, 1, 200000);
+            ImGui::SameLine();
+            if (ImGui::Button("Set##TotalCount", ImVec2(-1.0f, 0.0f)))
+                run(ctx, "groom.description.set", {{"description", D->name}, {"values", {{"count", totalCount}}}});
+            uiProbeNote("Set total count");
+        }
         ImGui::TextColored(kColTextDisabled, "Mask: %s", D->mask.empty() ? "none (everywhere)" : "painted");
 
         ui20::sectionTitle(fbicon::kSpline, "Primitive Attributes", ctx.fontBold);
@@ -513,12 +622,16 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::SliderInt("##CvCount", &D->cvCount, 3, 96);
         if (ImGui::IsItemDeactivatedAfterEdit()) regen = true;
-        field(ctx, "Length", &D->lengthScale, 0.05f, 4.0f, "%.3f", regen);
-        field(ctx, "Width mm", &D->widthMm, 0.005f, 0.6f, "%.3f", regen, true);
+        exprField(ctx, "Length", "length_scale", &D->lengthScale, D->expr, 0.05f, 4.0f, "%.3f", regen);
+        exprField(ctx, "Width mm", "width_mm", &D->widthMm, D->expr, 0.005f, 0.6f, "%.3f", regen, true);
         ImGui::TextColored(kColTextMuted, "Width ramp (root -> tip)");
         bool rel = false;
         rampEdit("Width ramp", D->widthRamp, avail, 64.0f, rel, 1.0f);
         regen |= rel;
+        if (D->kind == fbh::DescKind::Scalp || D->kind == fbh::DescKind::Custom)
+            field(ctx, "Volume mm (root lift / body)", &D->volumeMm, 0.0f, 40.0f, "%.1f", regen);
+        if (D->kind == fbh::DescKind::Scalp)
+            field(ctx, "Hairline softness", &D->hairlineSoftness, 0.0f, 1.0f, "%.2f", regen);
         field(ctx, "Stiffness", &D->stiffness, 0.0f, 1.0f, "%.2f", regen);
         if (ImGui::Checkbox("Simulate (dynamics)", &D->simulate)) regen = true;
 
@@ -593,6 +706,8 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
         if (ImGui::Button("+ Cut")) run(ctx, "groom.modifier.add", {{"type", "cut"}});
         ImGui::SameLine();
         if (ImGui::Button("+ Curl")) run(ctx, "groom.modifier.add", {{"type", "curl"}});
+        ImGui::SameLine();
+        if (ImGui::Button("+ Frizz")) run(ctx, "groom.modifier.add", {{"type", "frizz"}});
         G.selMod = std::clamp(G.selMod, 0, std::max(0, int(D->modifiers.size()) - 1));
         if (!D->modifiers.empty()) {
             auto& m = D->modifiers[size_t(G.selMod)];
@@ -607,16 +722,18 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
                 switch (mm.type) {
                     case fbh::ModType::Clump:
                         ui20::sectionTitle(fbicon::kMagnet, "Clump Effect", ctx.fontBold);
-                        field(ctx, "Clump", &mm.clump, 0.0f, 1.0f, "%.2f", regen);
+                        exprField(ctx, "Clump", "clump", &mm.clump, mm.expr, 0.0f, 1.0f, "%.2f", regen);
+                        if (ImGui::Checkbox("Use guides as clumps", &mm.clumpUseGuides)) regen = true;
+                        uiProbeNote("Use guides as clumps");
                         ImGui::TextColored(kColTextMuted, "Clump scale (root -> tip)");
                         rampEdit("Clump scale", mm.clumpScale, avail, 64.0f, r2);
                         regen |= r2;
-                        field(ctx, "Clumps per cm2", &mm.clumpDensity, 0.05f, 100.0f, "%.2f", regen, true);
+                        if (!mm.clumpUseGuides) field(ctx, "Clumps per cm2", &mm.clumpDensity, 0.05f, 100.0f, "%.2f", regen, true);
                         field(ctx, "Clump variance", &mm.clumpVariance, 0.0f, 1.0f, "%.2f", regen);
                         break;
                     case fbh::ModType::Noise:
                         ui20::sectionTitle(fbicon::kWaves, "Noise Modifier", ctx.fontBold);
-                        field(ctx, "Magnitude cm", &mm.magnitude, 0.0f, 10.0f, "%.2f", regen);
+                        exprField(ctx, "Magnitude cm", "magnitude_cm", &mm.magnitude, mm.expr, 0.0f, 10.0f, "%.2f", regen);
                         field(ctx, "Frequency", &mm.frequency, 0.0f, 50.0f, "%.2f", regen);
                         ImGui::TextColored(kColTextMuted, "Magnitude scale (root -> tip)");
                         rampEdit("Magnitude scale", mm.magScale, avail, 64.0f, r2);
@@ -626,17 +743,30 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
                         break;
                     case fbh::ModType::Cut:
                         ui20::sectionTitle(fbicon::kScissors, "Cut Modifier", ctx.fontBold);
-                        field(ctx, "Amount", &mm.cutAmount, 0.0f, 0.95f, "%.2f", regen);
+                        exprField(ctx, "Amount", "amount", &mm.cutAmount, mm.expr, 0.0f, 0.95f, "%.2f", regen);
                         field(ctx, "Randomness", &mm.cutRandom, 0.0f, 1.0f, "%.2f", regen);
                         break;
                     case fbh::ModType::Curl:
                         ui20::sectionTitle(fbicon::kRotateCcw, "Curl Modifier", ctx.fontBold);
-                        field(ctx, "Radius mm", &mm.curlRadiusMm, 0.0f, 30.0f, "%.1f", regen);
-                        field(ctx, "Turns", &mm.curlCount, 0.0f, 40.0f, "%.1f", regen);
+                        exprField(ctx, "Radius mm", "radius_mm", &mm.curlRadiusMm, mm.expr, 0.0f, 30.0f, "%.1f", regen);
+                        exprField(ctx, "Period cm (0 = use turns)", "period_cm", &mm.curlPeriodCm, mm.expr, 0.0f, 30.0f, "%.2f", regen);
+                        if (mm.curlPeriodCm <= 0.0f) field(ctx, "Turns", &mm.curlCount, 0.0f, 40.0f, "%.1f", regen);
+                        field(ctx, "Ringlet coherence", &mm.curlCoherence, 0.0f, 1.0f, "%.2f", regen);
+                        field(ctx, "Ringlet size mm", &mm.curlGroupMm, 1.0f, 40.0f, "%.1f", regen);
                         ImGui::TextColored(kColTextMuted, "Curl scale (root -> tip)");
                         rampEdit("Curl scale", mm.curlScale, avail, 64.0f, r2);
                         regen |= r2;
                         ImGui::TextColored(kColTextDisabled, "Curls need a high Modifier CV count (60-90)");
+                        break;
+                    case fbh::ModType::Frizz:
+                        ui20::sectionTitle(fbicon::kWind, "Frizz Modifier", ctx.fontBold);
+                        exprField(ctx, "Magnitude mm", "magnitude_mm", &mm.frizzMm, mm.expr, 0.0f, 20.0f, "%.2f", regen);
+                        field(ctx, "Frequency##frizz", &mm.frizzFrequency, 0.0f, 50.0f, "%.1f", regen);
+                        field(ctx, "Strands affected", &mm.frizzFraction, 0.0f, 1.0f, "%.2f", regen);
+                        field(ctx, "Flyaways", &mm.flyawayFraction, 0.0f, 1.0f, "%.3f", regen);
+                        ImGui::TextColored(kColTextMuted, "Frizz scale (root -> tip)");
+                        rampEdit("Frizz scale", mm.frizzScale, avail, 64.0f, r2);
+                        regen |= r2;
                         break;
                 }
             }
@@ -655,6 +785,30 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
             field(ctx, "Highlight warmth", &D->highlightPheomelanin, 0.0f, 6.0f, "%.2f", regen);
         }
         if (ImGui::Button("Apply colour")) regen = true;
+        // strand shading (the renderer; live, every groom): commands so the agent and the panel agree
+        ui20::sectionTitle(fbicon::kSparkles, "Render", ctx.fontBold);
+        auto& hr = s.renderer();
+        auto rs = [&](const char* label, const char* key, float* v, float lo, float hi) {
+            ImGui::TextColored(kColTextMuted, "%s", label);
+            ImGui::SetNextItemWidth(-1.0f);
+            char id[64];
+            std::snprintf(id, sizeof(id), "##r_%s", key);
+            float x = *v;
+            if (ImGui::SliderFloat(id, &x, lo, hi, "%.2f")) run(ctx, "groom.render", {{"values", {{key, x}}}});
+            uiProbeNote(label);
+        };
+        rs("Specular", "specular", &hr.specularScale, 0.0f, 3.0f);
+        rs("Roughness", "roughness", &hr.roughness, 0.1f, 0.9f);
+        rs("Cuticle tilt deg", "cuticle_tilt_deg", &hr.cuticleTiltDeg, 0.0f, 10.0f);
+        rs("Self shadow", "self_shadow", &hr.shadowStrength, 0.0f, 2.0f);
+        rs("Strand width scale", "width_scale", &hr.widthScale, 0.3f, 3.0f);
+        rs("Sky sheen", "sky_sheen", &hr.envSpecular, 0.0f, 1.5f);
+        bool sc = hr.drawScalpBase, vl = hr.manualHairVolume, lr = hr.drawLocks;
+        if (ImGui::Checkbox("Scalp layer", &sc)) run(ctx, "groom.render", {{"values", {{"scalp_layer", sc}}}});
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Volume layer", &vl)) run(ctx, "groom.render", {{"values", {{"volume_layer", vl}}}});
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Lock ribbons", &lr)) run(ctx, "groom.render", {{"values", {{"lock_ribbons", lr}}}});
     } else {
         ui20::sectionTitle(fbicon::kSave, "Groom file", ctx.fontBold);
         ImGui::SetNextItemWidth(avail * 0.6f);

@@ -106,8 +106,30 @@
         j["ui_ms"] = lastUiMs; j["draw_ms"] = lastDrawMs; j["sim_ms"] = lastSimMs;
         j["capture_render_thread"] = {{"issue_ms_max", capIssueMsMax}, {"issue_ms_mean", capIssueN ? capIssueMsSum / capIssueN : 0.0}, {"issues", capIssueN},
                                       {"collect_ms_max", capCollectMsMax}, {"collect_ms_mean", capCollectN ? capCollectMsSum / capCollectN : 0.0}, {"collects", capCollectN}};
-        if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()},
-                               {"manual", gFBH->manualMode()}};
+        if (gFBH) {
+            // strands: in the groom (kept by the point budget); drawn_*: what the last frame actually drew (the
+            // interactive tier draws an adaptive index budget, so drawn can be far below strands)
+            const auto& rs = gFBH->renderer().lastStats;
+            j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()},
+                         {"manual", gFBH->manualMode()}, {"points", gFBH->groom().pos.size()}, {"drawn_strands", rs.drawnStrands},
+                         {"drawn_indices", rs.drawnVertices}, {"index_budget", gFBH->renderer().indexBudget},
+                         {"auto_budget", gFBH->renderer().autoBudget}, {"lod_fraction", gFBH->renderer().effectiveLod()},
+                         {"point_stride", gFBH->renderer().pointStride}};
+        }
+        {
+            const cc::platform::ProcessUsage pu = cc::platform::processUsage();
+            const cc::rendering::GpuInfo gi = cc::rendering::queryCurrentContext();   // NVX counters (0 when the driver has none)
+            j["memory"] = {{"rss_mib", pu.rssMiB}, {"peak_rss_mib", pu.peakRssMiB}, {"vram_total_mib", gi.vramTotalKiB / 1024.0},
+                           {"vram_available_mib", gi.vramAvailableKiB / 1024.0}};
+        }
+        if (gBody) {   // non-live cloth rest detection: is the converged cloth asleep, and how far did it move last step
+            const auto cr = gBody->clothRest();
+            j["cloth"] = {{"asleep", cr.asleep}, {"idle_frames", cr.idleFrames}, {"calm_windows", cr.calmWindows}, {"jitter_p99_mm", cr.jitterP99Mm}, {"jitter_max_mm", cr.jitterMaxMm},
+                          {"jitter_mean_mm", cr.jitterMeanMm}, {"drift_p99_mm", cr.driftP99Mm}, {"drift_max_mm", cr.driftMaxMm},
+                          {"skipped_frames", cr.skippedFrames}, {"last_cloth_ms", gBody->lastClothMs},
+                          {"sleep_enabled", gBody->clothRestSleep}, {"fixed_step", gBody->clothFixedStep},
+                          {"ticks", cr.ticks}, {"dropped_ticks", cr.droppedTicks}};
+        }
         {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
             const cc::perf::Report pr = cc::perf::report();
             nlohmann::json st = nlohmann::json::object();
@@ -120,6 +142,13 @@
                         {"frame_ms_p99", pr.frameP99Ms}, {"frame_ms_max", pr.frameMaxMs},
                         {"allocs_per_frame", pr.allocsPerFrame}, {"allocs_per_frame_p99", pr.allocsP99},
                         {"alloc_bytes_per_frame", pr.allocBytesPerFrame}, {"alloc_counting", pr.allocCounting}, {"stages", st}};
+            nlohmann::json sl = nlohmann::json::array();
+            for (const auto& f : pr.slowest) {
+                nlohmann::json fs = nlohmann::json::object();
+                for (const auto& [nm, ms] : f.stages) fs[nm] = ms;
+                sl.push_back({{"frame_ms", f.frameMs}, {"main_cpu_ms", f.mainCpuMs}, {"page_faults", f.faults}, {"allocs", f.allocs}, {"stages", fs}});
+            }
+            j["cpu"]["slowest"] = sl;
         }
         return j;
     };
@@ -670,7 +699,9 @@
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
                              "render.lighting", "render.quality", "timeline.save_clip", "history.undo", "history.redo"}},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
-                               {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl"}},
+                               {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
+                               {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
+                                           "scalp_layer", "volume_layer", "lock_ribbons"}},
                                {"flows", {"down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"}},
                                {"brushes", {"comb", "length", "cut", "smooth", "puff"}}, {"guide_patterns", {"scalp_grid", "brows", "lashes"}},
                                {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up; head space in metres"}}}}, "read");
@@ -1307,6 +1338,12 @@
                             if (v.contains("friction")) b.clothFriction = float(std::clamp(num("friction", 0.35), 0.0, 1.0));
                             if (v.contains("damping")) b.clothDamping = float(std::clamp(num("damping", 0.02), 0.0, 0.2));
                             if (v.contains("substeps")) b.clothSubsteps = std::clamp(int(std::lround(num("substeps", 3.0))), 1, 6);
+                            if (v.contains("fixed_step")) b.clothFixedStep = v.value("fixed_step", true);
+                            if (v.contains("rest_sleep")) b.clothRestSleep = v.value("rest_sleep", true);
+                            if (v.contains("rest_p99_mm")) b.clothRestP99Mm = float(std::clamp(num("rest_p99_mm", 1.5), 0.0, 20.0));
+                            if (v.contains("rest_max_mm")) b.clothRestMaxMm = float(std::clamp(num("rest_max_mm", 6.0), 0.0, 50.0));
+                            if (v.contains("rest_window")) b.clothRestWindow = std::clamp(int(std::lround(num("rest_window", 12.0))), 2, 240);
+                            if (v.contains("rest_calm_windows")) b.clothRestCalmWindows = std::clamp(int(std::lround(num("rest_calm_windows", 5.0))), 1, 60);
                             if (v.contains("iterations")) b.clothIterations = std::clamp(int(std::lround(num("iterations", 6.0))), 2, 16);
                             if (v.contains("tool_mode")) b.clothToolMode = std::clamp(int(std::lround(num("tool_mode", 0.0))), 0, 2);
                             if (v.contains("show_seams")) b.show3DSeams = v.value("show_seams", false);
@@ -1967,7 +2004,8 @@
                         const fb::GroomOpResult gr = fb::groomApply(gc, op, v);
                         if (!gr.ok) { bad(gr.code, gr.message); return; }
                         for (const auto& [gk, gv] : gr.data.items()) res[gk] = gv;
-                        if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview") {   // reads: no history entry
+                        if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview" || op == "groom.presets" || op == "groom.render" ||
+                            op == "groom.expression.check" || op == "groom.inspect") {   // reads / view settings: no history entry
                             res["path"] = "read";
                             bridge.reply(pp.conn, pp.id, res);
                             bridgePending.erase(r);

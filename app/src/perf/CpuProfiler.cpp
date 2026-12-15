@@ -33,6 +33,8 @@ struct State {
     std::array<std::uint64_t, kMaxStages> curAllocs{};
     std::vector<StageRing> rings = std::vector<StageRing>(kMaxStages);
     std::array<float, kHistory> frameMs{};
+    std::array<float, kHistory> frameCpuMs{};
+    std::array<std::uint32_t, kHistory> frameFaults{};
     std::array<std::uint32_t, kHistory> frameAllocs{};
     std::array<std::uint64_t, kHistory> frameAllocBytes{};
     int head = 0;     // next slot
@@ -85,7 +87,7 @@ void addStageBytes(int id, std::uint64_t bytes) {
     st().curBytes[size_t(id)] += bytes;
 }
 
-void frameEnd(double frameMs) {
+void frameEnd(double frameMs, double mainCpuMs, std::uint64_t faults) {
     State& s = st();
     const int n = s.count.load();
     const int slot = s.head;
@@ -107,6 +109,8 @@ void frameEnd(double frameMs) {
     s.lastAllocCount = ac;
     s.lastAllocBytes = ab;
     s.frameMs[size_t(slot)] = float(frameMs);
+    s.frameCpuMs[size_t(slot)] = float(mainCpuMs);
+    s.frameFaults[size_t(slot)] = std::uint32_t(std::min<std::uint64_t>(faults, 0xffffffffull));
     s.head = (slot + 1) % kHistory;
     s.filled = std::min(s.filled + 1, kHistory);
 }
@@ -187,6 +191,24 @@ Report report() {
         ss.bytesPerFrame = bysum / double(v.size());
         ss.allocsPerFrame = alsum / double(v.size());
         rep.stages.push_back(std::move(ss));
+    }
+    {   // the 5 slowest frames with their own stage times
+        std::vector<size_t> order(slots.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        const size_t k = std::min<size_t>(5, order.size());
+        std::partial_sort(order.begin(), order.begin() + std::ptrdiff_t(k), order.end(),
+                          [&](size_t a, size_t b) { return s.frameMs[size_t(slots[a])] > s.frameMs[size_t(slots[b])]; });
+        for (size_t r = 0; r < k; ++r) {
+            const size_t sl = size_t(slots[order[r]]);
+            Report::SlowFrame f;
+            f.frameMs = s.frameMs[sl];
+            f.mainCpuMs = s.frameCpuMs[sl];
+            f.faults = s.frameFaults[sl];
+            f.allocs = s.frameAllocs[sl];
+            for (int id = 0; id < n; ++id)
+                if (s.rings[size_t(id)].ms[sl] >= 0.5f) f.stages.emplace_back(s.names[size_t(id)], s.rings[size_t(id)].ms[sl]);
+            rep.slowest.push_back(std::move(f));
+        }
     }
     return rep;
 }

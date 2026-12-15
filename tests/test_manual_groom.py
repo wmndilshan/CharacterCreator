@@ -29,10 +29,14 @@ def img(path):
     return np.asarray(Image.open(path).convert("RGB"), dtype=np.float32)
 
 
-def diff(a, b):
+def diff(a, b, head=False):
+    """mean |dRGB|; head=True measures the centre of the frame where the framed head is (the background is static)"""
     A, B = img(a), img(b)
     if A.shape != B.shape:
         return 1e9
+    if head:
+        h, w = A.shape[:2]
+        A, B = A[int(h * .15):int(h * .85), int(w * .3):int(w * .7)], B[int(h * .15):int(h * .85), int(w * .3):int(w * .7)]
     return float(np.abs(A - B).mean())
 
 
@@ -114,6 +118,9 @@ def main():
         check("head hair generated from guides: strands on the head, nothing left inside",
               h["strands"] > 3000 and (stg.get("build", {}).get("penetrating_points", 1e9) <= 0.002 * stg.get("build", {}).get("points", 1)),
               {"strands": h["strands"], "build": stg.get("build")})
+        bd = stg.get("build", {})
+        check("realism layers built: scalp coverage layer and hairline vellus",
+              bd.get("scalp_verts", 0) > 100 and bd.get("vellus", 0) > 0, bd)
         time.sleep(0.5)
         hair_cap = b.call("studio.capture_viewport", name="02_head_hair_guides")
         d1 = diff(before["file"], hair_cap["file"])
@@ -148,7 +155,7 @@ def main():
         lat = []
         for i in range(5):
             t0 = time.time()
-            r = g("groom.guide.sculpt", brush="comb", center={"az_deg": 180, "el_deg": 15}, radius_cm=6, strength=1.0, direction="left", distance_cm=4.0, regenerate=False)
+            r = g("groom.guide.sculpt", brush="comb", center={"az_deg": 180, "el_deg": 15}, radius_cm=6, strength=1.0, direction="left", distance_cm=6.0, regenerate=False)
             lat.append((time.time() - t0) * 1000.0)
         pv = g("groom.preview")
         time.sleep(0.4)
@@ -160,8 +167,9 @@ def main():
         res["regenerate_ms"] = (time.time() - t0) * 1000.0
         time.sleep(0.4)
         regen_cap = b.call("studio.capture_viewport", name="06_comb_regenerated")
-        d_pre, d_prev = diff(pre["file"], regen_cap["file"]), diff(prev_cap["file"], regen_cap["file"])
-        res["comb_diffs"] = {"before_vs_regen": d_pre, "preview_vs_regen": d_prev, "before_vs_preview": diff(pre["file"], prev_cap["file"])}
+        d_pre, d_prev = diff(pre["file"], regen_cap["file"], head=True), diff(prev_cap["file"], regen_cap["file"], head=True)
+        res["comb_diffs"] = {"before_vs_regen": d_pre, "preview_vs_regen": d_prev, "before_vs_preview": diff(pre["file"], prev_cap["file"], head=True),
+                             "full_frame_before_vs_regen": diff(pre["file"], regen_cap["file"])}
         check("guide sculpt shows on the GPU preview before any regenerate (preview is closer to the rebuilt result than the pre-comb image)",
               pv.get("preview_valid") is True and d_pre > 1.0 and d_prev < 0.8 * d_pre, {"preview": pv, **res["comb_diffs"]})
 

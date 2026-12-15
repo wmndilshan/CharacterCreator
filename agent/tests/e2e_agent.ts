@@ -258,6 +258,80 @@ const tests: Record<string, () => Promise<Outcome>> = {
       return { test: "K", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [before, after] };
     } finally { await ed.close(); }
   },
+
+  async M() {   // the XGen workflow end to end (description -> guides -> rebuild -> density as a total count -> clump from guides,
+                // noise, cut -> per-strand rand() expressions), every step through the groom tools
+    const checks: Check[] = [];
+    const ed = await launchEditor("M");
+    try {
+      await ed.bridge.call("cmd.camera", { view: "face", yaw: 150 });
+      await ed.bridge.call("studio.wait_for_idle", { timeout_ms: 180000 });
+      const model = scripted("M", ["Create the description", "Place guides and rebuild them to 10 CVs", "Density as a total count", "Clump from guides, noise, cut", "Per-hair randomness", "Check"], [
+        { calls: [{ name: "groom__begin", args: { from: "empty", reset: true, name: "xgen_flow" } }] },
+        { calls: [{ name: "groom__guides", args: { action: "auto", pattern: "scalp_grid", spacing_cm: 2.4, length_cm: 20, flow: "back" } },
+                  { name: "groom__guides", args: { action: "rebuild", cv_count: 10 } }] },
+        { calls: [{ name: "groom__description", args: { action: "set", values: { count: 80000 } } }] },
+        { calls: [{ name: "groom__modifier", args: { action: "add", type: "clump", values: { clump: 0.7, use_guides: true } } },
+                  { name: "groom__modifier", args: { action: "add", type: "noise", values: { magnitude_cm: "rand(0.2, 0.6)", frequency: 3 } } },
+                  { name: "groom__modifier", args: { action: "add", type: "cut", values: { amount: "rand(0.05, 0.3)" } } }] },
+        { calls: [{ name: "groom__description", args: { action: "set", values: { width_mm: "rand(0.05, 0.09)", length_scale: "rand(0.9, 1.1)" } } }] },
+        { calls: [{ name: "groom__state", args: {} }] },
+      ], "XGen-style groom: 80k strands, clumps from guides, randomised noise, cut, width and length.");
+      const s = await runAgent(ed, model, "Groom the hair the XGen way: guides rebuilt to 10 points, 80000 hairs, clumping from the guides, noise and cut, and rand() per-hair variation so it does not look CG.");
+      const g = (await st(ed)).hair.groom ?? {};
+      const head = (g.descriptions ?? []).find((d: any) => d.name === "HeadHair_desc");
+      const mods = head?.modifiers ?? [];
+      const strands = head?.built?.strands ?? 0;
+      check(checks, "total count: about 80000 strands generated", Math.abs(strands - 80000) < 0.12 * 80000, { strands, density: head?.density, area: head?.built?.area_cm2, build: g.build });
+      check(checks, "clump from guides, rand() noise and cut on the stack", mods.some((m: any) => m.type === "clump" && m.use_guides === true) &&
+            mods.some((m: any) => m.type === "noise" && m.magnitude_cm === "rand(0.2, 0.6)") && mods.some((m: any) => m.type === "cut" && m.amount === "rand(0.05, 0.3)"), mods);
+      check(checks, "per-strand width and length expressions on the description", head?.width_mm === "rand(0.05, 0.09)" && head?.length_scale === "rand(0.9, 1.1)",
+            { width_mm: head?.width_mm, length_scale: head?.length_scale });
+      check(checks, "guides rebuilt to 10 CVs", (await ed.bridge.call("cmd.apply", { op: "groom.guide.list", args: {} })).guides?.every((x: any) => x.cvs === 10 || x.cv_count === 10 || (x.cv ?? []).length === 10), null);
+      check(checks, "all tool calls ok", s.toolLog.every((e) => e.ok), trace(s));
+      const bad = await ed.bridge.call("cmd.apply", { op: "groom.description.set", args: { values: { width_mm: "rand(0.05, 9)" } } }).catch((e: any) => e);
+      check(checks, "an out-of-range expression is refused", String(bad?.code ?? bad?.message ?? JSON.stringify(bad)).includes("OUT_OF_RANGE"), bad);
+      const cap = (await ed.bridge.call("studio.capture_viewport", { name: "M_xgen_flow" })).file;
+      return { test: "M", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s), artifacts: [cap] };
+    } finally { await ed.close(); }
+  },
+
+  async L() {   // realistic guide groom from a built-in style, edited and re-shaded through the groom tools
+    const checks: Check[] = [];
+    const ed = await launchEditor("L");
+    try {
+      await ed.bridge.call("cmd.camera", { view: "face", yaw: -35 });
+      await ed.bridge.call("studio.wait_for_idle", { timeout_ms: 180000 });
+      const model = scripted("L", ["List the built-in hairstyles", "Start a guide groom from long curls", "Trim it shorter and add frizz", "Warmer highlight sheen"], [
+        { calls: [{ name: "groom__presets", args: {} }] },
+        { calls: [{ name: "groom__begin", args: { from: "style", style: "long_curly", reset: true } }] },
+      ], "Started from long curls.");
+      const s1 = await runAgent(ed, model, "Make realistic long curly hair I can groom by hand.");
+      const st1 = await st(ed);
+      const head1 = (st1.hair.groom?.descriptions ?? []).find((d: any) => d.name === "HeadHair_desc");
+      const curl = (head1?.modifiers ?? []).find((m: any) => m.type === "curl");
+      check(checks, "groom started from long_curly: guides plus a curl modifier and frizz", (head1?.guides ?? 0) > 40 && curl && curl.radius_mm > 1 && curl.period_cm > 0 &&
+            (head1?.modifiers ?? []).some((m: any) => m.type === "frizz"), head1?.modifiers);
+      check(checks, "strands generated with a scalp coverage layer", (st1.hair.strands ?? 0) > 5000 && (st1.hair.groom?.build?.scalp_verts ?? 0) > 100, st1.hair.groom?.build);
+      const a = (await ed.bridge.call("studio.capture_viewport", { name: "L_curls" })).file;
+      const model2 = scripted("L2", ["Shorten 30%", "More frizz", "Shinier", "Check the point budget"], [
+        { calls: [{ name: "groom__guides", args: { action: "set_length", scale: 0.7 } }] },
+        { calls: [{ name: "groom__modifier", args: { action: "set", name: "Frizz1", values: { magnitude_mm: 4, fraction: 0.6 } } }] },
+        { calls: [{ name: "groom__render", args: { values: { specular: 1.6, roughness: 0.3 } } }] },
+        { calls: [{ name: "groom__settings", args: {} }] },
+      ], "Shorter, frizzier, shinier.");
+      const s2 = await runAgent(ed, model2, "Trim the curls shorter, add frizz and make the hair shinier.");
+      const b = (await ed.bridge.call("studio.capture_viewport", { name: "L_edited" })).file;
+      const r = await ed.bridge.call("cmd.apply", { op: "groom.render", args: {} });
+      check(checks, "render settings applied", Math.abs(r.render.specular - 1.6) < 1e-3 && Math.abs(r.render.roughness - 0.3) < 1e-3, r.render);
+      const gs = await ed.bridge.call("cmd.apply", { op: "groom.settings", args: {} });
+      check(checks, "groom.settings reads the 2M default point budget", gs.settings?.point_budget === 2000000 && s2.toolLog.some((e) => e.name === "groom.settings" && e.ok), gs.settings);
+      check(checks, "all tool calls ok", [...s1.toolLog, ...s2.toolLog].every((e) => e.ok), [...(trace(s1) ?? []), ...(trace(s2) ?? [])]);
+      const d = pngDiff(a, b);
+      check(checks, "rendered groom changed after the edits (mean |dRGB| > 1)", d > 1, d);
+      return { test: "L", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s2), artifacts: [a, b] };
+    } finally { await ed.close(); }
+  },
 };
 
 async function main() {

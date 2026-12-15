@@ -93,7 +93,10 @@ public:
     int framesSinceBudgetApply_ = 0;
     float tailTargetMs = 28.2f;
     float targetFrameMs = 27.2f;
-    uint32_t budgetMin = 121500u, budgetMax = 165000u;
+    // budgetMax was 165k (calibrated on an Intel HD 2000, where it is ~18 ms of hair): on a faster GPU it capped the
+    // interactive tier at ~2k of 60k curly strands while the frame had 4x headroom. The ceiling now covers a full
+    // groom and the p99 tail controller alone decides how far the budget grows.
+    uint32_t budgetMin = 121500u, budgetMax = 12000000u;
     float effectiveLodFraction(bool activeUseLines) const;
     static uint32_t strandsDrawn(int gi, uint32_t count, float f);
 
@@ -123,6 +126,8 @@ public:
     float scalpStriate = 0.25f;        // fibre striation contrast inside the hairline
     // Phase 3 hair-mass volume (ray-marched simulated density under the strands)
     bool drawHairVolume = true;
+    bool manualHairVolume = false;     // the hair-mass volume on manual (guide) grooms: off by default, their density
+                                       // comes from the strands, the scalp layer and the baked self-shadow
     bool hairVolumeLinesOnly = false;  // false: also under hero/close-up ribbons
     float volDensityScale = 220.0f;    // optical depth per metre at normalised density 1
     float volDensityLo = 0.10f;
@@ -158,7 +163,10 @@ public:
     float cuticleTiltDeg = 3.0f;
     float roughness = 0.37f;
 
+    bool manualGroomLoaded() const { return manualGroom_; }
+    float effectiveLod() const { return lodCached_; }   // fraction of each guide's strands drawn last frame
 private:
+    bool manualGroom_ = false;
     struct StrandUniformLocs {
         GLint uView = -1, uProj = -1, uVP = -1, uCamPos = -1, uViewport = -1, uFocalY = -1;
         GLint uKeyDir = -1, uKeyColor = -1, uFillDir = -1, uFillColor = -1, uRimDir = -1, uRimColor = -1;

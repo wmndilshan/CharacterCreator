@@ -90,7 +90,7 @@ export const TOOL_GROUPS: Record<string, string> = {
   character: "head/face morphs, facial expression presets, FACS action units, gaze, visemes, face close-up",
   body: "body shape presets and sliders, pose presets, ZD-ECN motion library, generalized Motion Graph state machine, transitions, parameters, upper-body layers, live motion adjustments, joint rotation, IK hand/foot drag",
   hair: "hairstyle selection, hair colour/pigment, groom shape (length, curl, hairline), wind",
-  groom: "manual XGen-style guide grooming: descriptions (head hair, eyebrows, eyelashes), guide curves (place, auto, sculpt, length, mirror), clump/noise/cut/curl modifiers, density mask and region (parting) painting, width ramp, generate, save/load",
+  groom: "manual XGen-style guide grooming: descriptions (head hair, eyebrows, eyelashes), guide curves (place, auto, sculpt, length, mirror), clump/noise/cut/curl/frizz modifiers, root volume, hairline softness, density mask and region (parting) painting, width ramp, start from built-in hairstyles, strand shading (specular, roughness, self-shadow), point budget, per-strand expressions (rand, lerp, noise, smoothstep, root_u/root_v, region_id; checked with groom.expression), total strand count, clumps from guides, generate, save/load",
   garment: "clothing design with the clo3d garment engine: add garments (parametric styles or 2D patterns), style parameters, fabrics and colours, layers, pattern edits, sew/fit/simulate, fit report",
   wardrobe: "procedural accessories (glasses, earrings, belt, necklace, shoes), secondary cloth motion",
   animation: "timeline range, keyframes, interpolation, playback, sampling, NLA clips, motion graph baking",
@@ -117,7 +117,7 @@ export function routeGroups(text: string): string[] {
   const g = new Set<string>();
   const has = (...w: string[]) => w.some((x) => t.includes(x));
   if (has("hair", "curl", "groom", "ponytail", "braid", "bob", "fringe", "hairline")) g.add("hair");
-  if (has("groom", "guide", "xgen", "eyelash", "lash", "eyebrow", "brows", "clump", "parting", "strand", "density mask", "modifier")) g.add("groom");
+  if (has("groom", "guide", "xgen", "eyelash", "lash", "eyebrow", "brows", "clump", "parting", "strand", "density mask", "modifier", "frizz", "realistic hair", "hair render", "shading", "point budget", "rand(", "groom expression", "strand expression", "randomi", "per strand", "per-strand")) g.add("groom");
   if (has("smile", "face", "expression", "eyelid", "lid", "brow", "gaze", "look", "jaw", "nose", "lip", "mouth", "eye", "facs", "viseme", "realistic", "character")) g.add("character");
   if (has("body", "shoulder", "waist", "hip", "height", "pose", "hand", "arm", "leg", "walk", "squat", "turn", "head",
     "motion", "dance", "graph", "state", "transition", "blend", "speed", "faster", "slower", "mirror", "energy", "stabilize", "moonwalk", "mandiya", "spin", "jump", "wave", "choreograph", "sequence")) g.add("body");

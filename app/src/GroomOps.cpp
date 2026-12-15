@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
+#include <unordered_map>
 
 namespace fb {
 
@@ -14,6 +16,7 @@ namespace fs = std::filesystem;
 
 struct OpError {
     std::string code, msg;
+    nlohmann::json details = nullptr;   // returned as the result's data (e.g. an expression error's position)
 };
 [[noreturn]] void fail(const std::string& code, const std::string& msg) { throw OpError{code, msg}; }
 
@@ -181,16 +184,31 @@ std::vector<glm::vec3> landmarkLine(GroomOpContext& c, const std::vector<int>& i
     return fbh::resampleByArc(pts, std::max(2, count));
 }
 
+// an expression string for attribute `key`: compiled (INVALID_EXPRESSION with the position and reason when it is not
+// valid). A lone rand(lo, hi) must stay inside the attribute's range; any other expression is clamped to it per strand.
+fbh::Expr checkExpression(const std::string& key, const std::string& text, double lo, double hi) {
+    fbh::Expr e;
+    fbh::ExprError err;
+    if (!e.compile(text, err)) {
+        throw OpError{"INVALID_EXPRESSION", key + ": " + err.message + " (at character " + std::to_string(err.pos) + ")",
+                      {{"key", key}, {"text", text}, {"position", err.pos}, {"message", err.message}}};
+    }
+    glm::vec2 r;
+    if (e.isPlainRand(r) && (r.x < lo - 1e-6 || r.y > hi + 1e-6)) fail("OUT_OF_RANGE", key + " range is " + fmtRange(lo, hi));
+    return e;
+}
+
 void modifierValues(const nlohmann::json& v, fbh::GroomModifier& m) {
     if (v.is_null()) return;
     if (!v.is_object()) fail("INVALID_ARGUMENTS", "values must be an object");
     struct R { const char* k; double lo, hi; };
     static const R kR[] = {{"clump", 0, 1}, {"density", 0.05, 100}, {"variance", 0, 1}, {"magnitude_cm", 0, 10}, {"magnitude", 0, 10},
                            {"frequency", 0, 50}, {"correlation", 0, 1}, {"preserve_length", 0, 1}, {"amount", 0, 0.95}, {"random", 0, 1},
-                           {"radius_mm", 0, 30}, {"count", 0, 40}, {"seed", 0, 1e6}};
+                           {"radius_mm", 0, 30}, {"count", 0, 40}, {"period_cm", 0, 30}, {"magnitude_mm", 0, 20}, {"fraction", 0, 1},
+                           {"flyaways", 0, 1}, {"coherence", 0, 1}, {"group_mm", 1, 40}, {"seed", 0, 1e6}};
     for (const auto& [k, x] : v.items()) {
-        if (k == "enabled") { if (!x.is_boolean()) fail("INVALID_ARGUMENTS", "enabled must be true or false"); continue; }
-        if (k == "clump_scale" || k == "magnitude_scale" || k == "curl_scale") {
+        if (k == "enabled" || k == "use_guides") { if (!x.is_boolean()) fail("INVALID_ARGUMENTS", k + " must be true or false"); continue; }
+        if (k == "clump_scale" || k == "magnitude_scale" || k == "curl_scale" || k == "frizz_scale") {
             fbh::Ramp r;
             if (!fbh::rampFromJson(x, r)) fail("INVALID_ARGUMENTS", k + " must be [[pos, value], ...] with pos in 0..1");
             continue;
@@ -198,7 +216,14 @@ void modifierValues(const nlohmann::json& v, fbh::GroomModifier& m) {
         const R* r = nullptr;
         for (const auto& e : kR) if (k == e.k) r = &e;
         if (!r) fail("UNKNOWN_FIELD", "'" + k + "' is not a " + std::string(fbh::modTypeName(m.type)) + " modifier parameter");
-        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number");
+        if (x.is_string()) {   // XGen-style per-strand expression (docs/architecture/groom_expression_language.md)
+            static const char* kExpr[] = {"clump", "magnitude_cm", "magnitude", "amount", "radius_mm", "period_cm", "magnitude_mm"};
+            if (std::find_if(std::begin(kExpr), std::end(kExpr), [&](const char* e) { return k == e; }) == std::end(kExpr))
+                fail("INVALID_ARGUMENTS", k + " must be a number (expressions work for clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm)");
+            checkExpression(k, x.get<std::string>(), r->lo, r->hi);
+            continue;
+        }
+        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number or an expression string");
         if (x.get<double>() < r->lo - 1e-9 || x.get<double>() > r->hi + 1e-9) fail("OUT_OF_RANGE", k + " range is " + fmtRange(r->lo, r->hi));
     }
     std::vector<std::string> unknown;
@@ -212,6 +237,79 @@ std::string safeName(const std::string& n) {
     return n;
 }
 
+// Enough Modifier CVs for the description's curl: about 7 points a turn over the longest guide (fewer draws each
+// turn as an angular zig-zag, and neighbouring zig-zags cross into a net)
+void fitCurlCvCount(fbh::GroomDescription& d) {
+    for (const auto& m : d.modifiers) {
+        if (!m.enabled || m.type != fbh::ModType::Curl || m.curlPeriodCm <= 0.0f) continue;
+        float L = 0.0f;
+        for (const auto& g : d.guides) L = std::max(L, fbh::polyLength(g.cv));
+        const float turns = L * d.lengthScale / (m.curlPeriodCm * 0.01f);
+        d.cvCount = std::clamp(int(std::ceil(turns * 7.0f)) + 8, std::max(24, d.cvCount), 96);
+    }
+}
+
+// A procedural hairstyle's look as a head-hair description: the guides carry the shape (lengths, flow, part,
+// layering); texture, clumps, frizz, flyaways, volume and pigment become the description's modifiers and fields.
+fbh::GroomDescription descFromStyle(const fbh::StyleSpec& sp) {
+    auto d = fbh::makeDescription(fbh::DescKind::Scalp, "HeadHair_desc", "Hair_coll");
+    d.modifiers.clear();
+    d.density = 140.0f * glm::clamp(sp.density, 0.4f, 1.6f);
+    d.eumelanin = sp.eumelanin;
+    d.pheomelanin = sp.pheomelanin;
+    d.pigmentVariation = sp.pigmentVariation;
+    d.highlightFraction = sp.highlightFraction;
+    d.highlightEumelanin = sp.highlightEumelanin;
+    d.highlightPheomelanin = sp.highlightPheomelanin;
+    d.volumeMm = 2.0f + 9.0f * glm::clamp(sp.rootLift, 0.0f, 1.0f) + 7.0f * glm::clamp(sp.bulk, 0.0f, 1.0f);
+    d.hairlineSoftness = 0.6f;
+    d.stiffness = glm::clamp(0.35f + sp.stiffnessCm / 40.0f, 0.3f, 0.9f);
+    // the render wisp width the procedural pipeline uses on this renderer (Multi-Fiber Sheaf: one ribbon resolves
+    // several fibres); thinner manual strands read as see-through next to the procedural style
+    d.widthMm = fbh::GroomSettings{}.fiberWidthMm;
+    auto c = fbh::makeModifier(fbh::ModType::Clump, "Clumping1");
+    c.clump = glm::clamp(0.3f + 0.65f * sp.clumping, 0.0f, 1.0f);
+    c.clumpDensity = glm::clamp(100.0f / std::max(9.0f, sp.clumpSizeMm * sp.clumpSizeMm), 0.2f, 8.0f);   // centres per cm²
+    c.clumpScale = fbh::Ramp{{0.0f, 1.0f}, {0.35f, 0.55f}, {1.0f, 0.25f}};
+    d.modifiers.push_back(c);
+    const float curl = sp.curlPattern;
+    if (curl > 1.25f) {
+        auto cu = fbh::makeModifier(fbh::ModType::Curl, "Curl1");
+        // wavy (2): wide slow waves; curly (3): ~7 mm ringlets, ~3.5 cm a turn; coily (4): tight ~3.5 mm coils
+        const float t = glm::clamp(curl - 1.0f, 0.0f, 3.0f);
+        cu.curlRadiusMm = (t < 1.0f ? glm::mix(3.0f, 9.0f, t) : t < 2.0f ? glm::mix(9.0f, 7.0f, t - 1.0f) : glm::mix(7.0f, 3.5f, t - 2.0f)) * sp.curlRadiusScale;
+        cu.curlPeriodCm = t < 1.0f ? glm::mix(9.0f, 6.0f, t) : t < 2.0f ? glm::mix(6.0f, 3.5f, t - 1.0f) : glm::mix(3.5f, 1.6f, t - 2.0f);
+        const float on = glm::clamp(sp.curlOnset, 0.0f, 0.8f);
+        cu.curlScale = fbh::Ramp{{0.0f, 0.0f}, {on + 0.12f, 1.0f}, {1.0f, 1.0f}};
+        // strands coil together in ringlets about a clump wide; looser for irregular curls
+        cu.curlCoherence = glm::clamp(0.9f - 0.4f * sp.curlIrregularity, 0.4f, 0.95f);
+        cu.curlGroupMm = glm::clamp(sp.clumpSizeMm * 1.1f, 5.0f, 16.0f);
+        d.modifiers.push_back(cu);
+        d.cvCount = curl > 2.6f ? 72 : 48;
+    } else {
+        d.cvCount = 24;
+    }
+    auto n = fbh::makeModifier(fbh::ModType::Noise, "Noise1");
+    n.magnitude = 0.12f + 0.35f * sp.curlIrregularity * (curl > 1.25f ? 1.0f : 0.4f);
+    n.frequency = 3.0f;
+    n.correlation = 0.35f;
+    d.modifiers.push_back(n);
+    if (sp.frizz > 0.02f || sp.flyaways > 0.02f) {
+        auto f = fbh::makeModifier(fbh::ModType::Frizz, "Frizz1");
+        f.frizzMm = 0.8f + 6.0f * sp.frizz;
+        f.frizzFraction = glm::clamp(0.1f + 0.8f * sp.frizz, 0.0f, 1.0f);
+        f.flyawayFraction = glm::clamp(0.08f * sp.flyaways, 0.0f, 0.2f);
+        d.modifiers.push_back(f);
+    }
+    if (sp.lengthJitter > 0.01f) {
+        auto cut = fbh::makeModifier(fbh::ModType::Cut, "Cut1");
+        cut.cutAmount = glm::clamp(0.5f * sp.lengthJitter, 0.0f, 0.4f);
+        cut.cutRandom = 1.0f;
+        d.modifiers.push_back(cut);
+    }
+    return d;
+}
+
 }  // namespace
 
 const std::vector<std::string>& groomOpNames() {
@@ -221,8 +319,117 @@ const std::vector<std::string>& groomOpNames() {
         "groom.guide.add", "groom.guide.add_row", "groom.guide.auto", "groom.guide.list", "groom.guide.delete", "groom.guide.move_cv",
         "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt",
         "groom.modifier.add", "groom.modifier.set", "groom.modifier.remove", "groom.modifier.move",
-        "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear"};
+        "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear",
+        "groom.presets", "groom.render", "groom.settings", "groom.expression.check", "groom.inspect"};
     return k;
+}
+
+// Hairline audit of the built groom: where the roots sit relative to the head's natural hairline (signed distance at the
+// nearest surface vertex, > 0 inside), and which strands lay points on skin well below it (forehead / temples / face):
+// strays that read as dark lines across the face. Read only.
+static nlohmann::json groomInspect(FBHairStudio& s, float belowMm, float skinMm, int samples) {
+    const fbh::GroomSurface* S = s.groomSurface();
+    const auto& g = s.groom();
+    if (!S || S->V.empty() || S->hairSd.size() != S->V.size()) fail("UNAVAILABLE", "no head surface with a natural hairline");
+    const size_t nS = g.strandFirst.size();
+    // 1 cm vertex hash grid for nearest-vertex lookups
+    const float cs = 0.01f;
+    auto cell = [&](const glm::vec3& p) { return glm::ivec3(glm::floor(p / cs)); };
+    auto key = [](const glm::ivec3& c) { return (int64_t(c.x) * 73856093) ^ (int64_t(c.y) * 19349663) ^ (int64_t(c.z) * 83492791); };
+    std::unordered_map<int64_t, std::vector<int>> grid;
+    for (size_t i = 0; i < S->V.size(); ++i) grid[key(cell(S->V[i]))].push_back(int(i));
+    auto nearest = [&](const glm::vec3& p, float maxM) -> int {
+        const glm::ivec3 c = cell(p);
+        const int r = std::max(1, int(std::ceil(maxM / cs)));
+        int bi = -1;
+        float bd = maxM * maxM;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dy = -r; dy <= r; ++dy)
+                for (int dx = -r; dx <= r; ++dx) {
+                    auto it = grid.find(key(c + glm::ivec3(dx, dy, dz)));
+                    if (it == grid.end()) continue;
+                    for (int v : it->second) {
+                        const glm::vec3 d = S->V[size_t(v)] - p;
+                        const float dd = glm::dot(d, d);
+                        if (dd < bd) { bd = dd; bi = v; }
+                    }
+                }
+        return bi;
+    };
+    const float edges[] = {0.0f, -3.0f, -6.0f, -10.0f, -20.0f};
+    int rootBins[6] = {0, 0, 0, 0, 0, 0}, rootsUnknown = 0;
+    int faceStrands = 0, faceVellus = 0;
+    long long facePoints = 0, faceInside = 0;
+    int longSeg = 0;
+    std::vector<std::pair<float, int>> worst;
+    float maxSegAll = 0.0f;
+    nlohmann::json sample = nlohmann::json::array();
+    const float skinM = skinMm * 1e-3f, belowM = belowMm * 1e-3f;
+    for (size_t i = 0; i < nS; ++i) {
+        const uint32_t f = g.strandFirst[i], n = g.strandCount[i];
+        if (n == 0 || f + n > g.pos.size()) continue;
+        const glm::vec3 root = g.pos[f];
+        {
+            float mx = 0.0f;
+            for (uint32_t k = 1; k < n; ++k) mx = std::max(mx, glm::length(g.pos[f + k] - g.pos[f + k - 1]));
+            if (mx > 0.015f) ++longSeg;
+            maxSegAll = std::max(maxSegAll, mx);
+            worst.push_back({mx, int(i)});
+            std::sort(worst.begin(), worst.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            if (worst.size() > 8) worst.pop_back();
+        }
+        const int rv = nearest(root, 0.03f);
+        float rootSdMm = 0.0f;
+        if (rv < 0) ++rootsUnknown;
+        else {
+            rootSdMm = S->hairSd[size_t(rv)] * 1e3f;
+            int b = 0;
+            while (b < 5 && rootSdMm < edges[b]) ++b;
+            ++rootBins[b];
+        }
+        int pts = 0, inside = 0;
+        uint32_t firstK = 0;
+        float firstSd = 0.0f, firstSdf = 0.0f;
+        for (uint32_t k = 1; k < n; ++k) {
+            const glm::vec3 p = g.pos[f + k];
+            if (p.z < S->C.z + 0.02f) continue;                 // the face side only
+            const int v = nearest(p, skinM);
+            if (v < 0 || !(S->hairSd[size_t(v)] < -belowM)) continue;
+            glm::vec3 gr;
+            const float sd = S->sdf ? S->sdf(p, gr) : 1.0f;
+            if (sd < 0.0f) ++inside;
+            if (!pts) { firstK = k; firstSd = S->hairSd[size_t(v)] * 1e3f; firstSdf = sd * 1e3f; }
+            ++pts;
+        }
+        if (!pts) continue;
+        ++faceStrands;
+        facePoints += pts;
+        faceInside += inside;
+        const bool vel = i < g.strandVellus.size() && g.strandVellus[i];
+        if (vel) ++faceVellus;
+        if (int(sample.size()) < samples) {
+            float len = 0.0f;
+            for (uint32_t k = 1; k < n; ++k) len += glm::length(g.pos[f + k] - g.pos[f + k - 1]);
+            const glm::vec3 rr = root - S->C;
+            sample.push_back({{"strand", i}, {"guide", i < g.strandGuide.size() ? g.strandGuide[i] : -1},
+                              {"root_hairline_mm", rootSdMm}, {"root_rel_head_m", {rr.x, rr.y, rr.z}},
+                              {"points", n}, {"face_points", pts}, {"first_face_u", g.u.size() > f + firstK ? g.u[f + firstK] : -1.0f},
+                              {"first_face_hairline_mm", firstSd}, {"first_face_skin_mm", firstSdf},
+                              {"first_face_rel_head_m", {g.pos[f + firstK].x - S->C.x, g.pos[f + firstK].y - S->C.y, g.pos[f + firstK].z - S->C.z}},
+                              {"face_points_inside_head", inside}, {"length_cm", len * 100.0f}, {"vellus", vel},
+                              {"width_mm", i < g.strandWidth.size() ? g.strandWidth[i] * 1e3f : 0.0f}});
+        }
+    }
+    nlohmann::json wj = nlohmann::json::array();
+    for (const auto& w : worst) wj.push_back({{"strand", w.second}, {"segment_mm", w.first * 1e3f}});
+    return {{"strands", nS}, {"strands_with_segment_over_15mm", longSeg}, {"longest_segment_mm", maxSegAll * 1e3f},
+            {"longest_segments", wj},
+            {"roots_hairline_mm", {{"inside", rootBins[0]}, {"0..-3", rootBins[1]}, {"-3..-6", rootBins[2]}, {"-6..-10", rootBins[3]},
+                                   {"-10..-20", rootBins[4]}, {"below_-20", rootBins[5]}, {"no_surface_within_3cm", rootsUnknown}}},
+            {"face_strays", {{"strands", faceStrands}, {"points", facePoints}, {"points_inside_head", faceInside}, {"vellus", faceVellus},
+                             {"rule", "a point on the face side within skin_mm of a skin vertex that lies more than below_hairline_mm "
+                                      "below the natural hairline"}}},
+            {"below_hairline_mm", belowMm}, {"skin_mm", skinMm}, {"sample", sample}};
 }
 
 nlohmann::json groomState(FBHairStudio& s, bool verbose) {
@@ -246,12 +453,20 @@ nlohmann::json groomState(FBHairStudio& s, bool verbose) {
                              {"active", int(i) == doc.active}, {"area", fbh::genAreaName(d.area)}, {"density", d.density},
                              {"near_radius_mm", d.nearRadiusMm}, {"seed", d.seed}, {"max_strands", d.maxStrands}, {"cv_count", d.cvCount},
                              {"length_scale", d.lengthScale}, {"width_mm", d.widthMm}, {"width_ramp", fbh::rampToJson(d.widthRamp)},
+                             {"volume_mm", d.volumeMm}, {"hairline_softness", d.hairlineSoftness},
                              {"stiffness", d.stiffness}, {"simulate", d.simulate}, {"eumelanin", d.eumelanin}, {"pheomelanin", d.pheomelanin},
                              {"pigment_variation", d.pigmentVariation}, {"highlight_fraction", d.highlightFraction},
                              {"guides", d.guides.size()}, {"modifiers", mods}, {"mask_mean", maskMean}, {"mask_painted", !d.mask.empty()},
                              {"regions", regions}};
+        for (const auto& [k, e] : d.expr.r) dj[k] = e.text();   // shown as the expression, like XGen
         for (const auto& st : s.manualStats())
-            if (st.name == d.name) dj["built"] = {{"strands", st.strands}, {"points", st.points}, {"drivers", st.drivers}, {"area_cm2", st.areaCm2}};
+            if (st.name == d.name)
+                // requested: density x area; strands: generated (capped by max_strands); kept: after the point budget.
+                // How many the viewport draws is in studio.get_performance hair.drawn_strands.
+                dj["built"] = {{"requested", st.requested}, {"strands", st.strands}, {"kept", st.kept}, {"points", st.points},
+                               {"drivers", st.drivers}, {"area_cm2", st.areaCm2},
+                               {"capped_by_max_strands", std::max(0, st.requested - st.strands)},
+                               {"dropped_by_point_budget", std::max(0, st.strands - st.kept)}};
         if (verbose && S) {
             nlohmann::json gl = nlohmann::json::array();
             for (size_t g = 0; g < d.guides.size(); ++g) gl.push_back(guideJson(*S, d.guides[g], int(g)));
@@ -265,7 +480,9 @@ nlohmann::json groomState(FBHairStudio& s, bool verbose) {
                         {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up from the head centre; metres"}};
     if (s.manualMode() && g.manual)
         j["build"] = {{"strands", g.stats.strands}, {"drivers", g.stats.guides}, {"points", g.stats.points}, {"ms", g.stats.ms},
-                      {"penetrating_points", g.stats.penetratingPoints}, {"min_root_clearance_mm", g.stats.minRootClearanceMm}};
+                      {"penetrating_points", g.stats.penetratingPoints}, {"min_root_clearance_mm", g.stats.minRootClearanceMm},
+                      {"scalp_verts", g.scalpPos.size()}, {"budget_dropped", g.stats.clampedByBudget},
+                      {"vellus", std::count(g.strandVellus.begin(), g.strandVellus.end(), uint8_t(1))}};
     return j;
 }
 
@@ -288,16 +505,21 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             const std::string from = a.str("from", "empty");
             const fbh::GroomSurface& S = surfaceOf(s);
             const bool reset = a.boolean("reset", !s.manualMode());
+            if (a.has("style")) {   // a built-in hairstyle, generated now, as the starting point
+                if (from != "style") fail("INVALID_ARGUMENTS", "style is only used with from=style");
+                if (s.manualMode()) s.exitManualMode();
+                if (!s.applyPreset(a.str("style"))) fail("UNKNOWN_STYLE", "no hairstyle '" + a.str("style") + "' (groom.presets lists them)");
+                if (!s.regenerateBlocking()) fail("GENERATION_FAILED", "the style could not be generated");
+            }
             if (from == "style") {
                 if (s.groom().manual || s.groom().guideGroup.empty()) fail("UNAVAILABLE", "from=style needs a procedural style on the head (pick one with hair.style first)");
                 const float spacing = float(a.num("spacing_cm", 2.2, 0.8, 8.0)) * 0.01f;
                 fbh::ManualGroomDoc d;
                 d.name = a.str("name", "groom_" + s.spec.name);
-                auto desc = fbh::makeDescription(fbh::DescKind::Scalp, "HeadHair_desc", "Hair_coll");
-                desc.eumelanin = s.spec.eumelanin;
-                desc.pheomelanin = s.spec.pheomelanin;
-                desc.highlightFraction = s.spec.highlightFraction;
-                desc.guides = fbh::guidesFromGroom(s.groom(), S, spacing, 12);
+                auto desc = descFromStyle(s.spec);
+                d.tipLighten = s.spec.tipLighten;
+                desc.guides = fbh::guidesFromGroom(s.groom(), S, spacing, 16);
+                fitCurlCvCount(desc);
                 d.descs.push_back(desc);
                 doc = d;
             } else if (from == "empty") {
@@ -307,6 +529,161 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             s.enterManualMode();
             data["guides"] = doc.activeDesc() ? doc.activeDesc()->guides.size() : 0;
             regen = true;
+        } else if (op == "groom.presets") {
+            nlohmann::json names = nlohmann::json::array();
+            for (const auto& sp : fbh::builtinPresets()) names.push_back(sp.name);
+            data["styles"] = names;
+            return R;
+        } else if (op == "groom.render") {
+            // strand shading of the hair renderer (applies to every groom, manual or procedural); no regenerate
+            auto& hr = s.renderer();
+            struct F { const char* k; float* v; double lo, hi; };
+            const F fs[] = {{"specular", &hr.specularScale, 0.0, 3.0}, {"roughness", &hr.roughness, 0.1, 0.9},
+                            {"cuticle_tilt_deg", &hr.cuticleTiltDeg, 0.0, 10.0}, {"self_shadow", &hr.shadowStrength, 0.0, 2.0},
+                            {"width_scale", &hr.widthScale, 0.3, 3.0}, {"sky_sheen", &hr.envSpecular, 0.0, 1.5},
+                            {"lock_opacity", &hr.lockOpacity, 0.0, 1.0}};
+            struct B { const char* k; bool* v; };
+            // volume_layer: the hair-mass volume of the groom on screen (manual grooms keep their own switch)
+            const B bs[] = {{"scalp_layer", &hr.drawScalpBase}, {"volume_layer", s.manualMode() ? &hr.manualHairVolume : &hr.drawHairVolume},
+                            {"lock_ribbons", &hr.drawLocks}};
+            const nlohmann::json v = args.contains("values") ? args["values"] : nlohmann::json::object();
+            if (!v.is_object()) fail("INVALID_ARGUMENTS", "values must be an object");
+            for (const auto& [k, x] : v.items()) {
+                bool done = false;
+                for (const auto& f : fs)
+                    if (k == f.k) {
+                        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number");
+                        const double val = x.get<double>();
+                        if (val < f.lo - 1e-9 || val > f.hi + 1e-9) fail("OUT_OF_RANGE", k + " range is " + fmtRange(f.lo, f.hi));
+                        *f.v = float(val);
+                        done = true;
+                    }
+                for (const auto& b : bs)
+                    if (k == b.k) {
+                        if (!x.is_boolean()) fail("INVALID_ARGUMENTS", k + " must be true or false");
+                        *b.v = x.get<bool>();
+                        done = true;
+                    }
+                if (!done) fail("UNKNOWN_FIELD", "'" + k + "' is not a hair render setting (groom.render without values lists them)");
+            }
+            nlohmann::json cur = nlohmann::json::object();
+            for (const auto& f : fs) cur[f.k] = *f.v;
+            for (const auto& b : bs) cur[b.k] = *b.v;
+            data["render"] = cur;
+            return R;
+        } else if (op == "groom.settings") {
+            // document-wide: render point budget (strand count vs frame time), tip lightening
+            requireManual();
+            const nlohmann::json v = args.contains("values") ? args["values"] : nlohmann::json::object();
+            if (!v.is_object()) fail("INVALID_ARGUMENTS", "values must be an object");
+            Args va{v};
+            for (const auto& [k, x] : v.items()) {
+                (void)x;
+                if (k == "point_budget") doc.pointBudget = va.integer("point_budget", doc.pointBudget, 100000, 8000000);
+                else if (k == "tip_lighten") doc.tipLighten = float(va.num("tip_lighten", doc.tipLighten, 0.0, 1.0));
+                else fail("UNKNOWN_FIELD", "'" + k + "' is not a groom setting (point_budget, tip_lighten)");
+            }
+            data["settings"] = {{"point_budget", doc.pointBudget}, {"tip_lighten", doc.tipLighten}};
+            regen = !v.empty();
+        } else if (op == "groom.expression.check") {
+            // compile an expression for an attribute and preview its values over a grid of strand contexts (root_u,
+            // root_v, normalized_length, strand ids; value = the given plain value) without touching the document
+            const std::string key = a.str("key", "");
+            const std::string text = a.str("text", "");
+            glm::vec2 lim;
+            if (!fbh::exprAttrRange(key, lim))
+                fail("INVALID_ARGUMENTS", "key must be one of length_scale, width_mm, clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm");
+            if (text.empty()) fail("INVALID_ARGUMENTS", "text (the expression) is required");
+            const fbh::Expr e = checkExpression(key, text, lim.x, lim.y);
+            const float plain = float(a.num("value", 0.5 * (lim.x + lim.y), lim.x, lim.y));
+            const uint32_t seed = uint32_t(a.integer("seed", 1, 0, 1000000));
+            const uint32_t kh = fbh::Expr::keyHash(key.c_str());
+            int n = 0, nonFinite = 0, clamped = 0;
+            double sum = 0.0;
+            float lo = 1e30f, hi = -1e30f;
+            for (int iu = 0; iu < 16; ++iu)
+                for (int iv = 0; iv < 8; ++iv)
+                    for (int il = 0; il < 4; ++il) {
+                        fbh::ExprContext ec;
+                        ec.strandId = float(n);
+                        ec.guideId = float(n % 24);
+                        ec.rootU = (float(iu) + 0.5f) / 16.0f;
+                        ec.rootV = (float(iv) + 0.5f) / 8.0f;
+                        ec.normalizedLength = (float(il) + 0.5f) / 4.0f;
+                        ec.length = ec.normalizedLength * 40.0f;
+                        ec.seed = float(seed);
+                        ec.value = plain;
+                        ++n;
+                        float v = 0.0f;
+                        if (!e.eval(ec, kh, v)) { ++nonFinite; continue; }
+                        if (v < lim.x || v > lim.y) ++clamped;
+                        v = glm::clamp(v, lim.x, lim.y);
+                        lo = std::min(lo, v); hi = std::max(hi, v); sum += v;
+                    }
+            const int ok = n - nonFinite;
+            data["expression"] = {{"key", key}, {"text", e.text()}, {"valid", true}, {"varies", e.varies()}, {"operations", e.size()},
+                                  {"range", {lim.x, lim.y}}, {"samples", n}, {"non_finite", nonFinite}, {"clamped", clamped},
+                                  {"min", ok ? lo : 0.0f}, {"max", ok ? hi : 0.0f}, {"mean", ok ? sum / ok : 0.0}};
+            return R;
+        } else if (op == "groom.inspect") {
+            data["inspect"] = groomInspect(s, float(a.num("below_hairline_mm", 15.0, 0.0, 200.0)),
+                                           float(a.num("skin_mm", 6.0, 0.5, 50.0)), a.integer("samples", 12, 0, 1000));
+            if (args.contains("dump") && args["dump"].is_array()) {   // the points of listed strands (head-relative, m)
+                const auto& g = s.groom();
+                const fbh::GroomSurface* S = s.groomSurface();
+                const glm::vec3 C = S ? S->C : glm::vec3(0.0f);
+                nlohmann::json dj = nlohmann::json::object();
+                for (const auto& v : args["dump"]) {
+                    if (!v.is_number_integer() || dj.size() >= 32) continue;
+                    const long long i = v.get<long long>();
+                    if (i < 0 || size_t(i) >= g.strandFirst.size()) continue;
+                    nlohmann::json pts = nlohmann::json::array();
+                    for (uint32_t k = 0; k < g.strandCount[size_t(i)]; ++k) {
+                        const glm::vec3 q = g.pos[g.strandFirst[size_t(i)] + k] - C;
+                        pts.push_back({q.x, q.y, q.z});
+                    }
+                    dj[std::to_string(i)] = pts;
+                }
+                data["inspect"]["dump"] = dj;
+            }
+            if (args.contains("sdf_probe") && args["sdf_probe"].is_array()) {   // SDF at head-relative points (m)
+                const fbh::GroomSurface* S = s.groomSurface();
+                nlohmann::json pj = nlohmann::json::array();
+                for (const auto& v : args["sdf_probe"]) {
+                    if (!S || !S->sdf || !v.is_array() || v.size() != 3 || pj.size() >= 256) continue;
+                    const glm::vec3 q = S->C + glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+                    glm::vec3 gr;
+                    const float sd = S->sdf(q, gr);
+                    pj.push_back({{"p", v}, {"sd_mm", sd * 1e3f}, {"grad", {gr.x, gr.y, gr.z}}});
+                }
+                data["inspect"]["sdf_probe"] = pj;
+            }
+            {   // guides whose control points run inside the head (their strands follow them through it)
+                const fbh::GroomSurface* S = s.groomSurface();
+                nlohmann::json bad = nlohmann::json::array();
+                int total = 0;
+                for (const auto& d : s.manualDoc.descs)
+                    for (size_t gi = 0; gi < d.guides.size(); ++gi) {
+                        const auto& cv = d.guides[gi].cv;
+                        ++total;
+                        if (!S || !S->sdf || cv.size() < 2) continue;
+                        float minSd = 1e9f, maxSeg = 0.0f;
+                        int inside = 0;
+                        for (size_t k = 1; k < cv.size(); ++k) {
+                            glm::vec3 gr;
+                            const float sd = S->sdf(cv[k], gr);
+                            minSd = std::min(minSd, sd);
+                            if (sd < -0.001f) ++inside;
+                            maxSeg = std::max(maxSeg, glm::length(cv[k] - cv[k - 1]));
+                        }
+                        if (inside > 0 && bad.size() < 64)
+                            bad.push_back({{"description", d.name}, {"guide", gi}, {"cvs_inside", inside}, {"cvs", cv.size()},
+                                           {"deepest_mm", minSd * 1e3f}, {"longest_segment_mm", maxSeg * 1e3f},
+                                           {"root_rel_head_m", {cv[0].x - S->C.x, cv[0].y - S->C.y, cv[0].z - S->C.z}}});
+                    }
+                data["inspect"]["guides"] = {{"total", total}, {"penetrating", bad}};
+            }
+            return R;
         } else if (op == "groom.exit") {
             s.exitManualMode();
             data["manual"] = false;
@@ -375,6 +752,55 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             nlohmann::json applied = nlohmann::json::object();
             for (const auto& [k, x] : v.items()) {
                 (void)x;
+                // XGen-style per-strand expression on a primitive attribute
+                if ((k == "width_mm" || k == "length_scale") && x.is_string()) {
+                    glm::vec2 lim;
+                    fbh::exprAttrRange(k, lim);
+                    fbh::Expr e = checkExpression(k, x.get<std::string>(), lim.x, lim.y);
+                    glm::vec2 r;
+                    if (e.isPlainRand(r)) (k == "width_mm" ? d.widthMm : d.lengthScale) = 0.5f * (r.x + r.y);
+                    applied[k] = e.text();
+                    d.expr.r[k] = std::move(e);
+                    continue;
+                }
+                if (k == "width_mm" || k == "length_scale") d.expr.r.erase(k);
+                if (k == "count") {
+                    // total strand count (XGen "density 150000 for a full head"): density over the description's eligible
+                    // area, computed now from the surface, guides and mask (no prior generate needed). The count is
+                    // never changed silently: max_strands is raised to it, and a point budget that would drop strands
+                    // or a density clamp is reported in "count_diagnostics".
+                    const int n = va.integer("count", 1000, 1, 200000);
+                    const fbh::GroomSurface* S = s.groomSurface();
+                    if (!S || !S->valid()) fail("UNAVAILABLE", "no groom surface (head not loaded)");
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const float areaCm2 = fbh::eligibleAreaCm2(*S, d);
+                    const double areaMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    if (areaCm2 <= 0.0f)
+                        fail("NO_ELIGIBLE_AREA", d.name + " has no eligible area (density mask empty, or no guides for near/along-guides generation)");
+                    const float want = float(n) / areaCm2;
+                    d.density = glm::clamp(want, 0.1f, 3000.0f);
+                    d.maxStrands = std::max(d.maxStrands, n);
+                    const int expected = d.area == fbh::GenArea::AlongGuides ? std::max(1, int(std::lround(d.density * areaCm2)))
+                                                                               : int(std::lround(double(d.density) * double(areaCm2)));
+                    // points: about cv_count per strand (curl / frizz resample within that); the budget is document-wide
+                    long long otherPts = 0;
+                    for (const auto& st : s.manualStats()) if (st.name != d.name) otherPts += st.points;
+                    const long long estPts = (long long)std::min(expected, d.maxStrands) * std::max(3, d.cvCount) + otherPts;
+                    nlohmann::json diag = {{"requested", n}, {"area_cm2", areaCm2}, {"density", d.density}, {"expected_strands", std::min(expected, d.maxStrands)},
+                                           {"max_strands", d.maxStrands}, {"estimated_points", estPts}, {"point_budget", doc.pointBudget},
+                                           {"area_ms", areaMs}};
+                    nlohmann::json notes = nlohmann::json::array();
+                    if (want != d.density) notes.push_back("density clamped to 0.1..3000 per cm2: " + std::to_string(std::min(expected, d.maxStrands)) + " strands instead of " + std::to_string(n));
+                    if (estPts > doc.pointBudget)
+                        notes.push_back("the point budget (" + std::to_string(doc.pointBudget) + ") would keep roughly " +
+                                        std::to_string(int(double(doc.pointBudget - std::min<long long>(otherPts, doc.pointBudget)) / std::max(3, d.cvCount))) +
+                                        " of these strands: raise point_budget (groom.settings) or lower cv_count");
+                    diag["notes"] = notes;
+                    data["count_diagnostics"] = diag;
+                    applied["density"] = d.density;
+                    applied[k] = n;
+                    continue;
+                }
                 if (k == "density") d.density = float(va.num("density", d.density, 0.1, 3000.0));
                 else if (k == "near_radius_mm") d.nearRadiusMm = float(va.num("near_radius_mm", d.nearRadiusMm, 0.1, 30.0));
                 else if (k == "seed") d.seed = uint32_t(va.num("seed", d.seed, 0.0, 1e6));
@@ -383,6 +809,8 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
                 else if (k == "length_scale") d.lengthScale = float(va.num("length_scale", d.lengthScale, 0.05, 4.0));
                 else if (k == "width_mm") d.widthMm = float(va.num("width_mm", d.widthMm, 0.005, 0.6));
                 else if (k == "stiffness") d.stiffness = float(va.num("stiffness", d.stiffness, 0.0, 1.0));
+                else if (k == "volume_mm") d.volumeMm = float(va.num("volume_mm", d.volumeMm, 0.0, 40.0));
+                else if (k == "hairline_softness") d.hairlineSoftness = float(va.num("hairline_softness", d.hairlineSoftness, 0.0, 1.0));
                 else if (k == "simulate") d.simulate = va.boolean("simulate", d.simulate);
                 else if (k == "visible") d.visible = va.boolean("visible", d.visible);
                 else if (k == "eumelanin") d.eumelanin = float(va.num("eumelanin", d.eumelanin, 0.0, 14.0));
@@ -716,6 +1144,7 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
         R.ok = false;
         R.code = e.code;
         R.message = e.msg;
+        if (!e.details.is_null()) R.data = e.details;
     } catch (const std::exception& e) {
         R.ok = false;
         R.code = "INVALID_ARGUMENTS";

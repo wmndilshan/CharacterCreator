@@ -92,7 +92,16 @@ def main():
                 except BridgeError:
                     pass
                 if not c["clipped"] and y1 < bottom and y0 > 60:
-                    return c
+                    # the wheel scroll eases over several frames: only hand back a rectangle that has stopped moving,
+                    # or the click lands on whatever slides under the old position
+                    time.sleep(0.25)
+                    try:
+                        c2 = b.call("studio.find_control", selector=sel)["control"]
+                    except BridgeError:
+                        continue
+                    if c2["rect"] == c["rect"]:
+                        return c2
+                    continue
                 b.call("studio.scroll", x=(x0 + x1) / 2, y=H / 2, notches=(-3 if y1 >= H - 40 or c["clipped"] and y0 > H / 2 else 3))
             return c
 
@@ -243,6 +252,9 @@ def main():
         pf_idle = b.call("studio.get_performance")
         res["H"] = {"fit": {k: pf_fit.get(k) for k in ("fps_mean", "fps_1pct_low_mean", "frame_ms_p99")},
                     "idle": {k: pf_idle.get(k) for k in ("fps_mean", "fps_1pct_low_mean", "frame_ms_p99")}}
+        # diagnostics only (the check below is unchanged): the full frame report of both windows, with each CPU
+        # stage's max, so a stall shows which stage it was in
+        res["H_detail"] = {"fit": pf_fit, "idle": pf_idle, "fit_window_s": [2.0, 10.0], "final_fit_s": res.get("F_final_fit_s")}
         check("H editor keeps drawing while the cloth fits (>= 60 % of idle mean FPS)", pf_fit["fps_mean"] >= 0.6 * pf_idle["fps_mean"], res["H"])
 
         # ---- I: save -> load

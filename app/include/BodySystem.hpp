@@ -306,7 +306,35 @@ public:
     };
     ClothStats clothStats() const;
     double lastClothMs = 0.0;
-    void markGarmentsDirty() { garmentsDirty_ = true; }
+    // Fixed-timestep cloth: the solver always advances in identical kClothStep ticks (0-2 per frame, 1 when a tick is
+    // expensive; a backlog is dropped). Its Verlet velocity (p - q) assumes a constant step; stepping with the measured frame time injected
+    // energy on every frame-time change and a large jump after each slow frame (idle drape wandered 4-7 mm and popped
+    // 35-50 mm every few seconds; fixed step: 0.7-0.9 mm, no pops).
+    bool clothFixedStep = true;
+    static constexpr double kClothStep = 1.0 / 60.0;
+    // Rest detection of the per-garment (non-live) cloth: it sleeps while the body, the garments, the settings, wind
+    // and grab are all unchanged and the cloth has stopped going anywhere; any change wakes it on that frame.
+    // The solved cloth never stops moving entirely: an undriven drape keeps a small residual oscillation (fixed step:
+    // ~0.06 mm mean per tick on the default outfit). Rest is judged on the cloth's mean shape over windows of
+    // clothRestWindow ticks, which averages that out: the cloth sleeps once clothRestCalmWindows consecutive window
+    // means all stay within clothRestP99Mm (99th percentile of vertices) and clothRestMaxMm (any vertex) of the mean
+    // shape where the streak began. Oscillating in place stays inside that bound; settling, sagging or creep leaves
+    // it and restarts the streak.
+    bool clothRestSleep = true;
+    float clothRestP99Mm = 1.5f, clothRestMaxMm = 6.0f;
+    int clothRestWindow = 12, clothRestCalmWindows = 5;
+    struct ClothRest {
+        bool asleep = false; int idleFrames = 0, calmWindows = 0;
+        float jitterP99Mm = 0.0f, jitterMaxMm = 0.0f, jitterMeanMm = 0.0f;   // frame-to-frame motion of the last step
+        float driftP99Mm = 0.0f, driftMaxMm = 0.0f;                         // mean-shape drift between the last two windows
+        uint64_t skippedFrames = 0;
+        uint64_t ticks = 0, droppedTicks = 0;
+    };
+    ClothRest clothRest() const {
+        return {nonLiveAsleep_, nonLiveIdleFrames_, nonLiveCalmWindows_, lastNonLiveMotionMm_, lastNonLiveMotionMaxMm_,
+                lastNonLiveMotionMeanMm_, lastNonLiveDriftP99Mm_, lastNonLiveDriftMaxMm_, nonLiveSkipped_, clothTicks_, clothDroppedTicks_};
+    }
+    void markGarmentsDirty() { garmentsDirty_ = true; ++clothWakeEpoch_; }
     double lastGarmentMs = 0.0;
 
     // ---- rigging (Phase 16) ----
@@ -410,6 +438,9 @@ private:
     void finishGarmentGL(BodyGarment& g);
     void buildProceduralAccessories();
     double simTime_ = 0.0;
+    double clothAccum_ = 0.0, clothLastTickMs_ = 0.0;
+    bool clothInFixedTick_ = false;
+    uint64_t clothTicks_ = 0, clothDroppedTicks_ = 0;
     void drawGarments(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L);
     GLuint vao_ = 0, vboStatic_ = 0, vboDyn_ = 0, ibo_ = 0;
     GLuint floorVao_ = 0, floorVbo_ = 0;
@@ -476,6 +507,19 @@ private:
     std::vector<uint8_t> simLayerBuf_;
     float liveSimTime_ = 0.0f;
     int liveIdleFrames_ = 0;
+    uint64_t nonLiveSig_ = 0;           // pose + garments + settings of the last stepped frame
+    int nonLiveIdleFrames_ = 0;         // consecutive frames with that signature and the cloth under the rest motion
+    float lastNonLiveMotionMm_ = 1e9f;  // p99 particle move between the last two solved frames (mm)
+    float lastNonLiveMotionMaxMm_ = 1e9f, lastNonLiveMotionMeanMm_ = 1e9f;
+    std::vector<std::vector<glm::vec3>> nonLiveFrameSnap_;   // per garment: the solved positions of the previous step
+    std::vector<std::vector<glm::vec3>> nonLiveWinSum_, nonLiveWinPrevMean_;   // per garment: window sum, last window mean
+    std::vector<float> nonLiveMoveScratch_;
+    int nonLiveWinCount_ = 0, nonLiveCalmWindows_ = 0;
+    bool nonLiveWinReset_ = true;
+    float lastNonLiveDriftP99Mm_ = 1e9f, lastNonLiveDriftMaxMm_ = 1e9f;
+    bool nonLiveAsleep_ = false;
+    uint64_t nonLiveSkipped_ = 0;
+    uint64_t clothWakeEpoch_ = 0;    // bumped by anything that edits garments: wakes sleeping cloth
     float lastBodyPenFrac_ = 0.0f, lastBodyMaxDepthMm_ = 0.0f;
     std::vector<float> clothInvM_, clothEdgeLambda_, clothBendLambda_;
     std::vector<glm::vec3> clothFn_;

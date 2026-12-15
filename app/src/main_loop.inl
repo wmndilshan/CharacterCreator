@@ -2611,7 +2611,15 @@
         auto afterSwap = std::chrono::high_resolution_clock::now();
         double swapDtMs = std::chrono::duration<double, std::milli>(afterSwap - prevSwapTime).count();
         prevSwapTime = afterSwap;
-        cc::perf::frameEnd(swapDtMs);
+        {   // main-thread CPU time and page faults per frame (a stall with little CPU was a wait, not work)
+            static double lastCpu = cc::platform::threadCpuMs();
+            static std::uint64_t lastFaults = cc::platform::processUsage().minorFaults;
+            const double cpuNow = cc::platform::threadCpuMs();
+            const std::uint64_t faultsNow = cc::platform::processUsage().minorFaults;
+            cc::perf::frameEnd(swapDtMs, cpuNow >= 0.0 && lastCpu >= 0.0 ? cpuNow - lastCpu : -1.0, faultsNow - lastFaults);
+            lastCpu = cpuNow;
+            lastFaults = faultsNow;
+        }
         telemetry.recordFrame(frameCount, swapDtMs, preSwapAppMs, lastUiMs, lastDrawMs, lastSimMs, lastGpuHeadMs, lastGpuHairMs);
         if (guiBenchActive) {
             if (frameCount == guiBenchWarm - 1) {
