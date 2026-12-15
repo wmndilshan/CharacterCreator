@@ -1,4 +1,5 @@
 #include "AnatomyController.hpp"
+#include "cc/perf/CpuProfiler.hpp"
 #include "BodySystem.hpp"
 #include "GarmentEngine.hpp"
 #include "WearablesEngine.hpp"
@@ -4361,14 +4362,19 @@ int main(int argc, char** argv) {
     };
     syncMouthOpenQ0();
     auto evaluateAndUpload = [&](double& outDeformMs, double& outUploadMs) {
+        CC_PERF_SCOPE("face.evaluate_upload");
         auto td0 = std::chrono::high_resolution_clock::now();
         syncMouthOpenQ0();
-        controller.evaluate(meshData, noseParams, exprParams);
+        {
+            CC_PERF_SCOPE("face.evaluate_upload.rig");
+            controller.evaluate(meshData, noseParams, exprParams);
+        }
         if (researchScalarMode >= 3) {
             controller.fillResearchScalar(meshData, researchScalarMode, exprParams.earVariant, exprParams.noseVariant, exprParams.eyeVariant, exprParams.faceVariant);
             meshData.recomputeNormalsAndSyncGPUVertices();
         }
         if (gBody && gBody->ready()) {   // un-welded neck snapshot, then body weld + C1 seam normal continuity
+            CC_PERF_SCOPE("face.evaluate_upload.neck_weld");
             gBody->captureNeckBase(meshData);
             if (gBody->enabled && gBody->applyNeckWeld(meshData)) {
                 meshData.recomputeNormalsAndSyncGPUVertices();
@@ -4376,11 +4382,16 @@ int main(int argc, char** argv) {
             }
         }
         auto td1 = std::chrono::high_resolution_clock::now();
-        gpuMesh.updateDynamicVertices(meshData);
+        {
+            CC_PERF_SCOPE("face.evaluate_upload.gpu");
+            gpuMesh.updateDynamicVertices(meshData);
+        }
         if (gResearch.studioHD && browRenderer.ready()) {
+            CC_PERF_SCOPE("face.evaluate_upload.brows");
             browRenderer.updateDeformed(meshData, gResearch.browParams);
         }
         if (gResearch.autoSyncCollider && gFBH) {
+            CC_PERF_SCOPE("face.evaluate_upload.hair_collider");
             syncDeformedHeadToHairStudio();
         }
         auto td2 = std::chrono::high_resolution_clock::now();
@@ -4403,12 +4414,18 @@ int main(int argc, char** argv) {
     };
     auto syncBody = [&](double dt) -> bool {
         if (!gBody) return false;
+        CC_PERF_SCOPE("body.sync");
         updateHeadAnchors();
         const bool on = gBody->enabled;
         gBody->headYawDeg = on ? bodyHeadYaw : 0.0f;
         gBody->headPitchDeg = on ? bodyHeadPitch : 0.0f;
-        bool changed = gBody->update(dt);
+        bool changed = false;
+        {
+            CC_PERF_SCOPE("body.sync.update");
+            changed = gBody->update(dt);
+        }
         if (gGarmentEngine) {   // garment engine hand-over (fits run on its worker)
+            CC_PERF_SCOPE("body.sync.garment_engine");
             static float lastBetas[10] = {999.0f};
             static float lastReg[11] = {999.0f};
             if (std::memcmp(lastBetas, gBody->shape.betas, sizeof(lastBetas)) != 0 ||
@@ -4442,11 +4459,24 @@ int main(int argc, char** argv) {
                 changed = true;
             }
             if (changed) {
+                CC_PERF_SCOPE("body.sync.neck_weld");
                 auto tw0 = std::chrono::high_resolution_clock::now();
-                gBody->applyNeckWeld(meshData);
-                meshData.recomputeNormalsAndSyncGPUVertices();
-                gBody->blendNeckWeldNormals(meshData);
-                gpuMesh.updateDynamicVertices(meshData);
+                {
+                    CC_PERF_SCOPE("body.sync.neck_weld.weld");
+                    gBody->applyNeckWeld(meshData);
+                }
+                {
+                    CC_PERF_SCOPE("body.sync.neck_weld.face_normals");
+                    meshData.recomputeNormalsAndSyncGPUVertices();
+                }
+                {
+                    CC_PERF_SCOPE("body.sync.neck_weld.blend_normals");
+                    gBody->blendNeckWeldNormals(meshData);
+                }
+                {
+                    CC_PERF_SCOPE("body.sync.neck_weld.gpu");
+                    gpuMesh.updateDynamicVertices(meshData);
+                }
                 gBody->lastWeldMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tw0).count();
             }
             if (gFBH) {

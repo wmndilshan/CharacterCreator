@@ -107,6 +107,19 @@
         j["capture_render_thread"] = {{"issue_ms_max", capIssueMsMax}, {"issue_ms_mean", capIssueN ? capIssueMsSum / capIssueN : 0.0}, {"issues", capIssueN},
                                       {"collect_ms_max", capCollectMsMax}, {"collect_ms_mean", capCollectN ? capCollectMsSum / capCollectN : 0.0}, {"collects", capCollectN}};
         if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()}};
+        {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
+            const cc::perf::Report pr = cc::perf::report();
+            nlohmann::json st = nlohmann::json::object();
+            for (const auto& s : pr.stages)
+                st[s.name] = {{"mean_ms", s.meanMs}, {"mean_active_ms", s.meanActiveMs}, {"p50_ms", s.p50Ms}, {"p95_ms", s.p95Ms},
+                              {"p99_ms", s.p99Ms}, {"max_ms", s.maxMs}, {"active_frames", s.activeFrames},
+                              {"calls_per_frame", s.callsPerFrame}, {"bytes_per_frame", s.bytesPerFrame},
+                              {"allocs_per_frame", s.allocsPerFrame}};
+            j["cpu"] = {{"frames", pr.frames}, {"frame_ms_mean", pr.frameMeanMs}, {"frame_ms_p50", pr.frameP50Ms}, {"frame_ms_p95", pr.frameP95Ms},
+                        {"frame_ms_p99", pr.frameP99Ms}, {"frame_ms_max", pr.frameMaxMs},
+                        {"allocs_per_frame", pr.allocsPerFrame}, {"allocs_per_frame_p99", pr.allocsP99},
+                        {"alloc_bytes_per_frame", pr.allocBytesPerFrame}, {"alloc_counting", pr.allocCounting}, {"stages", st}};
+        }
         return j;
     };
     auto sceneHierarchy = [&]() {
@@ -358,7 +371,7 @@
                 if (a.value("clear", false)) bridgeErrors.clear();
                 ok({{"errors", e}}, "read");
             } else if (m == "studio.get_performance") {
-                if (a.value("reset", false)) { bridgeFrameMs.clear(); capCollectMsMax = capIssueMsMax = capCollectMsSum = capIssueMsSum = 0.0; capCollectN = capIssueN = 0; }
+                if (a.value("reset", false)) { bridgeFrameMs.clear(); cc::perf::reset(); capCollectMsMax = capIssueMsMax = capCollectMsSum = capIssueMsSum = 0.0; capCollectN = capIssueN = 0; }
                 ok(bridgePerf(), "read");
             } else if (m == "studio.capture_screenshot" || m == "studio.capture_viewport") {
                 std::string name = a.value("name", std::string());
@@ -2226,7 +2239,7 @@
         if (!bridgeOn) return;
         ++bridgeFrame;
         bridgeFrameMs.push_back(dtSec * 1000.0);
-        if (bridgeFrameMs.size() > 900) bridgeFrameMs.pop_front();
+        if (bridgeFrameMs.size() > 12000) bridgeFrameMs.pop_front();   // ~40 s at 300 fps: enough frames for a stable 1 % low
         for (int c : bridge.takeClosed()) {
             if (c == bridgeSessionConn) { bridgeSessionConn = 0; bridgeSessionClient.clear(); bridgeLockInput = false; }
             auto& as = fb::assistantState();

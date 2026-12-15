@@ -52,6 +52,13 @@ target_link_libraries(cc_automation PUBLIC cc_platform)
 cc_target_warnings(cc_automation)
 cc_target_platform_defs(cc_automation)
 
+# ---------------------------------------------------------------- CPU frame-stage profiler (cc::perf)
+add_library(cc_perf STATIC src/perf/CpuProfiler.cpp)
+target_include_directories(cc_perf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_options(cc_perf PRIVATE ${CC_OPT_FLAGS})
+cc_target_warnings(cc_perf)
+cc_target_platform_defs(cc_perf)
+
 # ---------------------------------------------------------------- Dear ImGui (vendored, third_party/imgui)
 set(IMGUI_DIR "${CC_THIRD_PARTY}/imgui")
 add_library(imgui_native STATIC
@@ -100,6 +107,7 @@ add_executable(character_creator
     src/body/skin_assets.cpp
     src/body/skin_spectral.cpp
     src/rendering/GpuInfo.cpp
+    src/perf/AllocCounter.cpp
 )
 set_target_properties(character_creator PROPERTIES OUTPUT_NAME "character-creator")
 if(WIN32)
@@ -117,7 +125,7 @@ target_include_directories(character_creator PRIVATE
     "${CC_THIRD_PARTY}"
     "${CC_THIRD_PARTY}/stb"
 )
-target_link_libraries(character_creator PRIVATE imgui_native cc_automation cc_platform cc::glfw cc::glew cc::glm)
+target_link_libraries(character_creator PRIVATE imgui_native cc_automation cc_platform cc_perf cc::glfw cc::glew cc::glm)
 cc_link_openmp(character_creator)
 target_compile_options(character_creator PRIVATE ${CC_OPT_FLAGS})
 cc_target_arch_flags(character_creator)
@@ -206,4 +214,13 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME platform COMMAND platform_test)
     set_tests_properties(platform PROPERTIES LABELS "unit")
+    # CPU frame-stage profiler: stage accounting, percentiles, ring wrap, thread filtering
+    add_executable(perf_profiler_test "${CC_ROOT}/tests/native/perf_profiler_test.cpp")
+    target_link_libraries(perf_profiler_test PRIVATE cc_perf Threads::Threads)
+    cc_target_platform_defs(perf_profiler_test)
+    if(MINGW)
+        target_link_options(perf_profiler_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME perf_profiler COMMAND perf_profiler_test)
+    set_tests_properties(perf_profiler PROPERTIES LABELS "unit")
 endif()

@@ -70,7 +70,10 @@ class Session:
         self.call("studio.get_performance", reset=True)
         time.sleep(seconds)
         perf = self.call("studio.get_performance")
-        return {k: perf.get(k) for k in PERF_KEYS}
+        out = {k: perf.get(k) for k in PERF_KEYS}
+        if "cpu" in perf:   # CPU frame stages (cc::perf), same window
+            out["cpu"] = perf["cpu"]
+        return out
 
     def close(self):
         self.p.terminate()
