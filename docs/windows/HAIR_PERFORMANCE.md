@@ -15,8 +15,8 @@ Each scene starts from the style builder: no wind, cloth defaults, the face came
 window's values. VRAM is the system-wide amount in use (NVX counter).
 
 The table was measured at commit e1dd5dd. The later collision fix (11a3e5b) changes strand geometry, not how many
-strands or points are drawn: for the 60k-strand long curly groom, 4.67M points instead of 4.67M (+0.07 %), and
-build time 1.92 s instead of 1.93 s. The table was not remeasured.
+strands or points are drawn: for the 60k-strand long curly groom, 4,672,199 points instead of 4,668,954 (+0.07 %),
+and a build time of 1.92 s instead of 1.93 s. The table was not remeasured.
 
 ## Ten scenes
 
