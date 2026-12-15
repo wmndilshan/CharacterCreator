@@ -268,7 +268,12 @@ int main() {
         noise.magnitude = 1.0f;
         auto rn = withMods({noise});
         float dmax = 0.0f;
-        for (size_t i = 0; i < rn.groom.pos.size() && i < base.groom.pos.size(); ++i) dmax = std::max(dmax, glm::length(rn.groom.pos[i] - base.groom.pos[i]));
+        // per strand at the tip (simplification gives strands different point counts, so global indices differ)
+        for (size_t t = 0; t < rn.groom.strandFirst.size() && t < base.groom.strandFirst.size(); ++t) {
+            const glm::vec3 a = rn.groom.pos[rn.groom.strandFirst[t] + rn.groom.strandCount[t] - 1];
+            const glm::vec3 b = base.groom.pos[base.groom.strandFirst[t] + base.groom.strandCount[t] - 1];
+            dmax = std::max(dmax, glm::length(a - b));
+        }
         CHECK(dmax > 0.003f && dmax < 0.04f, "noise displacement %f", dmax);
     }
 
@@ -309,6 +314,212 @@ int main() {
         CHECK(d3.mask.size() == S2.V.size() && d3.mask[size_t(fv)] < 0.01f, "painting starts from the prior (front %f)", d3.mask.empty() ? -1.0f : d3.mask[size_t(fv)]);
         fbh::GroomDescription brow = fbh::makeDescription(fbh::DescKind::Brows, "b", "c");
         CHECK(fbh::maskAt(S2, brow, size_t(fv)) == 1.0f, "the prior only applies to scalp descriptions");
+
+        // hairline softness: fine short vellus hairs appear where the prior fades, none deep inside
+        S2.hairPrior.assign(S2.V.size(), 1.0f);
+        for (size_t i = 0; i < S2.V.size(); ++i) S2.hairPrior[i] = glm::smoothstep(-0.02f, 0.03f, -S2.V[i].z);   // soft edge band
+        auto dh = doc;
+        dh.descs[0].hairlineSoftness = 0.8f;
+        auto Rh = fbh::buildManualGroom(S2, dh);
+        int vel = 0, velDeep = 0;
+        float velLen = 0.0f, allLen = 0.0f;
+        for (size_t s = 0; s < Rh.groom.strandFirst.size(); ++s) {
+            std::vector<glm::vec3> P(Rh.groom.pos.begin() + Rh.groom.strandFirst[s], Rh.groom.pos.begin() + Rh.groom.strandFirst[s] + Rh.groom.strandCount[s]);
+            const float L = fbh::polyLength(P);
+            allLen += L;
+            if (Rh.groom.strandVellus[s]) { vel++; velLen += L; if (P[0].z < -0.04f) velDeep++; }
+        }
+        CHECK(vel > 20 && velDeep == 0 && velLen / std::max(1, vel) < 0.35f * allLen / float(Rh.groom.strandFirst.size()),
+              "hairline vellus %d (deep %d), mean length %f vs %f", vel, velDeep, velLen / std::max(1, vel), allLen / float(Rh.groom.strandFirst.size()));
+        // scalp coverage layer: built for scalp descriptions, valid triangles, alpha 0..1, flow tangent to the skin
+        CHECK(!Rh.groom.scalpPos.empty() && Rh.groom.scalpIdx.size() % 3 == 0 && Rh.groom.scalpSd.size() == Rh.groom.scalpPos.size(),
+              "scalp layer %zu verts %zu idx", Rh.groom.scalpPos.size(), Rh.groom.scalpIdx.size());
+        float maxDot = 0.0f;
+        for (size_t v = 0; v < Rh.groom.scalpPos.size(); ++v) maxDot = std::max(maxDot, std::abs(glm::dot(Rh.groom.scalpFlow[v], Rh.groom.scalpNrm[v])));
+        CHECK(maxDot < 0.05f, "scalp flow off the tangent plane %f", maxDot);
+    }
+
+    // ---- realism layers: volume, self-shadow, point reduction, frizz, curl period, new fields round trip
+    {
+        auto flat = doc;
+        flat.descs[0].volumeMm = 0.0f;
+        auto vol = doc;
+        vol.descs[0].volumeMm = 10.0f;
+        auto Rf = fbh::buildManualGroom(S, flat), Rv = fbh::buildManualGroom(S, vol);
+        auto meanTipLift = [&](const fbh::Groom& g) {
+            double a = 0.0;
+            for (size_t s = 0; s < g.strandFirst.size(); ++s) a += glm::length(g.pos[g.strandFirst[s] + g.strandCount[s] / 2] - S.C);
+            return a / double(std::max<size_t>(1, g.strandFirst.size()));
+        };
+        CHECK(meanTipLift(Rv.groom) > meanTipLift(Rf.groom) + 0.003, "volume: mid-strand radius %f vs %f", meanTipLift(Rv.groom), meanTipLift(Rf.groom));
+        CHECK(Rv.groom.stats.penetratingPoints == 0, "volume penetration %d", Rv.groom.stats.penetratingPoints);
+        int lo = 255, hi = 0;
+        for (uint8_t v : Rf.groom.vertShade) { lo = std::min(lo, int(v)); hi = std::max(hi, int(v)); }
+        CHECK(lo < 95 && hi > 105 && hi < 128, "self-shadow range %d..%d", lo, hi);
+        {   // sleek hair (no noise / clump) at a high CV count: straight runs are reduced, the shape is kept
+            auto sleek = flat;
+            sleek.descs[0].modifiers.clear();
+            sleek.descs[0].cvCount = 40;
+            auto Rs = fbh::buildManualGroom(S, sleek);
+            CHECK(float(Rs.groom.pos.size()) < 0.7f * float(Rs.groom.strandFirst.size()) * 40.0f,
+                  "point reduction: %zu points for %zu strands", Rs.groom.pos.size(), Rs.groom.strandFirst.size());
+        }
+        auto fr = doc;
+        auto fz = fbh::makeModifier(fbh::ModType::Frizz, "Frizz1");
+        fz.frizzFraction = 0.3f;
+        fz.flyawayFraction = 0.0f;
+        fz.frizzMm = 3.0f;
+        fr.descs[0].modifiers = {fz};
+        auto nf = doc;
+        nf.descs[0].modifiers.clear();
+        auto Rfr = fbh::buildManualGroom(S, fr), Rnf = fbh::buildManualGroom(S, nf);
+        int moved = 0;
+        const size_t nS = std::min(Rfr.groom.strandFirst.size(), Rnf.groom.strandFirst.size());
+        for (size_t t = 0; t < nS; ++t) {
+            const glm::vec3 a = Rfr.groom.pos[Rfr.groom.strandFirst[t] + Rfr.groom.strandCount[t] - 1];
+            const glm::vec3 b = Rnf.groom.pos[Rnf.groom.strandFirst[t] + Rnf.groom.strandCount[t] - 1];
+            if (glm::length(a - b) > 0.0005f) moved++;
+        }
+        CHECK(moved > 0.2f * float(nS) && moved < 0.4f * float(nS), "frizz affected %d of %zu strands", moved, nS);
+        auto cp = doc;
+        auto cm = fbh::makeModifier(fbh::ModType::Curl, "Curl1");
+        cm.curlRadiusMm = 4.0f;
+        cm.curlPeriodCm = 2.0f;
+        cp.descs[0].modifiers = {cm};
+        cp.descs[0].cvCount = 60;
+        CHECK(fbh::manualCurlPattern(cp) > 2.6f && fbh::manualCurlPattern(nf) == 1.0f, "curl class %f", fbh::manualCurlPattern(cp));
+        {   // ~9 turns on 18 cm: 60 CVs is enough, 20 is under-sampled and the build says so
+            auto warns = [&](int cvs) {
+                auto c2 = cp;
+                c2.descs[0].cvCount = cvs;
+                const auto Rw = fbh::buildManualGroom(S, c2);
+                for (const auto& w : Rw.warnings) if (w.find("under-sampled") != std::string::npos) return true;
+                return false;
+            };
+            CHECK(!warns(60) && warns(20), "curl under-sampling warning (60 CVs: %d, 20 CVs: %d)", int(warns(60)), int(warns(20)));
+        }
+        auto j = fbh::docToJson(vol);
+        j["descriptions"][0]["hairline_softness"] = 0.33;
+        fbh::ManualGroomDoc back;
+        std::string err;
+        CHECK(fbh::docFromJson(j, back, err) && std::abs(back.descs[0].volumeMm - 10.0f) < 1e-5f && std::abs(back.descs[0].hairlineSoftness - 0.33f) < 1e-5f,
+              "new fields round trip (%s)", err.c_str());
+        nlohmann::json mj = fbh::modifierToJson(fz);
+        fbh::GroomModifier fz2 = fbh::makeModifier(fbh::ModType::Frizz, "x");
+        fbh::modifierFromJson(mj, fz2);
+        CHECK(std::abs(fz2.frizzMm - 3.0f) < 1e-5f && std::abs(fz2.frizzFraction - 0.3f) < 1e-5f, "frizz json");
+    }
+
+    // ---- curl coherence: neighbouring strands coil together (ringlets) instead of each on its own phase (a net)
+    {
+        auto offsets = [](float coherence) {
+            fbh::GroomModifier cm = fbh::makeModifier(fbh::ModType::Curl, "c");
+            cm.curlRadiusMm = 5.0f;
+            cm.curlPeriodCm = 2.0f;
+            cm.curlCoherence = coherence;
+            cm.curlGroupMm = 8.0f;
+            std::vector<std::vector<glm::vec3>> P;
+            std::vector<fbh::manual_detail::Root> R;
+            for (int s = 0; s < 6; ++s) {   // six roots within 0.25 mm, inside a ringlet cell (8 mm)
+                fbh::manual_detail::Root r;
+                r.p = glm::vec3(0.0213f + 0.00005f * float(s), 0.0371f, 0.0157f);
+                r.n = glm::vec3(0, 0, 1);
+                R.push_back(r);
+                std::vector<glm::vec3> c;
+                for (int k = 0; k < 40; ++k) c.push_back(r.p + glm::vec3(0.0f, -0.2f * float(k) / 39.0f, 0.0f));
+                P.push_back(c);
+            }
+            auto base = P;
+            fbh::manual_detail::applyCurl(cm, P, R);
+            int same = 0;   // strands whose helix offset follows strand 0's (mean mid/tip deviation < 0.2 mm)
+            for (int s = 1; s < 6; ++s) {
+                float dev = 0.0f;
+                for (int k = 10; k < 40; ++k) dev += glm::length((P[size_t(s)][size_t(k)] - base[size_t(s)][size_t(k)]) - (P[0][size_t(k)] - base[0][size_t(k)]));
+                if (dev / 30.0f < 0.0002f) same++;
+            }
+            return same;
+        };
+        const int locked = offsets(1.0f), loose = offsets(0.0f);
+        CHECK(locked == 5 && loose == 0, "curl coherence: %d of 5 neighbours coil with strand 0 when locked, %d when independent", locked, loose);
+        fbh::GroomModifier cj = fbh::makeModifier(fbh::ModType::Curl, "c");
+        cj.curlCoherence = 0.3f;
+        cj.curlGroupMm = 12.0f;
+        fbh::GroomModifier cj2 = fbh::makeModifier(fbh::ModType::Curl, "c");
+        fbh::modifierFromJson(fbh::modifierToJson(cj), cj2);
+        CHECK(std::abs(cj2.curlCoherence - 0.3f) < 1e-5f && std::abs(cj2.curlGroupMm - 12.0f) < 1e-5f, "curl coherence json");
+    }
+
+    // ---- XGen-style expressions: rand(lo, hi) per strand; clumps from guides
+    {
+        glm::vec2 e;
+        CHECK(fbh::parseRandExpr("rand(0.05, 0.09)", e) && std::abs(e.x - 0.05f) < 1e-6f && std::abs(e.y - 0.09f) < 1e-6f, "parse rand");
+        CHECK(fbh::parseRandExpr(" rand( 2 ,1 ) ", e) && e.x == 1.0f && e.y == 2.0f, "parse rand, swapped bounds");
+        CHECK(!fbh::parseRandExpr("rand(1)", e) && !fbh::parseRandExpr("rand(1,2)x", e) && !fbh::parseRandExpr("0.5", e) &&
+              !fbh::parseRandExpr("rand(a,b)", e), "reject non-expressions");
+
+        auto plain = doc;
+        plain.descs[0].volumeMm = 0.0f;
+        plain.descs[0].hairlineSoftness = 0.0f;
+        auto rx = plain;
+        rx.descs[0].expr.r["width_mm"] = glm::vec2(0.03f, 0.09f);
+        rx.descs[0].expr.r["length_scale"] = glm::vec2(0.5f, 1.0f);
+        auto Rp = fbh::buildManualGroom(S, plain), Rx = fbh::buildManualGroom(S, rx);
+        auto ratio = [](const std::vector<float>& v) {
+            auto mm = std::minmax_element(v.begin(), v.end());
+            return v.empty() ? 0.0f : *mm.second / std::max(1e-9f, *mm.first);
+        };
+        auto lengths = [](const fbh::Groom& g) {
+            std::vector<float> L;
+            for (size_t s = 0; s < g.strandFirst.size(); ++s)
+                L.push_back(fbh::polyLength(std::vector<glm::vec3>(g.pos.begin() + g.strandFirst[s], g.pos.begin() + g.strandFirst[s] + g.strandCount[s])));
+            return L;
+        };
+        CHECK(ratio(Rp.groom.strandWidth) < 1.45f && ratio(Rx.groom.strandWidth) > 2.5f, "rand width: max/min %f (plain %f)",
+              ratio(Rx.groom.strandWidth), ratio(Rp.groom.strandWidth));
+        {   // same roots with and without the expression: each strand's length is scaled by its own draw in [0.5, 1]
+            const auto Lx = lengths(Rx.groom), Lp = lengths(Rp.groom);
+            // (collision moves a few strands: assert the distribution, not the extremes)
+            int out = 0;
+            std::vector<float> rs;
+            for (size_t s = 0; s < std::min(Lx.size(), Lp.size()); ++s) { rs.push_back(Lx[s] / Lp[s]); if (rs.back() < 0.48f || rs.back() > 1.02f) out++; }
+            std::sort(rs.begin(), rs.end());
+            const float p1 = rs.empty() ? 0.0f : rs[rs.size() / 100], p50 = rs.empty() ? 0.0f : rs[rs.size() / 2], p99 = rs.empty() ? 0.0f : rs[rs.size() * 99 / 100];
+            CHECK(Lx.size() == Lp.size() && out < int(rs.size() / 200) && p1 > 0.48f && p1 < 0.55f && std::abs(p50 - 0.75f) < 0.03f && p99 > 0.95f && p99 < 1.01f,
+                  "rand length: per-strand scale p1 %f p50 %f p99 %f, %d outside", p1, p50, p99, out);
+        }
+        CHECK(Rx.groom.stats.penetratingPoints == 0, "rand groom penetration %d", Rx.groom.stats.penetratingPoints);
+
+        // clump with use_guides: one clump per guide; at full clump down to the tip every tip joins its guide's clump
+        auto cg = plain;
+        auto cl = fbh::makeModifier(fbh::ModType::Clump, "Clumping1");
+        cl.clump = 1.0f;
+        cl.clumpVariance = 0.0f;
+        cl.clumpScale = fbh::Ramp{{0.0f, 0.0f}, {1.0f, 0.0f}};
+        cl.clumpUseGuides = true;
+        cg.descs[0].modifiers = {cl};
+        auto Rc = fbh::buildManualGroom(S, cg);
+        std::vector<glm::vec3> tips;
+        for (size_t s = 0; s < Rc.groom.strandFirst.size(); ++s) {
+            const glm::vec3 t = Rc.groom.pos[Rc.groom.strandFirst[s] + Rc.groom.strandCount[s] - 1];
+            bool seen = false;
+            for (const auto& u : tips) if (glm::length(u - t) < 0.002f) { seen = true; break; }
+            if (!seen) tips.push_back(t);
+        }
+        CHECK(Rc.groom.stats.strands > 100 && tips.size() <= cg.descs[0].guides.size() + 2, "clumps from guides: %zu tip clusters for %zu guides (%d strands)",
+              tips.size(), cg.descs[0].guides.size(), Rc.groom.stats.strands);
+
+        // JSON: expressions survive save / load and show as text
+        auto mx = fbh::makeModifier(fbh::ModType::Noise, "n");
+        fbh::modifierFromJson(nlohmann::json{{"magnitude_cm", "rand(0.2, 0.8)"}}, mx);
+        const auto mj = fbh::modifierToJson(mx);
+        CHECK(mx.expr.has("magnitude_cm") && std::abs(mx.magnitude - 0.5f) < 1e-5f && mj["magnitude_cm"] == "rand(0.2, 0.8)", "modifier expression json");
+        fbh::modifierFromJson(nlohmann::json{{"magnitude_cm", 0.3}}, mx);
+        CHECK(!mx.expr.has("magnitude_cm") && std::abs(mx.magnitude - 0.3f) < 1e-5f, "a number replaces the expression");
+        rx.descs[0].modifiers = {cl};
+        fbh::ManualGroomDoc back;
+        std::string err;
+        CHECK(fbh::docFromJson(fbh::docToJson(rx), back, err) && back.descs[0].expr.has("width_mm") && back.descs[0].expr.has("length_scale") &&
+              std::abs(back.descs[0].expr.r["width_mm"].y - 0.09f) < 1e-5f && back.descs[0].modifiers[0].clumpUseGuides, "doc expression json (%s)", err.c_str());
     }
 
     // ---- lashes: roots along the guide-root line, count = density per cm

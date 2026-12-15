@@ -670,7 +670,9 @@
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
                              "render.lighting", "render.quality", "timeline.save_clip", "history.undo", "history.redo"}},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
-                               {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl"}},
+                               {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
+                               {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
+                                           "scalp_layer", "volume_layer", "lock_ribbons"}},
                                {"flows", {"down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"}},
                                {"brushes", {"comb", "length", "cut", "smooth", "puff"}}, {"guide_patterns", {"scalp_grid", "brows", "lashes"}},
                                {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up; head space in metres"}}}}, "read");
@@ -1967,7 +1969,7 @@
                         const fb::GroomOpResult gr = fb::groomApply(gc, op, v);
                         if (!gr.ok) { bad(gr.code, gr.message); return; }
                         for (const auto& [gk, gv] : gr.data.items()) res[gk] = gv;
-                        if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview") {   // reads: no history entry
+                        if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview" || op == "groom.presets" || op == "groom.render") {   // reads / view settings: no history entry
                             res["path"] = "read";
                             bridge.reply(pp.conn, pp.id, res);
                             bridgePending.erase(r);

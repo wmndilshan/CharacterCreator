@@ -462,6 +462,7 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
     M_ = g.M;
     nGuides_ = int(g.guideGroup.size());
     baseSigma_ = g.baseSigma;
+    manualGroom_ = g.manual;
     buildCards(g);
     hiSigma_ = g.hiSigma;
     tipLighten_ = g.tipLighten;
@@ -1109,7 +1110,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     const bool volOn = (volEnv >= 0) ? (volEnv != 0) : drawHairVolume;
     // wavy-or-curlier styles only (P3 X37, P5 X43): on sleek/straight styles the 32^3 density (~1 cm cells) is
     // coarser than the silhouette and reads as a dark halo or a blob where hair rests on the shoulders
-    const bool volStyleOk = styleCurl_ >= volMinCurl || volEnv == 2;
+    const bool volStyleOk = (styleCurl_ >= volMinCurl || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
     lastStats.hairVolume = volOn && volStyleOk;
     if (volOn && volStyleOk && volN_ > 0 && volSh_ && (activeUseLines || !hairVolumeLinesOnly)) {
         static const float dsEnv = std::getenv("FBH_HAIRVOL_DENS") ? float(std::atof(std::getenv("FBH_HAIRVOL_DENS"))) : -1.0f;
