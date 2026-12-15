@@ -1341,6 +1341,17 @@ export const groomTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "groom.inspect", risk: "read", scopes: ["Hair"],
+    description: "Audit the generated groom without changing it: roots by distance to the head's natural hairline (inside, 0..-3 mm, ... below -20 mm), face_strays (strands laying points on skin more than below_hairline_mm below the hairline, within skin_mm of it; points_inside_head should be 0), the longest point-to-point segment (a jump of several cm means a broken strand), guides whose control points run inside the head, and a sample of the face strays. Use it after generate to check a hairline or a strand problem the viewport shows.",
+    schema: z.object({ below_hairline_mm: z.number().min(0).max(200).optional(), skin_mm: z.number().min(0.5).max(50).optional(), samples: z.number().int().min(0).max(50).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "groom.inspect", { samples: 8, ...a } as any);
+      const d = r.inspect ?? {};
+      const fs = d.face_strays ?? {};
+      return ok(`${d.strands ?? 0} strands; face strays ${fs.strands ?? 0} (${fs.points_inside_head ?? 0} points inside the head); longest segment ${Number(d.longest_segment_mm ?? 0).toFixed(1)} mm; guides inside the head ${d.guides?.penetrating?.length ?? 0}`, ctx, "read", { data: d });
+    }),
+  }),
+  defineTool({
     name: "groom.generate", risk: "edit", scopes: ["Hair"],
     description: "Regenerate the strands (primitives) of every visible description from the guides now and report the counts.",
     schema: z.object({}),

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <chrono>
 #include <filesystem>
+#include <unordered_map>
 
 namespace fb {
 
@@ -319,8 +320,116 @@ const std::vector<std::string>& groomOpNames() {
         "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt",
         "groom.modifier.add", "groom.modifier.set", "groom.modifier.remove", "groom.modifier.move",
         "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear",
-        "groom.presets", "groom.render", "groom.settings", "groom.expression.check"};
+        "groom.presets", "groom.render", "groom.settings", "groom.expression.check", "groom.inspect"};
     return k;
+}
+
+// Hairline audit of the built groom: where the roots sit relative to the head's natural hairline (signed distance at the
+// nearest surface vertex, > 0 inside), and which strands lay points on skin well below it (forehead / temples / face):
+// strays that read as dark lines across the face. Read only.
+static nlohmann::json groomInspect(FBHairStudio& s, float belowMm, float skinMm, int samples) {
+    const fbh::GroomSurface* S = s.groomSurface();
+    const auto& g = s.groom();
+    if (!S || S->V.empty() || S->hairSd.size() != S->V.size()) fail("UNAVAILABLE", "no head surface with a natural hairline");
+    const size_t nS = g.strandFirst.size();
+    // 1 cm vertex hash grid for nearest-vertex lookups
+    const float cs = 0.01f;
+    auto cell = [&](const glm::vec3& p) { return glm::ivec3(glm::floor(p / cs)); };
+    auto key = [](const glm::ivec3& c) { return (int64_t(c.x) * 73856093) ^ (int64_t(c.y) * 19349663) ^ (int64_t(c.z) * 83492791); };
+    std::unordered_map<int64_t, std::vector<int>> grid;
+    for (size_t i = 0; i < S->V.size(); ++i) grid[key(cell(S->V[i]))].push_back(int(i));
+    auto nearest = [&](const glm::vec3& p, float maxM) -> int {
+        const glm::ivec3 c = cell(p);
+        const int r = std::max(1, int(std::ceil(maxM / cs)));
+        int bi = -1;
+        float bd = maxM * maxM;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dy = -r; dy <= r; ++dy)
+                for (int dx = -r; dx <= r; ++dx) {
+                    auto it = grid.find(key(c + glm::ivec3(dx, dy, dz)));
+                    if (it == grid.end()) continue;
+                    for (int v : it->second) {
+                        const glm::vec3 d = S->V[size_t(v)] - p;
+                        const float dd = glm::dot(d, d);
+                        if (dd < bd) { bd = dd; bi = v; }
+                    }
+                }
+        return bi;
+    };
+    const float edges[] = {0.0f, -3.0f, -6.0f, -10.0f, -20.0f};
+    int rootBins[6] = {0, 0, 0, 0, 0, 0}, rootsUnknown = 0;
+    int faceStrands = 0, faceVellus = 0;
+    long long facePoints = 0, faceInside = 0;
+    int longSeg = 0;
+    std::vector<std::pair<float, int>> worst;
+    float maxSegAll = 0.0f;
+    nlohmann::json sample = nlohmann::json::array();
+    const float skinM = skinMm * 1e-3f, belowM = belowMm * 1e-3f;
+    for (size_t i = 0; i < nS; ++i) {
+        const uint32_t f = g.strandFirst[i], n = g.strandCount[i];
+        if (n == 0 || f + n > g.pos.size()) continue;
+        const glm::vec3 root = g.pos[f];
+        {
+            float mx = 0.0f;
+            for (uint32_t k = 1; k < n; ++k) mx = std::max(mx, glm::length(g.pos[f + k] - g.pos[f + k - 1]));
+            if (mx > 0.015f) ++longSeg;
+            maxSegAll = std::max(maxSegAll, mx);
+            worst.push_back({mx, int(i)});
+            std::sort(worst.begin(), worst.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            if (worst.size() > 8) worst.pop_back();
+        }
+        const int rv = nearest(root, 0.03f);
+        float rootSdMm = 0.0f;
+        if (rv < 0) ++rootsUnknown;
+        else {
+            rootSdMm = S->hairSd[size_t(rv)] * 1e3f;
+            int b = 0;
+            while (b < 5 && rootSdMm < edges[b]) ++b;
+            ++rootBins[b];
+        }
+        int pts = 0, inside = 0;
+        uint32_t firstK = 0;
+        float firstSd = 0.0f, firstSdf = 0.0f;
+        for (uint32_t k = 1; k < n; ++k) {
+            const glm::vec3 p = g.pos[f + k];
+            if (p.z < S->C.z + 0.02f) continue;                 // the face side only
+            const int v = nearest(p, skinM);
+            if (v < 0 || !(S->hairSd[size_t(v)] < -belowM)) continue;
+            glm::vec3 gr;
+            const float sd = S->sdf ? S->sdf(p, gr) : 1.0f;
+            if (sd < 0.0f) ++inside;
+            if (!pts) { firstK = k; firstSd = S->hairSd[size_t(v)] * 1e3f; firstSdf = sd * 1e3f; }
+            ++pts;
+        }
+        if (!pts) continue;
+        ++faceStrands;
+        facePoints += pts;
+        faceInside += inside;
+        const bool vel = i < g.strandVellus.size() && g.strandVellus[i];
+        if (vel) ++faceVellus;
+        if (int(sample.size()) < samples) {
+            float len = 0.0f;
+            for (uint32_t k = 1; k < n; ++k) len += glm::length(g.pos[f + k] - g.pos[f + k - 1]);
+            const glm::vec3 rr = root - S->C;
+            sample.push_back({{"strand", i}, {"guide", i < g.strandGuide.size() ? g.strandGuide[i] : -1},
+                              {"root_hairline_mm", rootSdMm}, {"root_rel_head_m", {rr.x, rr.y, rr.z}},
+                              {"points", n}, {"face_points", pts}, {"first_face_u", g.u.size() > f + firstK ? g.u[f + firstK] : -1.0f},
+                              {"first_face_hairline_mm", firstSd}, {"first_face_skin_mm", firstSdf},
+                              {"first_face_rel_head_m", {g.pos[f + firstK].x - S->C.x, g.pos[f + firstK].y - S->C.y, g.pos[f + firstK].z - S->C.z}},
+                              {"face_points_inside_head", inside}, {"length_cm", len * 100.0f}, {"vellus", vel},
+                              {"width_mm", i < g.strandWidth.size() ? g.strandWidth[i] * 1e3f : 0.0f}});
+        }
+    }
+    nlohmann::json wj = nlohmann::json::array();
+    for (const auto& w : worst) wj.push_back({{"strand", w.second}, {"segment_mm", w.first * 1e3f}});
+    return {{"strands", nS}, {"strands_with_segment_over_15mm", longSeg}, {"longest_segment_mm", maxSegAll * 1e3f},
+            {"longest_segments", wj},
+            {"roots_hairline_mm", {{"inside", rootBins[0]}, {"0..-3", rootBins[1]}, {"-3..-6", rootBins[2]}, {"-6..-10", rootBins[3]},
+                                   {"-10..-20", rootBins[4]}, {"below_-20", rootBins[5]}, {"no_surface_within_3cm", rootsUnknown}}},
+            {"face_strays", {{"strands", faceStrands}, {"points", facePoints}, {"points_inside_head", faceInside}, {"vellus", faceVellus},
+                             {"rule", "a point on the face side within skin_mm of a skin vertex that lies more than below_hairline_mm "
+                                      "below the natural hairline"}}},
+            {"below_hairline_mm", belowMm}, {"skin_mm", skinMm}, {"sample", sample}};
 }
 
 nlohmann::json groomState(FBHairStudio& s, bool verbose) {
@@ -515,6 +624,65 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             data["expression"] = {{"key", key}, {"text", e.text()}, {"valid", true}, {"varies", e.varies()}, {"operations", e.size()},
                                   {"range", {lim.x, lim.y}}, {"samples", n}, {"non_finite", nonFinite}, {"clamped", clamped},
                                   {"min", ok ? lo : 0.0f}, {"max", ok ? hi : 0.0f}, {"mean", ok ? sum / ok : 0.0}};
+            return R;
+        } else if (op == "groom.inspect") {
+            data["inspect"] = groomInspect(s, float(a.num("below_hairline_mm", 15.0, 0.0, 200.0)),
+                                           float(a.num("skin_mm", 6.0, 0.5, 50.0)), a.integer("samples", 12, 0, 1000));
+            if (args.contains("dump") && args["dump"].is_array()) {   // the points of listed strands (head-relative, m)
+                const auto& g = s.groom();
+                const fbh::GroomSurface* S = s.groomSurface();
+                const glm::vec3 C = S ? S->C : glm::vec3(0.0f);
+                nlohmann::json dj = nlohmann::json::object();
+                for (const auto& v : args["dump"]) {
+                    if (!v.is_number_integer() || dj.size() >= 32) continue;
+                    const long long i = v.get<long long>();
+                    if (i < 0 || size_t(i) >= g.strandFirst.size()) continue;
+                    nlohmann::json pts = nlohmann::json::array();
+                    for (uint32_t k = 0; k < g.strandCount[size_t(i)]; ++k) {
+                        const glm::vec3 q = g.pos[g.strandFirst[size_t(i)] + k] - C;
+                        pts.push_back({q.x, q.y, q.z});
+                    }
+                    dj[std::to_string(i)] = pts;
+                }
+                data["inspect"]["dump"] = dj;
+            }
+            if (args.contains("sdf_probe") && args["sdf_probe"].is_array()) {   // SDF at head-relative points (m)
+                const fbh::GroomSurface* S = s.groomSurface();
+                nlohmann::json pj = nlohmann::json::array();
+                for (const auto& v : args["sdf_probe"]) {
+                    if (!S || !S->sdf || !v.is_array() || v.size() != 3 || pj.size() >= 256) continue;
+                    const glm::vec3 q = S->C + glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+                    glm::vec3 gr;
+                    const float sd = S->sdf(q, gr);
+                    pj.push_back({{"p", v}, {"sd_mm", sd * 1e3f}, {"grad", {gr.x, gr.y, gr.z}}});
+                }
+                data["inspect"]["sdf_probe"] = pj;
+            }
+            {   // guides whose control points run inside the head (their strands follow them through it)
+                const fbh::GroomSurface* S = s.groomSurface();
+                nlohmann::json bad = nlohmann::json::array();
+                int total = 0;
+                for (const auto& d : s.manualDoc.descs)
+                    for (size_t gi = 0; gi < d.guides.size(); ++gi) {
+                        const auto& cv = d.guides[gi].cv;
+                        ++total;
+                        if (!S || !S->sdf || cv.size() < 2) continue;
+                        float minSd = 1e9f, maxSeg = 0.0f;
+                        int inside = 0;
+                        for (size_t k = 1; k < cv.size(); ++k) {
+                            glm::vec3 gr;
+                            const float sd = S->sdf(cv[k], gr);
+                            minSd = std::min(minSd, sd);
+                            if (sd < -0.001f) ++inside;
+                            maxSeg = std::max(maxSeg, glm::length(cv[k] - cv[k - 1]));
+                        }
+                        if (inside > 0 && bad.size() < 64)
+                            bad.push_back({{"description", d.name}, {"guide", gi}, {"cvs_inside", inside}, {"cvs", cv.size()},
+                                           {"deepest_mm", minSd * 1e3f}, {"longest_segment_mm", maxSeg * 1e3f},
+                                           {"root_rel_head_m", {cv[0].x - S->C.x, cv[0].y - S->C.y, cv[0].z - S->C.z}}});
+                    }
+                data["inspect"]["guides"] = {{"total", total}, {"penetrating", bad}};
+            }
             return R;
         } else if (op == "groom.exit") {
             s.exitManualMode();

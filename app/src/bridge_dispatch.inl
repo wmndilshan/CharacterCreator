@@ -2005,7 +2005,7 @@
                         if (!gr.ok) { bad(gr.code, gr.message); return; }
                         for (const auto& [gk, gv] : gr.data.items()) res[gk] = gv;
                         if (op == "groom.state" || op == "groom.guide.list" || op == "groom.preview" || op == "groom.presets" || op == "groom.render" ||
-                            op == "groom.expression.check") {   // reads / view settings: no history entry
+                            op == "groom.expression.check" || op == "groom.inspect") {   // reads / view settings: no history entry
                             res["path"] = "read";
                             bridge.reply(pp.conn, pp.id, res);
                             bridgePending.erase(r);
