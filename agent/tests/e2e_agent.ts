@@ -85,7 +85,8 @@ const tests: Record<string, () => Promise<Outcome>> = {
       const model = scripted("B", ["Select the shoulder-length Wavy Lob", "Increase wave/curl", "Dark brown pigment", "Raise the hairline slightly", "Capture the result"], [
         { calls: [{ name: "hair__select_style", args: { style: "Wavy Lob" } }, { name: "render__capture", args: { name: "B_lob_default" } }] },
         { calls: [{ name: "hair__set_groom", args: { values: [{ param: "Wave / Curl", value: 3.0 }, { param: "Hairline Height (mm)", value: 3 }] } }] },
-        { calls: [{ name: "hair__set_colour", args: { values: [{ param: "Darkness (Eumelanin)", value: 8.5 }, { param: "Warmth / Auburn", value: 0.35 }] } }] },
+        { calls: [{ name: "hair__set_colour", args: { values: [{ param: "Darkness (Eumelanin)", value: 8.5 }, { param: "Warmth / Auburn", value: 0.35 },
+                                                                     { param: "Highlight Amount", value: 0.0 }] } }] },
         { calls: [{ name: "render__capture", args: { name: "B_after" } }] },
       ], "Shoulder-length curly dark-brown hair applied with a slightly raised hairline.");
       const s = await runAgent(ed, model, "Give this character a shoulder-length curly hairstyle, dark brown colour, and softer hairline.");
@@ -93,6 +94,8 @@ const tests: Record<string, () => Promise<Outcome>> = {
       check(checks, "groom is wavy_shoulder", state.hair.spec.name === "wavy_shoulder", state.hair.spec.name);
       check(checks, "curl pattern 3 (curly)", Math.abs(state.hair.spec.curlPattern - 3.0) < 0.02, state.hair.spec.curlPattern);
       check(checks, "eumelanin set to 8.5", Math.abs(state.hair.spec.eumelanin - 8.5) < 0.05, state.hair.spec.eumelanin);
+      // the Girl subject's default groom is 92% auburn highlight strands: a solid dark brown needs them off
+      check(checks, "highlights off for a solid colour", (state.hair.spec.highlightFraction ?? 1) < 0.01, state.hair.spec.highlightFraction);
       check(checks, "all tool calls ok", s.toolLog.every((e) => e.ok), trace(s));
       check(checks, "every edit used an internal command (no UI events)", s.toolLog.filter((e) => e.name !== "render.capture").every((e) => e.path === "command"), s.toolLog.map((e) => `${e.name}:${e.path}`));
       const caps = s.toolLog.filter((e) => e.name === "render.capture").map((e) => e.artifacts?.[0] ?? "");

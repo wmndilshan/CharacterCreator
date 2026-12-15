@@ -690,7 +690,7 @@
                     } else if (op == "hair.set") {
                         if (!ctx.studio || !v.contains("values") || !v["values"].is_object()) { bad("INVALID_PARAMS", "hair.set needs values {field: number}"); return; }
                         nlohmann::json spec = ctx.studio->spec, applied = nlohmann::json::object();
-                        bool geom = false;
+                        bool geom = false, any = false;
                         for (const auto& [k, val] : v["values"].items()) {
                             const apply19::HairField* f = nullptr;
                             for (const auto& h : apply19::hairFields()) if (k == h.name) f = &h;
@@ -700,10 +700,12 @@
                             applied[k] = {{"before", spec.value(k, 0.0)}, {"after", x}};
                             spec[k] = x;
                             geom |= f->geometry;
+                            any = true;
                         }
                         ctx.studio->spec = spec.get<fbh::StyleSpec>();
-                        if (geom) ctx.studio->requestRegenerate();
-                        res["applied"] = applied; res["regenerating"] = geom;
+                        // pigment is per-strand groom data, so colour edits regenerate too (see apply19::hairFields)
+                        if (any) ctx.studio->requestRegenerate();
+                        res["applied"] = applied; res["regenerating"] = any; res["geometry"] = geom;
                     } else if (op == "hair.wind") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
                         ctx.studio->physicsOn = v.value("on", true);
