@@ -264,6 +264,18 @@ if(CC_BUILD_TESTS)
     add_test(NAME manual_groom COMMAND manual_groom_test)
     set_tests_properties(manual_groom PROPERTIES LABELS "unit" TIMEOUT 120)
 
+    # groom expression language: grammar, functions, context variables, determinism, errors, limits
+    add_executable(groom_expr_test "${CC_ROOT}/tests/native/groom_expr_test.cpp")
+    target_include_directories(groom_expr_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(groom_expr_test PRIVATE cc::glm)
+    target_compile_options(groom_expr_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(groom_expr_test)
+    if(MINGW)
+        target_link_options(groom_expr_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME groom_expr COMMAND groom_expr_test)
+    set_tests_properties(groom_expr PROPERTIES LABELS "unit")
+
     # CPU frame-stage profiler: stage accounting, percentiles, ring wrap, thread filtering
     add_executable(perf_profiler_test "${CC_ROOT}/tests/native/perf_profiler_test.cpp")
     target_link_libraries(perf_profiler_test PRIVATE cc_perf Threads::Threads)

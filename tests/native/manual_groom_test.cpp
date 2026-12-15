@@ -461,8 +461,8 @@ int main() {
         plain.descs[0].volumeMm = 0.0f;
         plain.descs[0].hairlineSoftness = 0.0f;
         auto rx = plain;
-        rx.descs[0].expr.r["width_mm"] = glm::vec2(0.03f, 0.09f);
-        rx.descs[0].expr.r["length_scale"] = glm::vec2(0.5f, 1.0f);
+        rx.descs[0].expr.setRange("width_mm", glm::vec2(0.03f, 0.09f));
+        rx.descs[0].expr.setRange("length_scale", glm::vec2(0.5f, 1.0f));
         auto Rp = fbh::buildManualGroom(S, plain), Rx = fbh::buildManualGroom(S, rx);
         auto ratio = [](const std::vector<float>& v) {
             auto mm = std::minmax_element(v.begin(), v.end());
@@ -519,7 +519,69 @@ int main() {
         fbh::ManualGroomDoc back;
         std::string err;
         CHECK(fbh::docFromJson(fbh::docToJson(rx), back, err) && back.descs[0].expr.has("width_mm") && back.descs[0].expr.has("length_scale") &&
-              std::abs(back.descs[0].expr.r["width_mm"].y - 0.09f) < 1e-5f && back.descs[0].modifiers[0].clumpUseGuides, "doc expression json (%s)", err.c_str());
+              [&] { glm::vec2 r; return back.descs[0].expr.range("width_mm", r) && std::abs(r.y - 0.09f) < 1e-5f; }() &&
+              back.descs[0].modifiers[0].clumpUseGuides, "doc expression json (%s)", err.c_str());
+
+        // ---- general expressions (GroomExpr): context variables, determinism, errors, non-finite results
+        {
+            auto ge = plain;
+            fbh::ExprError xe;
+            CHECK(ge.descs[0].expr.set("length_scale", "lerp(0.4, 1.0, root_v)", xe), "set general expression (%s)", xe.message.c_str());
+            auto Rg = fbh::buildManualGroom(S, ge), Rg2 = fbh::buildManualGroom(S, ge);
+            const auto Lg = lengths(Rg.groom), Lp = lengths(Rp.groom);
+            // strands rooted higher up keep more of their length: rank correlation of root height and length ratio
+            double sxy = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0;
+            const size_t n = std::min(Lg.size(), Lp.size());
+            for (size_t s2 = 0; s2 < n; ++s2) {
+                const double x = Rg.groom.pos[Rg.groom.strandFirst[s2]].y, y = Lg[s2] / std::max(1e-6f, Lp[s2]);
+                sx += x; sy += y; sxy += x * y; sxx += x * x; syy += y * y;
+            }
+            const double cov = sxy / double(n) - sx * sy / double(n * n);
+            const double corr = cov / std::sqrt(std::max(1e-18, (sxx / double(n) - sx * sx / double(n * n)) * (syy / double(n) - sy * sy / double(n * n))));
+            CHECK(n > 100 && corr > 0.8, "length_scale = lerp(0.4, 1, root_v): root height vs kept length correlation %f", corr);
+            CHECK(Rg.groom.pos == Rg2.groom.pos && Rg.groom.strandWidth == Rg2.groom.strandWidth, "expression build is deterministic");
+
+            auto gw = plain;
+            CHECK(gw.descs[0].expr.set("width_mm", "value * (0.5 + noise(root_u * 6, root_v * 6))", xe), "noise width");
+            auto Rw = fbh::buildManualGroom(S, gw);
+            CHECK(ratio(Rw.groom.strandWidth) > 1.6f, "noise width varies: max/min %f", ratio(Rw.groom.strandWidth));
+
+            // a modifier attribute reading the strand context
+            auto gm = plain;
+            auto nz = fbh::makeModifier(fbh::ModType::Noise, "n2");
+            fbh::modifierFromJson(nlohmann::json{{"magnitude_cm", "region_id == 0 ? value * rand(0.5, 1.5) : 0"}}, nz);
+            glm::vec2 rr;
+            CHECK(nz.expr.has("magnitude_cm") && !nz.expr.range("magnitude_cm", rr), "general modifier expression");
+            gm.descs[0].modifiers = {nz};
+            auto Rm = fbh::buildManualGroom(S, gm);
+            CHECK(Rm.groom.stats.strands == Rp.groom.stats.strands && Rm.groom.pos != Rp.groom.pos, "modifier expression applied");
+
+            // invalid text: rejected, attribute unchanged, reported; a document with one fails to load with the reason
+            auto mbad = fbh::makeModifier(fbh::ModType::Noise, "n3");
+            const float before = mbad.magnitude;
+            std::vector<std::string> invalid;
+            fbh::modifierFromJson(nlohmann::json{{"magnitude_cm", "rand(1)"}}, mbad, nullptr, &invalid);
+            CHECK(!mbad.expr.has("magnitude_cm") && mbad.magnitude == before && invalid.size() == 1 &&
+                  invalid[0].find("rand() takes 2") != std::string::npos, "invalid modifier expression rejected (%s)", invalid.empty() ? "" : invalid[0].c_str());
+            auto dj = fbh::docToJson(plain);
+            dj["descriptions"][0]["width_mm"] = "value * foo(2)";
+            fbh::ManualGroomDoc bad;
+            std::string berr;
+            CHECK(!fbh::docFromJson(dj, bad, berr) && berr.find("unknown function 'foo'") != std::string::npos, "invalid document expression fails the load (%s)", berr.c_str());
+
+            // non-finite per strand: plain value used, counted in the build warnings (not silent)
+            auto gn = plain;
+            CHECK(gn.descs[0].expr.set("width_mm", "1 / (root_v - root_v)", xe), "compiles");
+            CHECK(gn.descs[0].expr.set("length_scale", "sqrt(root_v - 2)", xe), "compiles");
+            auto Rn = fbh::buildManualGroom(S, gn);
+            bool wW = false, wL = false;
+            for (const auto& w : Rn.warnings) {
+                if (w.find("width_mm expression gave no finite value") != std::string::npos) wW = true;
+                if (w.find("length_scale expression gave no finite value") != std::string::npos) wL = true;
+            }
+            CHECK(wW && wL, "non-finite expression results are reported (width %d, length %d)", int(wW), int(wL));
+            CHECK(lengths(Rn.groom) == lengths(Rp.groom), "non-finite length_scale falls back to the plain value for every strand");
+        }
     }
 
     // ---- lashes: roots along the guide-root line, count = density per cm

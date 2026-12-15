@@ -1198,7 +1198,7 @@ export const groomTools: ToolDef[] = [
   }),
   defineTool({
     name: "groom.description", risk: "edit", scopes: ["Hair"],
-    description: "Manage descriptions (one fibre type each: scalp head hair, brows, lashes, custom). add / select / remove, or set fields: density (strands per cm2; per cm along guides), count (total strands, XGen-style: sets density from the area of the last generate, e.g. 150000 for a full head), area (surface | near_guides | along_guides), near_radius_mm, seed, max_strands, cv_count, length_scale, width_mm, stiffness, simulate, visible, eumelanin 0..14, pheomelanin 0..6, pigment_variation, highlight_fraction, highlight_eumelanin, highlight_pheomelanin, volume_mm 0..40 (root lift / body), hairline_softness 0..1 (fine short hairs at the hairline), collection, name. length_scale and width_mm also take an XGen-style per-strand expression 'rand(lo, hi)' (e.g. width_mm 'rand(0.05, 0.09)') - per-hair variation avoids a CG look; a number removes it.",
+    description: "Manage descriptions (one fibre type each: scalp head hair, brows, lashes, custom). add / select / remove, or set fields: density (strands per cm2; per cm along guides), count (total strands, XGen-style: sets density from the area of the last generate, e.g. 150000 for a full head), area (surface | near_guides | along_guides), near_radius_mm, seed, max_strands, cv_count, length_scale, width_mm, stiffness, simulate, visible, eumelanin 0..14, pheomelanin 0..6, pigment_variation, highlight_fraction, highlight_eumelanin, highlight_pheomelanin, volume_mm 0..40 (root lift / body), hairline_softness 0..1 (fine short hairs at the hairline), collection, name. length_scale and width_mm also take an XGen-style per-strand expression string (e.g. width_mm 'rand(0.05, 0.09)', length_scale 'lerp(0.6, 1.0, smoothstep(0.1, 0.6, root_v))', width_mm 'value * rand(0.8, 1.2)') - per-hair variation avoids a CG look; check one first with groom.expression; a number removes it.",
     schema: z.object({
       action: z.enum(["add", "select", "remove", "set"]),
       kind: z.enum(["scalp", "brows", "lashes", "custom"]).optional().describe("for add"),
@@ -1257,7 +1257,7 @@ export const groomTools: ToolDef[] = [
   }),
   defineTool({
     name: "groom.modifier", risk: "edit", scopes: ["Hair"],
-    description: "Modifier stack of a description (applied in order). add type clump (clump 0..1, density clumps/cm2, variance, use_guides true = one clump per guide like XGen clump maps from guides, clump_scale ramp), noise (magnitude_cm, frequency, correlation, preserve_length, magnitude_scale ramp), cut (amount, random), curl (radius_mm, period_cm per turn or count turns, coherence 0..1 = how much neighbouring strands coil together into ringlets (default 0.75; 0 = every strand on its own, a wiry net), group_mm ringlet size, curl_scale ramp; wavy ~8 mm / 5 cm, curly ~5 mm / 2 cm, coily ~2.5 mm / 0.9 cm; raise cv_count to 60-90), frizz (magnitude_mm, frequency, fraction of strands, flyaways fraction, frizz_scale ramp); set values; clump, magnitude_cm, amount, radius_mm, period_cm and magnitude_mm also accept 'rand(lo, hi)' (a per-strand random value, XGen expression style); remove; move to index. Ramps are [[pos, value], ...] root->tip.",
+    description: "Modifier stack of a description (applied in order). add type clump (clump 0..1, density clumps/cm2, variance, use_guides true = one clump per guide like XGen clump maps from guides, clump_scale ramp), noise (magnitude_cm, frequency, correlation, preserve_length, magnitude_scale ramp), cut (amount, random), curl (radius_mm, period_cm per turn or count turns, coherence 0..1 = how much neighbouring strands coil together into ringlets (default 0.75; 0 = every strand on its own, a wiry net), group_mm ringlet size, curl_scale ramp; wavy ~8 mm / 5 cm, curly ~5 mm / 2 cm, coily ~2.5 mm / 0.9 cm; raise cv_count to 60-90), frizz (magnitude_mm, frequency, fraction of strands, flyaways fraction, frizz_scale ramp); set values; clump, magnitude_cm, amount, radius_mm, period_cm and magnitude_mm also accept a per-strand expression string (XGen style: 'rand(lo, hi)', 'value * rand(0.8, 1.2)', 'region_id == 1 ? 0.3 : value'; see groom.expression); remove; move to index. Ramps are [[pos, value], ...] root->tip.",
     schema: z.object({
       action: z.enum(["add", "set", "remove", "move"]),
       description: groomDesc,
@@ -1328,6 +1328,16 @@ export const groomTools: ToolDef[] = [
       if (a.tip_lighten !== undefined) values.tip_lighten = a.tip_lighten;
       const r = await groomCall(ctx, "groom.settings", { values });
       return ok(Object.keys(values).length ? `settings: ${Object.keys(values).join(", ")}` : "settings read", ctx, Object.keys(values).length ? "command" : "read", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "groom.expression", risk: "read", scopes: ["Hair"],
+    description: "Check a per-strand groom expression before using it, without changing the groom. key: length_scale | width_mm | clump | magnitude_cm | amount | radius_mm | period_cm | magnitude_mm. text: the expression. Functions: rand(lo, hi), clamp, lerp, min, max, abs, sin, cos, pow, noise(x[, y[, z]]) (smooth, 0..1), smoothstep, floor, sqrt; operators + - * / < <= > >= == != && || ! and c ? a : b. Variables per strand: strand_id, guide_id, root_u (around the head, 0 = front, 0.25 = model's left, 0.5 = back), root_v (0 = lowest root / nape, 1 = crown), length (cm), normalized_length (0..1), region_id, seed, value (the attribute's plain value; pass value to preview with it). Returns valid / the error with its character position, and min / mean / max over 512 sample strands (clamped to the attribute's range).",
+    schema: z.object({ key: z.string(), text: z.string().max(512), value: z.number().optional(), seed: z.number().int().min(0).max(1000000).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "groom.expression.check", a as any);
+      const e = r.expression ?? {};
+      return ok(`${a.key} = ${a.text}: ${Number(e.min).toFixed(3)}..${Number(e.max).toFixed(3)} (mean ${Number(e.mean).toFixed(3)})`, ctx, "read", { data: e });
     }),
   }),
   defineTool({

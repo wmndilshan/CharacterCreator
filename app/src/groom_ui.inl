@@ -152,38 +152,76 @@ static void field(CharacterCreatorContext& ctx, const char* label, float* v, flo
     (void)ctx;
 }
 
-// slider with an XGen-style expression toggle: "rand" on, the attribute is drawn per strand from rand(lo, hi)
-// (written into the document as that expression, like typing rand(0.05, 0.09) into an XGen field)
+// slider with an XGen-style expression toggle: on, the attribute is a per-strand expression (starts as
+// rand(lo, hi) around the slider value, like typing rand(0.05, 0.09) into an XGen field). A lone rand keeps a range
+// slider; any expression can be typed (docs/architecture/groom_expression_language.md). Invalid text is refused with
+// its position and the previous expression stays.
 static void exprField(CharacterCreatorContext& ctx, const char* label, const char* key, float* v, fbh::RandExprs& ex, float lo, float hi,
                       const char* fmt, bool& regen, bool log = false) {
-    auto it = ex.r.find(key);
-    bool on = it != ex.r.end();
+    static std::map<std::string, std::string> sBuf, sErr;   // per field (label): text being edited, last compile error
+    bool on = ex.has(key);
     ImGui::TextColored(kColTextMuted, "%s", label);
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - 58.0f));
     char cid[112];
-    std::snprintf(cid, sizeof(cid), "rand##%s", label);
+    std::snprintf(cid, sizeof(cid), "expr##%s", label);
     if (ImGui::Checkbox(cid, &on)) {
-        if (on) ex.r[key] = glm::vec2(std::max(lo, *v * 0.75f), std::min(hi, *v * 1.25f));
+        if (on) ex.setRange(key, glm::vec2(std::max(lo, *v * 0.75f), std::min(hi, *v * 1.25f)));
         else ex.r.erase(key);
+        sBuf.erase(label);
+        sErr.erase(label);
         regen = true;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Per-strand random value: rand(lo, hi)");
-    uiProbeNote(std::string(label) + " rand");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Per-strand expression, e.g. rand(lo, hi), value * rand(0.8, 1.2), lerp(0.6, 1, root_v)");
+    uiProbeNote(std::string(label) + " expr");
     char id[96];
     std::snprintf(id, sizeof(id), "##%s", label);
     ImGui::SetNextItemWidth(-1.0f);
-    if (on) {
-        glm::vec2& r = ex.r[key];
+    glm::vec2 r;
+    bool slider = true;
+    if (on && ex.range(key, r)) {
         char flo[32], fhi[32];
         std::snprintf(flo, sizeof(flo), "lo %s", fmt);
         std::snprintf(fhi, sizeof(fhi), "hi %s", fmt);
-        ImGui::DragFloatRange2(id, &r.x, &r.y, (hi - lo) * 0.002f, lo, hi, flo, fhi, ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::DragFloatRange2(id, &r.x, &r.y, (hi - lo) * 0.002f, lo, hi, flo, fhi, ImGuiSliderFlags_AlwaysClamp)) {
+            ex.setRange(key, r);
+            sBuf.erase(label);
+        }
         *v = 0.5f * (r.x + r.y);
-    } else {
+    } else if (!on) {
         ImGui::SliderFloat(id, v, lo, hi, fmt, log ? ImGuiSliderFlags_Logarithmic : 0);
+    } else {
+        slider = false;   // a general expression: only its text below
     }
-    uiProbeNote(label);
-    if (ImGui::IsItemDeactivatedAfterEdit()) regen = true;
+    if (slider) {
+        uiProbeNote(label);
+        if (ImGui::IsItemDeactivatedAfterEdit()) regen = true;
+    }
+    if (on) {   // the expression text (any expression; Enter or leaving the field applies it)
+        auto bit = sBuf.find(label);
+        if (bit == sBuf.end()) bit = sBuf.emplace(label, ex.text(key)).first;
+        char buf[fbh::Expr::kMaxText + 1];
+        std::snprintf(buf, sizeof(buf), "%s", bit->second.c_str());
+        char tid[112];
+        std::snprintf(tid, sizeof(tid), "##exprtext_%s", label);
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::InputText(tid, buf, sizeof(buf))) bit->second = buf;
+        uiProbeNote(std::string(label) + " expression");
+        if (ImGui::IsItemDeactivatedAfterEdit() && bit->second != ex.text(key)) {
+            fbh::ExprError err;
+            if (ex.set(key, bit->second, err)) {
+                sErr.erase(label);
+                if (ex.range(key, r)) *v = 0.5f * (r.x + r.y);
+                regen = true;
+            } else {
+                char m[256];
+                std::snprintf(m, sizeof(m), "%s (at %d) - not applied", err.message.c_str(), err.pos);
+                sErr[label] = m;
+            }
+        }
+        const auto eit = sErr.find(label);
+        if (eit != sErr.end()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", eit->second.c_str());
+    }
     (void)ctx;
 }
 

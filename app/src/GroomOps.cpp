@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 
 struct OpError {
     std::string code, msg;
+    nlohmann::json details = nullptr;   // returned as the result's data (e.g. an expression error's position)
 };
 [[noreturn]] void fail(const std::string& code, const std::string& msg) { throw OpError{code, msg}; }
 
@@ -181,6 +182,20 @@ std::vector<glm::vec3> landmarkLine(GroomOpContext& c, const std::vector<int>& i
     return fbh::resampleByArc(pts, std::max(2, count));
 }
 
+// an expression string for attribute `key`: compiled (INVALID_EXPRESSION with the position and reason when it is not
+// valid). A lone rand(lo, hi) must stay inside the attribute's range; any other expression is clamped to it per strand.
+fbh::Expr checkExpression(const std::string& key, const std::string& text, double lo, double hi) {
+    fbh::Expr e;
+    fbh::ExprError err;
+    if (!e.compile(text, err)) {
+        throw OpError{"INVALID_EXPRESSION", key + ": " + err.message + " (at character " + std::to_string(err.pos) + ")",
+                      {{"key", key}, {"text", text}, {"position", err.pos}, {"message", err.message}}};
+    }
+    glm::vec2 r;
+    if (e.isPlainRand(r) && (r.x < lo - 1e-6 || r.y > hi + 1e-6)) fail("OUT_OF_RANGE", key + " range is " + fmtRange(lo, hi));
+    return e;
+}
+
 void modifierValues(const nlohmann::json& v, fbh::GroomModifier& m) {
     if (v.is_null()) return;
     if (!v.is_object()) fail("INVALID_ARGUMENTS", "values must be an object");
@@ -199,16 +214,14 @@ void modifierValues(const nlohmann::json& v, fbh::GroomModifier& m) {
         const R* r = nullptr;
         for (const auto& e : kR) if (k == e.k) r = &e;
         if (!r) fail("UNKNOWN_FIELD", "'" + k + "' is not a " + std::string(fbh::modTypeName(m.type)) + " modifier parameter");
-        if (x.is_string()) {   // XGen-style per-strand expression
+        if (x.is_string()) {   // XGen-style per-strand expression (docs/architecture/groom_expression_language.md)
             static const char* kExpr[] = {"clump", "magnitude_cm", "magnitude", "amount", "radius_mm", "period_cm", "magnitude_mm"};
             if (std::find_if(std::begin(kExpr), std::end(kExpr), [&](const char* e) { return k == e; }) == std::end(kExpr))
-                fail("INVALID_ARGUMENTS", k + " must be a number (rand(lo, hi) works for clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm)");
-            glm::vec2 e;
-            if (!fbh::parseRandExpr(x.get<std::string>(), e)) fail("INVALID_ARGUMENTS", k + ": expected a number or \"rand(lo, hi)\"");
-            if (e.x < r->lo - 1e-9 || e.y > r->hi + 1e-9) fail("OUT_OF_RANGE", k + " range is " + fmtRange(r->lo, r->hi));
+                fail("INVALID_ARGUMENTS", k + " must be a number (expressions work for clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm)");
+            checkExpression(k, x.get<std::string>(), r->lo, r->hi);
             continue;
         }
-        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number or \"rand(lo, hi)\"");
+        if (!x.is_number()) fail("INVALID_ARGUMENTS", k + " must be a number or an expression string");
         if (x.get<double>() < r->lo - 1e-9 || x.get<double>() > r->hi + 1e-9) fail("OUT_OF_RANGE", k + " range is " + fmtRange(r->lo, r->hi));
     }
     std::vector<std::string> unknown;
@@ -305,7 +318,7 @@ const std::vector<std::string>& groomOpNames() {
         "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt",
         "groom.modifier.add", "groom.modifier.set", "groom.modifier.remove", "groom.modifier.move",
         "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear",
-        "groom.presets", "groom.render", "groom.settings"};
+        "groom.presets", "groom.render", "groom.settings", "groom.expression.check"};
     return k;
 }
 
@@ -335,7 +348,7 @@ nlohmann::json groomState(FBHairStudio& s, bool verbose) {
                              {"pigment_variation", d.pigmentVariation}, {"highlight_fraction", d.highlightFraction},
                              {"guides", d.guides.size()}, {"modifiers", mods}, {"mask_mean", maskMean}, {"mask_painted", !d.mask.empty()},
                              {"regions", regions}};
-        for (const auto& [k, e] : d.expr.r) dj[k] = fbh::randExprText(e);   // shown as the expression, like XGen
+        for (const auto& [k, e] : d.expr.r) dj[k] = e.text();   // shown as the expression, like XGen
         for (const auto& st : s.manualStats())
             if (st.name == d.name) dj["built"] = {{"strands", st.strands}, {"points", st.points}, {"drivers", st.drivers}, {"area_cm2", st.areaCm2}};
         if (verbose && S) {
@@ -456,6 +469,46 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             }
             data["settings"] = {{"point_budget", doc.pointBudget}, {"tip_lighten", doc.tipLighten}};
             regen = !v.empty();
+        } else if (op == "groom.expression.check") {
+            // compile an expression for an attribute and preview its values over a grid of strand contexts (root_u,
+            // root_v, normalized_length, strand ids; value = the given plain value) without touching the document
+            const std::string key = a.str("key", "");
+            const std::string text = a.str("text", "");
+            glm::vec2 lim;
+            if (!fbh::exprAttrRange(key, lim))
+                fail("INVALID_ARGUMENTS", "key must be one of length_scale, width_mm, clump, magnitude_cm, amount, radius_mm, period_cm, magnitude_mm");
+            if (text.empty()) fail("INVALID_ARGUMENTS", "text (the expression) is required");
+            const fbh::Expr e = checkExpression(key, text, lim.x, lim.y);
+            const float plain = float(a.num("value", 0.5 * (lim.x + lim.y), lim.x, lim.y));
+            const uint32_t seed = uint32_t(a.integer("seed", 1, 0, 1000000));
+            const uint32_t kh = fbh::Expr::keyHash(key.c_str());
+            int n = 0, nonFinite = 0, clamped = 0;
+            double sum = 0.0;
+            float lo = 1e30f, hi = -1e30f;
+            for (int iu = 0; iu < 16; ++iu)
+                for (int iv = 0; iv < 8; ++iv)
+                    for (int il = 0; il < 4; ++il) {
+                        fbh::ExprContext ec;
+                        ec.strandId = float(n);
+                        ec.guideId = float(n % 24);
+                        ec.rootU = (float(iu) + 0.5f) / 16.0f;
+                        ec.rootV = (float(iv) + 0.5f) / 8.0f;
+                        ec.normalizedLength = (float(il) + 0.5f) / 4.0f;
+                        ec.length = ec.normalizedLength * 40.0f;
+                        ec.seed = float(seed);
+                        ec.value = plain;
+                        ++n;
+                        float v = 0.0f;
+                        if (!e.eval(ec, kh, v)) { ++nonFinite; continue; }
+                        if (v < lim.x || v > lim.y) ++clamped;
+                        v = glm::clamp(v, lim.x, lim.y);
+                        lo = std::min(lo, v); hi = std::max(hi, v); sum += v;
+                    }
+            const int ok = n - nonFinite;
+            data["expression"] = {{"key", key}, {"text", e.text()}, {"valid", true}, {"varies", e.varies()}, {"operations", e.size()},
+                                  {"range", {lim.x, lim.y}}, {"samples", n}, {"non_finite", nonFinite}, {"clamped", clamped},
+                                  {"min", ok ? lo : 0.0f}, {"max", ok ? hi : 0.0f}, {"mean", ok ? sum / ok : 0.0}};
+            return R;
         } else if (op == "groom.exit") {
             s.exitManualMode();
             data["manual"] = false;
@@ -524,15 +577,15 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             nlohmann::json applied = nlohmann::json::object();
             for (const auto& [k, x] : v.items()) {
                 (void)x;
-                // XGen-style per-strand expression on a primitive attribute: "rand(lo, hi)"
+                // XGen-style per-strand expression on a primitive attribute
                 if ((k == "width_mm" || k == "length_scale") && x.is_string()) {
-                    glm::vec2 e;
-                    if (!fbh::parseRandExpr(x.get<std::string>(), e)) fail("INVALID_ARGUMENTS", k + ": expected a number or \"rand(lo, hi)\"");
-                    const glm::vec2 lim = k == "width_mm" ? glm::vec2(0.005f, 0.6f) : glm::vec2(0.05f, 4.0f);
-                    if (e.x < lim.x - 1e-6f || e.y > lim.y + 1e-6f) fail("OUT_OF_RANGE", k + " range is " + fmtRange(lim.x, lim.y));
-                    d.expr.r[k] = e;
-                    (k == "width_mm" ? d.widthMm : d.lengthScale) = 0.5f * (e.x + e.y);
-                    applied[k] = fbh::randExprText(e);
+                    glm::vec2 lim;
+                    fbh::exprAttrRange(k, lim);
+                    fbh::Expr e = checkExpression(k, x.get<std::string>(), lim.x, lim.y);
+                    glm::vec2 r;
+                    if (e.isPlainRand(r)) (k == "width_mm" ? d.widthMm : d.lengthScale) = 0.5f * (r.x + r.y);
+                    applied[k] = e.text();
+                    d.expr.r[k] = std::move(e);
                     continue;
                 }
                 if (k == "width_mm" || k == "length_scale") d.expr.r.erase(k);
@@ -892,6 +945,7 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
         R.ok = false;
         R.code = e.code;
         R.message = e.msg;
+        if (!e.details.is_null()) R.data = e.details;
     } catch (const std::exception& e) {
         R.ok = false;
         R.code = "INVALID_ARGUMENTS";
