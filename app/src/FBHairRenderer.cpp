@@ -894,6 +894,10 @@ void FBHairRenderer::computeLightVolume(const std::vector<glm::vec3>& gp, const 
         t *= t; t *= t; t *= t; t *= t;
         return 1.0f / t;
     };
+    // Voxels are independent (each marches the finished density field and writes its own 4 bytes), so the slices run in
+    // parallel; the result is identical to the serial loop. This runs on the render thread whenever the head moves with
+    // physics off (body animation), ~2.8 ms serial on the i7-6700HQ.
+    #pragma omp parallel for schedule(static)
     for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
         size_t i = (size_t(z) * N + y) * N + x;
         // Exact 7x7x7 (R=3 cells ~ 4 cm) support early-out: no hair vertex (+0.8 cell outward + 0.5 trilinear) can ever sample this voxel!
