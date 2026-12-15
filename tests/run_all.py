@@ -39,6 +39,7 @@ def py(script, *args):
 SUITES = [
     ("timeline_math", native("timeline_math_test"), ["native"]),
     ("platform", native("platform_test"), ["native"]),
+    ("manual_groom", native("manual_groom_test"), ["native"]),
     ("internal_api", py("test_internal_api.py"), ["editor", "assets"]),
     ("studio", py("test_studio.py"), ["editor", "assets"]),
     ("animation_ui", py("test_animation_ui.py"), ["editor", "assets"]),
@@ -51,6 +52,8 @@ SUITES = [
     ("pose_hd", py("test_pose_hd.py"), ["editor", "assets"]),
     ("garment", py("test_garment.py"), ["editor", "assets"]),
     ("capture", py("test_capture.py"), ["editor", "assets"]),
+    ("hair_builder", py("test_hair_builder.py"), ["editor", "assets"]),
+    ("manual_groom_e2e", py("test_manual_groom.py"), ["editor", "assets"]),
 ]
 
 

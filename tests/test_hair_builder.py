@@ -39,18 +39,21 @@ def main():
     def show(label):
         """wheel-scroll the inspector until the control is fully inside its scroll area"""
         H = b.call("studio.hello")["framebuffer"][1]
+        # wheel over the inspector's scroll area (a fixed x missed it once the dock moved)
+        sa = [t for t in b.call("studio.get_ui_tree", panel="FBModifyDock", limit=400)["controls"] if "##FBInspScroll" in t["label"]]
+        sx = (sa[0]["rect"][0] + sa[0]["rect"][2]) / 2 if sa else 1110
         for k in range(30):
             try:
                 c = b.call("studio.find_control", selector={"label": label, "panel": "FBModifyDock"})["control"]
             except BridgeError:
-                b.call("studio.scroll", x=1110, y=H / 2, notches=(4 if k < 8 else -4))
+                b.call("studio.scroll", x=sx, y=H / 2, notches=(4 if k < 8 else -4))
                 continue
             x0, y0, x1, y1 = c["rect"]
             sc = [t for t in b.call("studio.get_ui_tree", panel="FBModifyDock", limit=400)["controls"] if "##FBInspScroll" in t["label"]]
             top, bottom = (sc[0]["rect"][1] + 4, sc[0]["rect"][3] - 12) if sc else (60, H - 40)
             if not c.get("clipped") and y0 > top and y1 < bottom:
                 return True
-            b.call("studio.scroll", x=1110, y=H / 2, notches=(-2 if y1 >= bottom else 2))
+            b.call("studio.scroll", x=sx, y=H / 2, notches=(-2 if y1 >= bottom else 2))
             time.sleep(0.15)
         return False
 
@@ -142,8 +145,9 @@ def main():
             p.kill()
     n = sum(c["pass"] for c in checks)
     json.dump({"checks": checks, "results": res, "passed": n, "total": len(checks)}, open(os.path.join(OUT, "report.json"), "w"), indent=1)
-    print(f"{n}/{len(checks)}")
+    print(f"{'PASS' if n == len(checks) else 'FAIL'} {n}/{len(checks)}")
+    return 0 if n == len(checks) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
