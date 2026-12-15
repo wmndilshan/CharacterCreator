@@ -161,6 +161,7 @@ public:
     float roughness = 0.37f;
 
     bool manualGroomLoaded() const { return manualGroom_; }
+    float effectiveLod() const { return lodCached_; }   // fraction of each guide's strands drawn last frame
 private:
     bool manualGroom_ = false;
     struct StrandUniformLocs {

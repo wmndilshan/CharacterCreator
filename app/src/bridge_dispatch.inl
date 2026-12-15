@@ -106,8 +106,22 @@
         j["ui_ms"] = lastUiMs; j["draw_ms"] = lastDrawMs; j["sim_ms"] = lastSimMs;
         j["capture_render_thread"] = {{"issue_ms_max", capIssueMsMax}, {"issue_ms_mean", capIssueN ? capIssueMsSum / capIssueN : 0.0}, {"issues", capIssueN},
                                       {"collect_ms_max", capCollectMsMax}, {"collect_ms_mean", capCollectN ? capCollectMsSum / capCollectN : 0.0}, {"collects", capCollectN}};
-        if (gFBH) j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()},
-                               {"manual", gFBH->manualMode()}};
+        if (gFBH) {
+            // strands: in the groom (kept by the point budget); drawn_*: what the last frame actually drew (the
+            // interactive tier draws an adaptive index budget, so drawn can be far below strands)
+            const auto& rs = gFBH->renderer().lastStats;
+            j["hair"] = {{"busy", gFBH->busy()}, {"status", gFBH->status}, {"strands", gFBH->groom().stats.strands}, {"quality", gFBH->quality()},
+                         {"manual", gFBH->manualMode()}, {"points", gFBH->groom().pos.size()}, {"drawn_strands", rs.drawnStrands},
+                         {"drawn_indices", rs.drawnVertices}, {"index_budget", gFBH->renderer().indexBudget},
+                         {"auto_budget", gFBH->renderer().autoBudget}, {"lod_fraction", gFBH->renderer().effectiveLod()},
+                         {"point_stride", gFBH->renderer().pointStride}};
+        }
+        {
+            const cc::platform::ProcessUsage pu = cc::platform::processUsage();
+            const cc::rendering::GpuInfo gi = cc::rendering::queryCurrentContext();   // NVX counters (0 when the driver has none)
+            j["memory"] = {{"rss_mib", pu.rssMiB}, {"peak_rss_mib", pu.peakRssMiB}, {"vram_total_mib", gi.vramTotalKiB / 1024.0},
+                           {"vram_available_mib", gi.vramAvailableKiB / 1024.0}};
+        }
         {   // CPU frame stages (cc::perf): per-frame time of each stage over the same window
             const cc::perf::Report pr = cc::perf::report();
             nlohmann::json st = nlohmann::json::object();
@@ -120,6 +134,13 @@
                         {"frame_ms_p99", pr.frameP99Ms}, {"frame_ms_max", pr.frameMaxMs},
                         {"allocs_per_frame", pr.allocsPerFrame}, {"allocs_per_frame_p99", pr.allocsP99},
                         {"alloc_bytes_per_frame", pr.allocBytesPerFrame}, {"alloc_counting", pr.allocCounting}, {"stages", st}};
+            nlohmann::json sl = nlohmann::json::array();
+            for (const auto& f : pr.slowest) {
+                nlohmann::json fs = nlohmann::json::object();
+                for (const auto& [nm, ms] : f.stages) fs[nm] = ms;
+                sl.push_back({{"frame_ms", f.frameMs}, {"main_cpu_ms", f.mainCpuMs}, {"page_faults", f.faults}, {"allocs", f.allocs}, {"stages", fs}});
+            }
+            j["cpu"]["slowest"] = sl;
         }
         return j;
     };

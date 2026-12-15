@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cc::perf {
@@ -82,8 +83,9 @@ private:
     Clock::time_point t_;
 };
 
-// Close the current frame: frameMs is the full frame interval (present to present).
-void frameEnd(double frameMs);
+// Close the current frame: frameMs is the full frame interval (present to present); mainCpuMs the main thread's CPU
+// time over the same interval (-1 = unknown); faults the process page faults over it.
+void frameEnd(double frameMs, double mainCpuMs = -1.0, std::uint64_t faults = 0);
 void reset();
 
 struct StageStats {
@@ -103,6 +105,14 @@ struct Report {
     double allocsPerFrame = 0.0, allocsP99 = 0.0, allocBytesPerFrame = 0.0;
     bool allocCounting = false;
     std::vector<StageStats> stages;   // registration order
+    // the slowest frames of the window, each with its own breakdown (stages over 0.5 ms), slowest first
+    struct SlowFrame {
+        double frameMs = 0.0, mainCpuMs = -1.0;
+        std::uint64_t faults = 0;
+        std::uint32_t allocs = 0;
+        std::vector<std::pair<std::string, double>> stages;
+    };
+    std::vector<SlowFrame> slowest;
 };
 
 Report report();

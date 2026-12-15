@@ -9,6 +9,8 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cstdio>
+#include <ctime>
 
 #include <cstdlib>
 #include <cstring>
@@ -144,7 +146,18 @@ ProcessUsage processUsage() {
         u.involuntaryCtxSwitches = ru.ru_nivcsw;
         u.hasFaultSplit = u.hasContextSwitches = true;
     }
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {   // pages: size resident ...
+        unsigned long size = 0, resident = 0;
+        if (std::fscanf(f, "%lu %lu", &size, &resident) == 2) u.rssMiB = double(resident) * double(::sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+        std::fclose(f);
+    }
     return u;
+}
+
+double threadCpuMs() {
+    timespec ts{};
+    if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1.0;
+    return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) / 1e6;
 }
 
 void lowerCurrentThreadPriority() { ::setpriority(PRIO_PROCESS, pid_t(::syscall(SYS_gettid)), 10); }

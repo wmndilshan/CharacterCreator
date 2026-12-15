@@ -252,6 +252,9 @@ def main():
         pf_idle = b.call("studio.get_performance")
         res["H"] = {"fit": {k: pf_fit.get(k) for k in ("fps_mean", "fps_1pct_low_mean", "frame_ms_p99")},
                     "idle": {k: pf_idle.get(k) for k in ("fps_mean", "fps_1pct_low_mean", "frame_ms_p99")}}
+        # diagnostics only (the check below is unchanged): the full frame report of both windows, with each CPU
+        # stage's max, so a stall shows which stage it was in
+        res["H_detail"] = {"fit": pf_fit, "idle": pf_idle, "fit_window_s": [2.0, 10.0], "final_fit_s": res.get("F_final_fit_s")}
         check("H editor keeps drawing while the cloth fits (>= 60 % of idle mean FPS)", pf_fit["fps_mean"] >= 0.6 * pf_idle["fps_mean"], res["H"])
 
         # ---- I: save -> load
