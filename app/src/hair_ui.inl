@@ -979,6 +979,84 @@ static int partGroup(const char* title, int focus, const fbh::StyleSpec& sp, con
     return hit;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Facial hair icons: the flat front head with the beard zones of a FBBeardParams in white (translucent for stubble,
+// solid and hanging lower for long beards).
+// ---------------------------------------------------------------------------------------------------------------
+static void paintBeardIcon(ImDrawList* d, ImVec2 o, float s, const fb::FBBeardParams& bp) {
+    const float k = s / 26.0f, cx = o.x + s * 0.5f, cy = o.y + s * 0.30f;
+    auto P = [&](float x, float y) { return ImVec2(cx + x * k, cy - y * k); };
+    d->PushClipRect(o, ImVec2(o.x + s, o.y + s), true);
+    gPal = flatPal(-1);
+    drawHeadFront(d, P);
+    if (bp.enabled) {
+        const float L = bp.lengthMm;
+        const float alpha = std::clamp(0.32f + L / 8.0f, 0.32f, 1.0f);
+        const float drop = std::clamp(L / 10.0f, 0.0f, 3.0f);   // long beards hang below the chin (cm)
+        const float band = bp.jawBandMm > 0.01f ? std::clamp(bp.jawBandMm / 30.0f, 0.15f, 1.0f) : 1.0f;
+        const float cl = bp.cheekLineMm * 0.1f, nl = bp.neckLineMm * 0.1f;
+        auto strip = [&](const std::vector<ImVec2>& topCm, const std::vector<ImVec2>& botCm, float wgt) {
+            if (wgt < 0.05f) return;
+            std::vector<ImVec2> t, b;
+            for (const auto& q : topCm) t.push_back(P(q.x, q.y));
+            for (const auto& q : botCm) b.push_back(P(q.x, q.y));
+            const ImU32 c = IM_COL32(238, 240, 242, int(255.0f * alpha * std::clamp(wgt, 0.0f, 1.0f)));
+            fillStrip(d, resample(t, 12), resample(b, 12), c, c, 1.0f);
+        };
+        auto lerpPts = [](const std::vector<ImVec2>& a, const std::vector<ImVec2>& b, float t) {
+            std::vector<ImVec2> r;
+            for (size_t i = 0; i < a.size(); ++i) r.push_back(ImVec2(a[i].x + (b[i].x - a[i].x) * t, a[i].y + (b[i].y - a[i].y) * t));
+            return r;
+        };
+        // neck first (behind the chin)
+        strip({{-4.3f, -11.0f}, {0.0f, -12.4f}, {4.3f, -11.0f}}, {{-4.4f, -13.6f + nl}, {0.0f, -15.2f + nl}, {4.4f, -13.6f + nl}}, bp.neck);
+        for (int sg : {-1, 1}) {
+            const float f = float(sg);
+            const std::vector<ImVec2> outer = {{f * 7.7f, -0.8f}, {f * 7.5f, -3.0f}, {f * 6.9f, -5.6f}, {f * 5.4f, -8.8f}, {f * 3.0f, -11.1f - drop}};
+            const std::vector<ImVec2> inner = {{f * 6.6f, -0.4f + cl}, {f * 5.0f, -3.4f + cl}, {f * 3.5f, -6.3f + 0.6f * cl}, {f * 3.0f, -8.6f}, {f * 2.6f, -10.4f - 0.6f * drop}};
+            strip(outer, lerpPts(outer, inner, band), bp.cheeks);
+            strip({{f * 7.9f, 2.4f}, {f * 7.7f, -1.2f}}, {{f * 7.0f, 2.4f}, {f * 6.8f, -0.8f}}, bp.sideburns);
+        }
+        const std::vector<ImVec2> chinBot = {{-3.4f, -10.3f - 0.8f * drop}, {-1.6f, -11.8f - drop}, {1.6f, -11.8f - drop}, {3.4f, -10.3f - 0.8f * drop}};
+        const std::vector<ImVec2> chinTop = {{-3.0f, -7.9f}, {-1.5f, -8.5f}, {1.5f, -8.5f}, {3.0f, -7.9f}};
+        strip(lerpPts(chinBot, chinTop, band), chinBot, bp.chin);
+        strip({{-2.9f, -7.3f}, {-2.2f, -6.2f}, {0.0f, -5.7f}, {2.2f, -6.2f}, {2.9f, -7.3f}},
+              {{-2.6f, -7.5f}, {-2.0f, -7.0f}, {0.0f, -6.7f}, {2.0f, -7.0f}, {2.6f, -7.5f}}, bp.moustache);
+    }
+    gPal = classicPal();
+    d->PopClipRect();
+}
+
+static bool beardTile(const char* name, const char* desc, const fb::FBBeardParams& look, bool selected, float size) {
+    ImGui::PushID(name);
+    const float capH = ImGui::GetTextLineHeight() * 2.0f + 4.0f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool hit = ImGui::InvisibleButton("##beard", ImVec2(size, size + capH));
+    uiProbeNote(name);
+    uiProbeSetSelected(selected);
+    const bool hov = ImGui::IsItemHovered();
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    if (selected || hov) d->AddRectFilled(p, ImVec2(p.x + size, p.y + size + capH), selected ? IM_COL32(40, 66, 94, 255) : IM_COL32(62, 70, 77, 255), 6.0f);
+    paintBeardIcon(d, ImVec2(p.x + 2.0f, p.y + 2.0f), size - 4.0f, look);
+    if (selected) d->AddRect(p, ImVec2(p.x + size, p.y + size + capH), kSel, 6.0f, 0, 1.6f);
+    // caption: up to two words per line
+    d->PushClipRect(p, ImVec2(p.x + size, p.y + size + capH), true);
+    std::string cap = name;
+    const size_t sp = cap.find(' ');
+    const std::string l1 = sp == std::string::npos ? cap : cap.substr(0, sp), l2 = sp == std::string::npos ? std::string() : cap.substr(sp + 1);
+    float y = p.y + size - 2.0f;
+    for (const std::string& ln : {l1, l2}) {
+        if (ln.empty()) continue;
+        const ImVec2 ts = ImGui::CalcTextSize(ln.c_str());
+        d->AddText(ImVec2(p.x + std::max(1.0f, (size - ts.x) * 0.5f), y), selected ? IM_COL32(160, 208, 245, 255) : kCaption, ln.c_str());
+        y += ImGui::GetTextLineHeight();
+    }
+    d->PopClipRect();
+    if (hov) ui20::tip(name, nullptr, desc);
+    ImGui::PopID();
+    return hit;
+}
+
 }  // namespace hair20
 
 // stock hairstyle drawn on a card that has no render of this character yet (CharacterCreatorUI.cpp hair cards)
@@ -1139,6 +1217,54 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
         // picker drags request a regeneration per change; requests made while one runs coalesce into one queued rebuild
         // (history is untouched here: the picker reports every drag step, and the studio history records committed edits)
         if (colourEdit) regen = true;
+    }
+
+    // ---- facial hair: strands rooted in the skin (FBBeardRenderer), styles weight the beard zones ----
+    if (ctx.beard) {
+        ui20::sectionTitle(fbicon::kScissors, "Facial hair", ctx.fontBold);
+        auto& bd = *ctx.beard;
+        ImGui::PushID("facialhair");
+        {
+            ImDrawList* d = ImGui::GetWindowDrawList();
+            const float pad = 6.0f, gap = 4.0f;
+            const int cols = avail > 330.0f ? 5 : 4;
+            const float size = std::floor(std::min(76.0f, (avail - 2.0f * pad - gap * float(cols - 1)) / float(cols)));
+            const ImVec2 b0 = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(b0.x + pad, b0.y + pad));
+            for (int i = 0; i < fb::FBBeardRenderer::presetCount(); ++i) {
+                if (i % cols) ImGui::SameLine(0.0f, gap);
+                else if (i) ImGui::SetCursorScreenPos(ImVec2(b0.x + pad, ImGui::GetCursorScreenPos().y + gap - ImGui::GetStyle().ItemSpacing.y));
+                fb::FBBeardParams look = bd;
+                fb::FBBeardRenderer::applyPreset(i, look);
+                const bool sel = bd.enabled ? (bd.preset == i && i > 0) : i == 0;
+                if (hair20::beardTile(fb::FBBeardRenderer::presetName(i), fb::FBBeardRenderer::presetDesc(i), look, sel, size)) {
+                    fb::FBBeardRenderer::applyPreset(i, bd);
+                    anyCommit = true;
+                }
+            }
+            const float yEnd = ImGui::GetItemRectMax().y + pad;
+            d->AddRect(b0, ImVec2(b0.x + avail, yEnd), hair20::kBoxLine, 6.0f, 0, 1.0f);
+            ImGui::SetCursorScreenPos(ImVec2(b0.x, yEnd + 6.0f));
+            ImGui::Dummy(ImVec2(avail, 0.0f));
+        }
+        if (bd.enabled) {
+            const fb::FBBeardParams def;
+            for (const auto& f : fb::beardFields()) {
+                if (f.ptr == &fb::FBBeardParams::eumelanin || f.ptr == &fb::FBBeardParams::pheomelanin || f.ptr == &fb::FBBeardParams::gray) continue;
+                char fmt[24];
+                std::snprintf(fmt, sizeof(fmt), "%%.%df%s%s", *f.unit ? 1 : 2, *f.unit ? " " : "", f.unit);
+                hair20::pSlider(f.name, f.label, &(bd.*(f.ptr)), f.lo, f.hi, def.*(f.ptr), fmt, ctx.fontMono);
+                if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
+            }
+            ui20::melaninPicker("Beard colour", &bd.eumelanin, &bd.pheomelanin, 12.0f, 6.0f, &bd.gray);
+            hair20::pSlider("gray", "Grey hairs", &bd.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono);
+            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
+            if (ui20::iconLabelButton(fbicon::kPalette, "Match hair colour##beard", nullptr, "Use the head hair's pigment for the beard")) {
+                bd.eumelanin = sp.eumelanin; bd.pheomelanin = sp.pheomelanin; bd.gray = std::max(bd.gray, sp.gray);
+                anyCommit = true;
+            }
+        }
+        ImGui::PopID();
     }
 
     // ---- advanced shaping: the original handle editor, every detail slider and free gathers ----

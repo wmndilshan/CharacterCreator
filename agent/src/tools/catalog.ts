@@ -73,6 +73,9 @@ async function guard<T>(ctx: ToolContext, f: () => Promise<ToolResult>, recovery
 async function apply(ctx: ToolContext, op: string, args: Record<string, unknown> = {}) {
   return ctx.studio.call("cmd.apply", { op, args });
 }
+const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short beard", "Full beard", "Goatee", "Moustache", "Chin strap", "Circle beard", "Mutton chops"] as const;
+const BEARD_FIELDS = ["lengthMm", "density", "moustache", "chin", "cheeks", "sideburns", "neck", "cheekLineMm", "neckLineMm", "jawBandMm", "edgeSoftness",
+  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow"] as const;
 const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
   "face.browAsym", "face.blink", "face.blinkL", "face.blinkR", "face.jaw", "face.jawShift", "face.jawFwd"];
 
@@ -184,6 +187,29 @@ const characterTools: ToolDef[] = [
       const r = await apply(ctx, "face.expression", { name: a.name, intensity: a.intensity });
       const after = (await ctx.studio.state()).expr;
       return ok(`expression ${r.after} applied`, ctx, "command", { data: { before: summarizeExpr(before), after: summarizeExpr(after) } });
+    }),
+  }),
+  defineTool({
+    name: "face.set_beard", risk: "edit", scopes: ["Character", "Hair"],
+    description: "Facial hair as real strands rooted in the skin (follows expressions). preset: " + BEARD_PRESETS.join(", ") +
+      ". values refine it: lengthMm 0.3..60 (~0.7 light stubble, 2-3 heavy stubble, 5-10 short beard, 20+ full beard), density 0.2..2, " +
+      "zone coverage 0..1 (moustache, chin, cheeks, sideburns, neck), cheekLineMm -15..15 and neckLineMm -20..20 move those edges up (+), " +
+      "jawBandMm 0..40 (>0 keeps a band along the jaw: chin strap), edgeSoftness 0..1, widthScale 0.5..2, messiness 0..1, curl 0..1, " +
+      "colour eumelanin 0.5..12 (8-10 dark brown), pheomelanin 0..6 (warmth), gray 0..1 (share of white hairs). enabled false = clean shaven.",
+    schema: z.object({
+      preset: z.enum(BEARD_PRESETS).optional(),
+      enabled: z.boolean().optional(),
+      values: z.array(z.object({ param: z.enum(BEARD_FIELDS), value: z.number() })).max(18).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const args: Record<string, unknown> = {};
+      if (a.preset) args.preset = a.preset;
+      if (a.enabled !== undefined) args.enabled = a.enabled;
+      if (a.values?.length) args.values = Object.fromEntries(a.values.map((v) => [v.param, v.value]));
+      const r = await apply(ctx, "face.beard", args);
+      const b = (await ctx.studio.state()).beard ?? {};
+      const msg = r.enabled ? `beard ${r.preset}: length ${Number(b.lengthMm).toFixed(1)} mm, density ${Number(b.density).toFixed(2)}, grey ${Number(b.gray).toFixed(2)}` : "clean shaven";
+      return ok(msg, ctx, "command", { data: { applied: r.applied, beard: b } });
     }),
   }),
   defineTool({

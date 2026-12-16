@@ -96,6 +96,7 @@ add_executable(character_creator
     src/FBHairRenderer.cpp
     src/FBHairStudio.cpp
     src/FBBrowRenderer.cpp
+    src/FBBeardRenderer.cpp
     src/CharacterCreatorUI.cpp
     src/BodySystem.cpp
     src/BodyMotion.cpp

@@ -14,6 +14,7 @@
 #include "FeatureFields.hpp"
 #include "ExportManager.hpp"
 #include "FBBrowRenderer.hpp"
+#include "FBBeardRenderer.hpp"
 #include "HairRenderer.hpp"
 #include "FBHairStudio.hpp"
 #include "GroomOps.hpp"
@@ -250,6 +251,8 @@ struct ResearchState {
     fb::LipDentalParams lipDental;
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
+    fb::FBBeardParams beardParams;
+    fb::FBBeardRenderer* beardRenderer = nullptr;
     const fb::Texture2D* regionMaskTex = nullptr;
     glm::vec3 bgColor{0.085f, 0.095f, 0.115f};
     bool autoSyncCollider = false;
@@ -963,6 +966,18 @@ void drawScene(
             bl.rimColor = glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity;
             bl.ambient = light.ambientStrength;
             gResearch.browRenderer->draw(model, view, proj, camPos, glm::vec2(float(fbWidth), float(fbHeight)), bl, gResearch.browParams, isFastHead);
+        }
+        if (!onlyScalpCap && gResearch.studioHD && gResearch.beardRenderer && gResearch.beardParams.enabled &&
+            mode == 0 && showHead && gResearch.isolateMask == 0) {
+            fb::FBBrowLights bl;
+            bl.keyDir = dirFromAngles(light.keyAzimuthDeg + light.rigYawDeg, light.keyElevationDeg);
+            bl.keyColor = light.keyTint * light.keyIntensity;
+            bl.fillDir = dirFromAngles(-light.keyAzimuthDeg - 35.0f + light.rigYawDeg, 10.0f);
+            bl.fillColor = light.fillTint * light.fillIntensity;
+            bl.rimDir = dirFromAngles(160.0f + light.rigYawDeg, 24.0f);
+            bl.rimColor = glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity;
+            bl.ambient = light.ambientStrength;
+            gResearch.beardRenderer->draw(model, view, proj, camPos, glm::vec2(float(fbWidth), float(fbHeight)), bl, gResearch.beardParams, isFastHead);
         }
         fbprof::mark("head_brows");
         if (useBackfaceCull) glDisable(GL_CULL_FACE);
@@ -1747,6 +1762,12 @@ int main(int argc, char** argv) {
         } else {
             std::cerr << "Warning: browRenderer init failed: " << berr << "\n";
         }
+    }
+    fb::FBBeardRenderer beardRenderer;
+    {
+        std::string berr;
+        if (beardRenderer.init(cfg.shaderDir, berr)) gResearch.beardRenderer = &beardRenderer;
+        else std::cerr << "Warning: beardRenderer init failed: " << berr << "\n";
     }
 
     // ---- N1.4 research assets: original hair/atlas for A/B, photo cameras, photographs, overlays ----
@@ -2535,7 +2556,8 @@ int main(int argc, char** argv) {
     struct PhotoWorkerState {
         std::mutex mtx;
         bool running = false;
-        bool completed = false;
+        bool completed = false;       // result waiting to be adopted (consumed by the main loop)
+        bool finished = false;        // a build ended this session; stays set after adoption (photo.status)
         bool detectOnly = false;
         bool ok = false;
         std::string metaPath;
@@ -3906,6 +3928,10 @@ int main(int argc, char** argv) {
         if (gResearch.studioHD && browRenderer.ready()) {
             CC_PERF_SCOPE("face.evaluate_upload.brows");
             browRenderer.updateDeformed(meshData, gResearch.browParams);
+        }
+        if (gResearch.studioHD && gResearch.beardParams.enabled) {
+            CC_PERF_SCOPE("face.evaluate_upload.beard");
+            beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, true);
         }
         if (gResearch.autoSyncCollider && gFBH) {
             CC_PERF_SCOPE("face.evaluate_upload.hair_collider");

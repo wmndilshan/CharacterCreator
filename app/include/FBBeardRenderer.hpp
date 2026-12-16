@@ -1,0 +1,143 @@
+#pragma once
+
+// Facial hair: stubble to full beards as real strands rooted in the skin.
+// Follicles are bound to skin triangles (barycentric), so the hair follows expressions and jaw motion. The beard area
+// is measured on each head (eye centres + the midline profile: nose tip, subnasale, mouth, chin) and split into zones
+// (moustache, chin, cheeks, sideburns, neck) that styles weight independently. Drawn with the eyebrow strand shader.
+
+#include "FBBrowRenderer.hpp"   // FBBrowLights, shared strand shader
+#include "Mesh.hpp"
+#include "Shader.hpp"
+
+#include <GL/glew.h>
+#include <glm/glm.hpp>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fb {
+
+struct FBBeardParams {
+    bool enabled = false;
+    int preset = 0;
+    float lengthMm = 1.5f;       // [0.3, 60] hair length
+    float density = 1.0f;        // [0.2, 2.0]
+    float moustache = 1.0f;      // zone coverage [0, 1]
+    float chin = 1.0f;
+    float cheeks = 1.0f;
+    float sideburns = 1.0f;
+    float neck = 1.0f;
+    float cheekLineMm = 0.0f;    // [-15, 15] + raises the upper edge on the cheeks
+    float neckLineMm = 0.0f;     // [-20, 20] + raises the lower edge on the neck
+    float jawBandMm = 0.0f;      // [0, 40] > 0 keeps cheeks and chin to a band above the jaw (chin strap)
+    float edgeSoftness = 0.5f;   // [0, 1] faded (natural) vs. crisp (trimmed) edges
+    float widthScale = 1.0f;     // [0.5, 2.0] hair thickness
+    float messiness = 0.35f;     // [0, 1] direction scatter
+    float curl = 0.15f;          // [0, 1]
+    float eumelanin = 7.5f;      // [0.5, 12]
+    float pheomelanin = 0.5f;    // [0, 6]
+    float gray = 0.0f;           // [0, 1] share of white hairs
+    float shadow = 0.5f;         // [0, 1] skin shadow under short hair (hair below the skin shows through)
+};
+
+struct BeardField {
+    const char* name;
+    float lo, hi;
+    const char* label;
+    const char* unit;
+    float FBBeardParams::*ptr;
+};
+
+inline const std::vector<BeardField>& beardFields() {
+    static const std::vector<BeardField> f = {
+        {"lengthMm", 0.3f, 60.0f, "Length", "mm", &FBBeardParams::lengthMm},
+        {"density", 0.2f, 2.0f, "Density", "", &FBBeardParams::density},
+        {"moustache", 0.0f, 1.0f, "Moustache area", "", &FBBeardParams::moustache},
+        {"chin", 0.0f, 1.0f, "Chin area", "", &FBBeardParams::chin},
+        {"cheeks", 0.0f, 1.0f, "Cheek area", "", &FBBeardParams::cheeks},
+        {"sideburns", 0.0f, 1.0f, "Sideburn area", "", &FBBeardParams::sideburns},
+        {"neck", 0.0f, 1.0f, "Neck area", "", &FBBeardParams::neck},
+        {"cheekLineMm", -15.0f, 15.0f, "Cheek line", "mm", &FBBeardParams::cheekLineMm},
+        {"neckLineMm", -20.0f, 20.0f, "Neck line", "mm", &FBBeardParams::neckLineMm},
+        {"jawBandMm", 0.0f, 40.0f, "Jaw band", "mm", &FBBeardParams::jawBandMm},
+        {"edgeSoftness", 0.0f, 1.0f, "Edge softness", "", &FBBeardParams::edgeSoftness},
+        {"widthScale", 0.5f, 2.0f, "Hair thickness", "", &FBBeardParams::widthScale},
+        {"messiness", 0.0f, 1.0f, "Messiness", "", &FBBeardParams::messiness},
+        {"curl", 0.0f, 1.0f, "Curl", "", &FBBeardParams::curl},
+        {"eumelanin", 0.5f, 12.0f, "Darkness (eumelanin)", "", &FBBeardParams::eumelanin},
+        {"pheomelanin", 0.0f, 6.0f, "Warmth (pheomelanin)", "", &FBBeardParams::pheomelanin},
+        {"gray", 0.0f, 1.0f, "Grey", "", &FBBeardParams::gray},
+        {"shadow", 0.0f, 1.0f, "Skin shadow", "", &FBBeardParams::shadow}};
+    return f;
+}
+
+class FBBeardRenderer {
+public:
+    FBBeardRenderer() = default;
+    ~FBBeardRenderer() { destroy(); }
+    FBBeardRenderer(const FBBeardRenderer&) = delete;
+    FBBeardRenderer& operator=(const FBBeardRenderer&) = delete;
+
+    static int presetCount();
+    static const char* presetName(int i);      // "Clean shaven", "Light stubble", ...
+    static const char* presetDesc(int i);
+    static void applyPreset(int i, FBBeardParams& p);   // keeps the colour
+    static int presetIndex(const std::string& nameOrId); // -1 if unknown
+
+    bool init(const std::string& shaderDir, std::string& err);
+    void destroy();
+
+    // Cheap when nothing changed. Rebuilds when the head or the beard settings changed; re-poses the hairs on the
+    // current (deformed) mesh after a rebuild or when deformed = true.
+    void sync(const FaceMeshData& m, const glm::vec3& eyeL, const glm::vec3& eyeR, const FBBeardParams& p, bool deformed);
+
+    void draw(const glm::mat4& model, const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos,
+              const glm::vec2& viewport, const FBBrowLights& lights, const FBBeardParams& p, bool fastLod = false);
+
+    bool loaded() const { return loaded_; }
+    int hairCount() const { return int(hairs_.size()); }
+
+    // measured beard landmarks (head space, metres) of the last build, for diagnostics
+    struct Landmarks {
+        bool measured = false;
+        float yNoseTip = 0, ySubnasale = 0, yMouth = 0, yPogonion = 0, yMenton = 0;
+    };
+    const Landmarks& landmarks() const { return lm_; }
+
+private:
+    struct Tri { uint32_t v0, v1, v2; };
+    struct Hair {
+        uint32_t tri;
+        glm::vec3 bary;
+        float seed;
+        bool grey;
+    };
+    struct Vertex {
+        glm::vec3 pos;
+        glm::vec3 tan;
+        glm::vec4 data;   // x: side (-1/+1), y: u (0..1), z: seed, w: width (m)
+    };
+
+    void rebuild(const FaceMeshData& m, const glm::vec3& eyeL, const glm::vec3& eyeR, const FBBeardParams& p);
+    void repose(const FaceMeshData& m);
+
+    std::vector<Tri> tris_;
+    std::vector<Hair> hairs_;
+    std::vector<glm::vec3> local_;   // hairs_.size() * pts_: strand points in the root triangle's rest frame
+    std::vector<float> width_;       // per point root..tip width (m), same layout as local_
+    int pts_ = 4;
+    int nDark_ = 0;
+    float windSign_ = 1.0f;          // +1 when the mesh winding gives outward face normals
+    Landmarks lm_;
+
+    std::vector<Vertex> cpuVerts_;
+    std::vector<uint32_t> cpuIdx_;
+    Shader sh_;
+    GLuint vao_ = 0, vbo_ = 0, ebo_ = 0;
+    GLsizei indexCount_ = 0;
+    bool loaded_ = false;
+    uint64_t builtSig_ = 0;
+    bool wasEnabled_ = false;
+};
+
+}  // namespace fb

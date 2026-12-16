@@ -152,6 +152,13 @@
             for (const auto& bf : fb::browFields()) fe[bf.name] = gResearch.browParams.*(bf.ptr);
             st["features"] = fe;
         }
+        {   // facial hair
+            const auto& bp = gResearch.beardParams;
+            nlohmann::json bj = {{"enabled", bp.enabled}, {"preset", fb::FBBeardRenderer::presetName(bp.preset)},
+                                 {"hairs", gResearch.beardRenderer ? gResearch.beardRenderer->hairCount() : 0}};
+            for (const auto& f : fb::beardFields()) bj[f.name] = bp.*(f.ptr);
+            st["beard"] = bj;
+        }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
                       {"hemoglobinWarmth", sg.hemoglobinWarmth}};
@@ -1337,6 +1344,7 @@
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
                 ccCtx.brow = &gResearch.browParams;
+                ccCtx.beard = &gResearch.beardParams;
                 ccCtx.browRenderer = &browRenderer;
                 ccCtx.skinBuilder = &skinBuilder;
                 ccCtx.eyeBuilder = &eyeBuilder;
@@ -1515,6 +1523,11 @@
                             {"tintColor", {br.tintColor.r, br.tintColor.g, br.tintColor.b}},
                             {"tintMix", br.tintMix}
                         }},
+                        {"beard", [&] {
+                            nlohmann::json bj = {{"enabled", gResearch.beardParams.enabled}, {"preset", gResearch.beardParams.preset}};
+                            for (const auto& f : fb::beardFields()) bj[f.name] = gResearch.beardParams.*(f.ptr);
+                            return bj;
+                        }()},
                         {"sculpt", {
                             {"headWidthMm", sc.headWidthMm}, {"craniumHeightMm", sc.craniumHeightMm},
                             {"templeWidthMm", sc.templeWidthMm}, {"cheekboneProminenceMm", sc.cheekboneProminenceMm},
@@ -1681,6 +1694,16 @@
                             br.tintColor = glm::vec3(bj["tintColor"][0], bj["tintColor"][1], bj["tintColor"][2]);
                         br.tintMix = bj.value("tintMix", br.tintMix);
                     }
+                    {   // facial hair; a project without one is clean shaven
+                        auto& bp = gResearch.beardParams;
+                        bp = fb::FBBeardParams{};
+                        if (app.contains("beard")) {
+                            const auto& bj = app["beard"];
+                            bp.enabled = bj.value("enabled", false);
+                            bp.preset = bj.value("preset", 0);
+                            for (const auto& f : fb::beardFields()) bp.*(f.ptr) = bj.value(f.name, bp.*(f.ptr));
+                        }
+                    }
                     {   // Face Mesh editor layer; a project without one clears any sculpt of the current session
                         auto& sc = exprParams.sculpt;
                         sc.meshIdx.clear();
@@ -1834,7 +1857,7 @@
                     if (photoWorker.running) return;
                     if (photoWorker.worker.joinable()) photoWorker.worker.join();
                     photoWorker.running = true;
-                    photoWorker.completed = false;
+                    photoWorker.completed = false; photoWorker.finished = false;
                     photoWorker.detectOnly = false;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
@@ -1849,7 +1872,7 @@
                         bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
-                        photoWorker.completed = true;
+                        photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
                         if (!ok) photoWorker.errMsg = "No face detected or photo build failed";
@@ -1863,7 +1886,7 @@
                     if (photoWorker.running) return;
                     if (photoWorker.worker.joinable()) photoWorker.worker.join();
                     photoWorker.running = true;
-                    photoWorker.completed = false;
+                    photoWorker.completed = false; photoWorker.finished = false;
                     photoWorker.detectOnly = true;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
@@ -1875,7 +1898,7 @@
                         bool ok = runPhotoBuilderSync(fPath, "", "", "auto", outD, "", true, metaOut);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
-                        photoWorker.completed = true;
+                        photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
                         if (!ok) photoWorker.errMsg = "Could not detect face landmarks";
@@ -2030,6 +2053,8 @@
                 if (ccCtx.dirtyBrows) {
                     browRenderer.rebuildAndUpload(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.browParams);
                 }
+                // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
+                beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false);
             } else {
             ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(360, static_cast<float>(fbh - 24)), ImGuiCond_FirstUseEver);
@@ -2711,6 +2736,7 @@
     fb::destroyCharacterCreatorUI();
     if (gResearch.ccBackdropVao) { glDeleteVertexArrays(1, &gResearch.ccBackdropVao); gResearch.ccBackdropVao = 0; }
     browRenderer.destroy();
+    beardRenderer.destroy();
     if (gFBH) { gFBH->destroy(); gFBH = nullptr; } // GL objects must die before the context
     overlay.destroy();
     ImGui_ImplOpenGL3_Shutdown();
