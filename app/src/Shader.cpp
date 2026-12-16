@@ -50,7 +50,7 @@ bool Shader::loadFromFiles(const std::string& vertPath, const std::string& fragP
         for (size_t pos = content.find("#include \""); pos != std::string::npos; pos = content.find("#include \"", pos)) {
             size_t q = content.find('"', pos + 10), eol = content.find('\n', pos);
             std::string inc = content.substr(pos + 10, q - pos - 10);
-            std::string dir = path.substr(0, path.find_last_of('/') + 1);
+            std::string dir = path.substr(0, path.find_last_of("/\\") + 1);   // both separators: fs::path joins with '\\' on Windows
             std::ifstream is(dir + inc);
             if (!is.is_open()) { outError = "Failed to open shader include: " + dir + inc + " (from " + path + ")"; return false; }
             std::ostringstream os;

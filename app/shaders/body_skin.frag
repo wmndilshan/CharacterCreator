@@ -70,6 +70,12 @@ uniform float uAmbientStrength;
 
 const float PI = 3.14159265359;
 
+#include "cc_lighting.glsl"
+vec3 gLightShadowRGB = vec3(1.0);
+float gLightShadowSpec = 1.0;
+bool gSkinLut = false;
+float gSkinCurvMm = 0.0;
+
 const float INV_PI = 0.318309886;
 vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
                      float a2, float a2Oil, float kG, float NdotV, float F0,
@@ -90,7 +96,12 @@ vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
     float spec = (Dsum * INV_PI * F * NdotL * poreSpecAO) / max(Gterm, 1e-6);
     vec3 diff = (1.0 - F) * (albedo * INV_PI) * wrappedDiffuse;
     vec3 sss = vec3(1.0, 0.35, 0.22) * (max(0.0, wrappedDiffuse - NdotL) * wrapSSS * 0.48) * albedo;
-    return (diff + vec3(spec) + sss) * lightColor;
+    if (uShadowOn == 0 && !gSkinLut) return (diff + vec3(spec) + sss) * lightColor;   // baseline expression
+    if (gSkinLut) {   // physical skin: the same pre-integrated diffusion as the face (cc_lighting.glsl)
+        diff = (1.0 - F) * (albedo * INV_PI) * ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+        sss = vec3(0.0);
+    }
+    return ((diff + sss) * gLightShadowRGB + vec3(spec) * gLightShadowSpec) * lightColor;
 }
 
 vec3 ACESFilm(vec3 x) {
@@ -358,6 +369,11 @@ void main() {
     float F0 = 0.04 * specScale;
     float wrapSSS = 0.32 * sssMul;
     float oilMix = clamp(uSkinCtrlB.w * 0.5, 0.0, 0.6) * (1.0 - clothMask);
+    float keyVis = ccKeyShadow(vPos, N, dirs[0]);
+    gSkinLut = uSkinModel == 1 && clothMask < 0.5;
+    gSkinCurvMm = max(vAttr.y, 0.0);
+    gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
+    gLightShadowSpec = keyVis;
     vec3 Lo = evalLightStudio(dirs[0], uKeyColor, Nd, V, surfAlbedo, a2, a2Oil, kG, NdotV, F0, wrapSSS, oilMix,
                               1.0 - 0.55 * cavity, 0.20);
     vec3 diffTerm = surfAlbedo * 0.318309886;
@@ -367,8 +383,13 @@ void main() {
     vec2 sssFR = max(vec2(0.0), wrapFR - max(rawFR, vec2(0.0)));
     float omV = 1.0 - NdotV;
     float sheen = F0 * 1.8 + omV * omV * omV * omV * 0.03 * specScale;
-    Lo += (diffTerm * wrapFR.x + sssTint * surfAlbedo * sssFR.x) * uFillColor
-        + (diffTerm * wrapFR.y + sssTint * surfAlbedo * sssFR.y + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+    if (gSkinLut) {
+        Lo += diffTerm * ccSkinDiffuse(rawFR.x, gSkinCurvMm) * uFillColor
+            + (diffTerm * ccSkinDiffuse(rawFR.y, gSkinCurvMm) + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+    } else {
+        Lo += (diffTerm * wrapFR.x + sssTint * surfAlbedo * sssFR.x) * uFillColor
+            + (diffTerm * wrapFR.y + sssTint * surfAlbedo * sssFR.y + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+    }
     float hemi = 0.5 * Nd.y + 0.5;
     vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * surfAlbedo * uAmbientStrength * ao;
     vec3 color = ambient + Lo * ao;
@@ -398,7 +419,7 @@ void main() {
     // Match face_pbr_fast ACES + sRGB curve
     vec3 mapped = ACESFilm(color);
     vec3 s1 = sqrt(clamp(mapped, 0.0, 1.0));
-    FragColor = vec4(s1 * (1.135 - 0.135 * s1), 1.0);
+    FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(mapped) : s1 * (1.135 - 0.135 * s1), 1.0);
     if (uClay == 1) {   // Phase 20 clay: grey albedo, key + fill + soft rim, AO; no skin colour, no specular sheen
         vec3 Nc = normalize(N);
         float k = max(dot(Nc, normalize(uKeyDir)), 0.0);

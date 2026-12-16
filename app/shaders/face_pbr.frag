@@ -72,6 +72,13 @@ uniform sampler3D uHairLightVol;
 uniform vec3 uHairVolMin;
 uniform vec3 uHairVolMax;
 
+#include "cc_lighting.glsl"
+// per-light modulation read by evalLight (key-light shadow, skin diffusion); defaults leave evalLight unchanged
+vec3 gLightShadowRGB = vec3(1.0);
+float gLightShadowSpec = 1.0;
+bool gSkinLut = false;
+float gSkinCurvMm = 0.0;
+
 const float PI = 3.14159265359;
 
 float DistributionGGX(vec3 N, vec3 H, float roughness) {
@@ -139,7 +146,15 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
     // Warm scatter tint in the terminator zone when wrapSSS > 0
     vec3 scatterTint = vec3(1.0, 0.35, 0.22) * max(0.0, wrappedDiffuse - NdotL) * wrapSSS * 0.48 * albedo;
 
-    return (diffuse + specular + scatterTint) * lightColor;
+    if (uShadowOn == 0 && !gSkinLut) {
+        return (diffuse + specular + scatterTint) * lightColor;   // baseline expression, bit for bit
+    }
+    if (gSkinLut) {
+        // physical skin: pre-integrated diffusion replaces the wrap term and the terminator tint
+        diffuse = kD * (albedo / PI) * ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+        scatterTint = vec3(0.0);
+    }
+    return ((diffuse + scatterTint) * gLightShadowRGB + specular * gLightShadowSpec) * lightColor;
 }
 
 vec3 subunitColor(int id) {
@@ -213,6 +228,8 @@ void main() {
         N = -N;
     }
     vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 Ngeo = N;                                                   // before normal / pore maps
+    float skinCurvMm = ccCurvatureFromDerivatives(Ngeo, vWorldPos); // uniform control flow (derivatives)
 
     if (uRenderMode == 2) {
         FragColor = vec4(uWireframeColor, 1.0);
@@ -688,9 +705,17 @@ void main() {
     if (isPbrFamily && uMaterialId == 2) {
         vestDirect = (vTexCoord.y > 0.5) ? mix(0.72, 0.02, smoothstep(0.0, 0.46, vTexCoord.x)) : 0.30;
     }
+    float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
+    gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
+    gSkinCurvMm = skinCurvMm;
+    gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
+    gLightShadowSpec = keyVis;
     Lo += evalLight(uKeyDir,  uKeyColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * (hairKeyShadow * vestDirect);
+    gLightShadowRGB = vec3(1.0);
+    gLightShadowSpec = 1.0;
     Lo += evalLight(uFillDir, uFillColor, N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
     Lo += evalLight(uRimDir,  uRimColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
+    gSkinLut = false;
 
     if (thinTransMask > 1e-4) {
         vec3 transTint = vec3(0.92, 0.28, 0.14) * albedo;
@@ -709,7 +734,7 @@ void main() {
 
     // Tone mapping & sRGB gamma encoding
     color = ACESFilm(color);
-    color = pow(color, vec3(1.0 / 2.2));
+    color = (uOutputSrgb != 0) ? ccLinearToSrgb(color) : pow(color, vec3(1.0 / 2.2));
 
     float outAlpha = 1.0;
     if (isPbrFamily && uMaterialId == 10) {

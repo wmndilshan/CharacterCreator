@@ -1,0 +1,83 @@
+#pragma once
+// Scene-wide lighting features shared by every character material (head, eyes, body skin, garments, accessories):
+//  * a key-light shadow map (directional, PCSS soft shadows: penumbra = blocker distance x light size), and
+//  * the physical skin diffusion model: the pre-integrated sphere LUT (Penner & Borshukov 2011) built from the
+//    d'Eon & Luebke six-Gaussian skin profile, used by the face and the body alike.
+// OpenGL 3.3 core only: depth texture + two sampler objects (compare / raw depth), no compute, no SSBO.
+//
+// Shaders read it through app/shaders/cc_lighting.glsl. Setting shadow.enabled = false and skin.model = 0 makes every
+// shader multiply by exactly 1.0 and skip the LUT branch: that is the pre-feature (baseline) image.
+#include <GL/glew.h>
+#include <glm/glm.hpp>
+
+#include <functional>
+#include <string>
+
+#include "cc/rendering/ShadowMath.hpp"
+
+namespace cc::rendering {
+
+struct ShadowSettings {
+    bool enabled = true;
+    int resolution = 2048;       // texels per side
+    float lightSize = 0.10f;     // tan of the key light's angular half-size (a ~0.3 m softbox at 1.5 m)
+    float strength = 1.0f;       // 1 = physically full occlusion of the key light
+    float maxPenumbraMm = 3.0f;      // widest penumbra radius in world space, so close-ups and wide shots soften alike
+    float maxPenumbraTexels = 64.0f; // kernel ceiling: the 16-tap filter undersamples beyond this
+};
+
+struct SkinSettings {
+    int model = 1;               // 0 = legacy wrap diffuse + terminator tint, 1 = pre-integrated diffusion LUT
+    float penumbraScatter = 1.0f;// red light diffusing into the shadow penumbra (0 = grey penumbra)
+};
+
+struct ColourSettings {
+    bool exactSrgb = true;       // exact sRGB OETF in every character shader (false = each shader's legacy curve)
+};
+
+struct RenderFeatures {
+    ShadowSettings shadow;
+    SkinSettings skin;
+    ColourSettings colour;
+
+    // per frame (valid only between a shadow pass and the end of drawScene)
+    bool shadowValid = false;
+    ShadowFit fit;
+    int casterDraws = 0;
+    double lastShadowCpuMs = 0.0;
+    double lastShadowGpuMs = 0.0;
+    uint64_t shadowPasses = 0;
+
+    // GL objects
+    GLuint fbo = 0, depthTex = 0, samplerCmp = 0, samplerRaw = 0, depthProg = 0, skinLut = 0;
+    GLint locVP = -1, locModel = -1;
+    int allocatedRes = 0;
+    GLuint timer[4] = {0, 0, 0, 0};   // two frame slots x (start, end) timestamps: GL_TIME_ELAPSED cannot nest
+                                      // inside drawScene's own head/hair timing query
+    int timerIdx = 0;
+    bool timerPending[2] = {false, false};
+    bool ready = false;
+    std::string error;
+};
+
+RenderFeatures& features();
+
+// shaderDir: app/shaders (shadow_depth.vert/frag). cacheDir: <cache>/body, where the skin LUT blob is shared with
+// BodySystem (same key, so it is integrated once).
+bool initRenderFeatures(const std::string& shaderDir, const std::string& cacheDir, std::string& err);
+void destroyRenderFeatures();
+
+// Shadow pass. drawCasters receives a setModel callback: call it with each caster's model matrix, then issue that
+// caster's draw (its VAO must have the position in attribute 0). Restores the caller's framebuffer and viewport.
+void renderShadowPass(const glm::vec3& toLight, const glm::vec3& center, float radius,
+                      const std::function<void(const std::function<void(const glm::mat4&)>&)>& drawCasters);
+void invalidateShadow();   // end of frame / passes without a shadow map
+
+// Binds the uniforms of cc_lighting.glsl on the program currently in use. Texture units: shadow 13 (compare) and
+// 14 (raw depth), skin LUT 15 (FBHairRenderer uses 8).
+void bindLightingUniforms(GLuint program);
+
+// reads back last frame's GPU timer (non-blocking)
+void pollShadowTimer();
+
+}  // namespace cc::rendering

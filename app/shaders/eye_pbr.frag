@@ -28,6 +28,8 @@ uniform vec4 uEyeParamsA; // x: irisBrightness, y: irisScale, z: limbusDarkness,
 uniform vec4 uEyeParamsB; // x: scleraBrightness, y: scleraWarmth, z: pupilScale, w: refractionStrength
 uniform vec3 uIrisTint;
 
+#include "cc_lighting.glsl"
+
 const float PI = 3.14159265359;
 const float kCorneaIOR = 1.376;
 
@@ -154,6 +156,8 @@ void main() {
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
     vec3 cols[3] = vec3[3](uKeyColor, uFillColor, uRimColor);
 
+    // key-light shadow: the upper lid and lashes-free lid margin shadow the eyeball (1.0 exactly when shadows are off)
+    float keyVis = ccKeyShadow(vWorldPos, N, dirs[0]);
     for (int i = 0; i < 3; ++i) {
         vec3 L = dirs[i];
         vec3 H = normalize(L + V);
@@ -176,7 +180,7 @@ void main() {
 
         vec3 specTerm = (uRenderMode == 8) ? vec3(0.0)
                       : (specSharp * 0.80 + specBroad * (0.34 + 0.98 * tearMeniscus)) * mix(0.68, 1.48, irisMask) * uEyeParamsA.w;
-        Lo += (diffuse + specTerm) * cols[i];
+        Lo += (diffuse + specTerm) * (cols[i] * (i == 0 ? keyVis : 1.0));
     }
 
     float hemi = 0.5 * N.y + 0.5;
@@ -185,6 +189,6 @@ void main() {
     vec3 color = ambient + Lo * ao;
     color = ACESFilm(color);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
-    FragColor = vec4(mix(s1, sqrt(s1), 0.157), 1.0);
+    FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : mix(s1, sqrt(s1), 0.157), 1.0);
 }
 

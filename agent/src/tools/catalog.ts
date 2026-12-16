@@ -936,6 +936,59 @@ const renderTools: ToolDef[] = [
     run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.quality", { name: a.quality }); await ctx.studio.idle(60000); return ok(`quality ${a.quality}`, ctx, "command"); }),
   }),
   defineTool({
+    name: "render.features", risk: "read", scopes: ["*"],
+    description: "Read the renderer's lighting features: key-light shadow map (resolution, mm per texel, last GPU ms, VRAM), skin model, output encoding.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.features", {});
+      const s = r.shadows ?? {};
+      return ok(`shadows ${s.enabled ? `on ${s.resolution}px ${Number(s.last_texel_mm).toFixed(3)} mm/texel ${Number(s.last_gpu_ms).toFixed(2)} ms GPU` : "off"}, skin ${r.skin?.model}, output ${r.colour?.output}`, ctx, "read", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "render.set_shadows", risk: "edit", scopes: ["Scene"],
+    description: "Key-light shadow map (PCSS soft shadows on face, eyes, body and garments). light_size = tan of the key's angular half-size (bigger = softer); max_penumbra_mm bounds the softest edge.",
+    schema: z.object({
+      enabled: z.boolean().optional(),
+      resolution: z.union([z.literal(1024), z.literal(2048), z.literal(4096)]).optional(),
+      light_size: z.number().min(0).max(0.5).optional(),
+      strength: z.number().min(0).max(1).optional(),
+      max_penumbra_mm: z.number().min(0.5).max(10).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.shadows", a);
+      const s = r.shadows ?? {};
+      return ok(`shadows ${s.enabled ? "on" : "off"} ${s.resolution}px light_size ${s.light_size} strength ${s.strength}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "render.set_skin_model", risk: "edit", scopes: ["Scene"],
+    description: "Skin diffuse model: preintegrated (d'Eon-Luebke profile LUT, curvature-aware) or legacy (wrap). penumbra_scatter = red bleed into shadow edges (0 = grey).",
+    schema: z.object({ model: z.enum(["preintegrated", "legacy"]).optional(), penumbra_scatter: z.number().min(0).max(2).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.skin_model", a);
+      return ok(`skin ${r.skin?.model} penumbra_scatter ${r.skin?.penumbra_scatter}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "render.set_colour_output", risk: "edit", scopes: ["Scene"],
+    description: "Display encoding for every character shader: srgb (exact IEC sRGB, one curve for face/eyes/body/garments) or legacy (per-shader curves).",
+    schema: z.object({ output: z.enum(["srgb", "legacy"]) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.colour", a);
+      return ok(`output ${r.colour?.output}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "render.rotate_light_rig", risk: "edit", scopes: ["Scene"],
+    description: "Rotate the whole key/fill/rim rig about the vertical axis (degrees; 180 = back light).",
+    schema: z.object({ yaw_deg: z.number().min(-180).max(180) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.light_rig", a);
+      return ok(`light rig yaw ${r.yaw_deg}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
     name: "render.capture", risk: "read", scopes: ["*"],
     description: "Capture the viewport (or full editor) as PNG exactly as rendered. Returns the file path.",
     schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), region: z.enum(["viewport", "full"]).default("viewport") }),
