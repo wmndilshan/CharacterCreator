@@ -673,6 +673,8 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
             if (F.shadow.enabled) {
                 studioSlider("Light size", &F.shadow.lightSize, 0.0f, 0.5f, 0.10f, "%.2f", nullptr, ctx.fontMono);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Angular half-size of the key light (tan): larger = softer, wider penumbrae");
+                studioSlider("Max penumbra (mm)", &F.shadow.maxPenumbraMm, 0.5f, 10.0f, 3.0f, "%.1f", nullptr, ctx.fontMono);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Widest shadow-edge radius in world space; bounds the soft-shadow filter");
                 studioSlider("Shadow strength", &F.shadow.strength, 0.0f, 1.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
                 ImGui::TextDisabled("%d px map, %.2f mm/texel, %.2f ms GPU", F.allocatedRes, F.fit.texelWorld * 1000.0f, F.lastShadowGpuMs);
             }

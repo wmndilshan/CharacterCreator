@@ -266,6 +266,7 @@ void bindLightingUniforms(GLuint program) {
         glUniform1f(loc("uShadowLightSize"), F.shadow.lightSize);
         glUniform1f(loc("uShadowStrength"), F.shadow.strength);
         glUniform1f(loc("uShadowMaxPenumbra"), F.shadow.maxPenumbraTexels);
+        glUniform1f(loc("uShadowMaxPenumbraMm"), F.shadow.maxPenumbraMm);
         glUniform1f(loc("uShadowRes"), float(F.allocatedRes));
     }
     glUniform1i(loc("uOutputSrgb"), (F.ready && F.colour.exactSrgb) ? 1 : 0);

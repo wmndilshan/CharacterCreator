@@ -14,7 +14,8 @@ uniform float uShadowTexel;        // metres per shadow texel
 uniform float uShadowDepthRange;   // metres spanned by light-space depth 0..1
 uniform float uShadowLightSize;
 uniform float uShadowStrength;
-uniform float uShadowMaxPenumbra;  // texels
+uniform float uShadowMaxPenumbra;  // texels: kernel ceiling
+uniform float uShadowMaxPenumbraMm; // widest penumbra radius in world space (mm)
 uniform float uShadowRes;
 uniform int uSkinModel;
 uniform sampler2D uSkinLut;
@@ -51,8 +52,11 @@ float ccKeyShadow(vec3 P, vec3 Ng, vec3 L) {
     float a = ccIGN(gl_FragCoord.xy) * 6.2831853;
     mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a));
     float texel = 1.0 / uShadowRes;
+    // widest penumbra in world space (the map's texels shrink with a close-up framing, so a texel cap would make the
+    // same shadow sharper in a close-up than in a wide shot), bounded by the 16-tap kernel's texel ceiling
+    float maxPen = clamp(uShadowMaxPenumbraMm * 0.001 / max(uShadowTexel, 1e-6), 1.0, max(uShadowMaxPenumbra, 1.0));
     // blocker search over the widest penumbra allowed
-    float searchR = 0.5 * uShadowMaxPenumbra * texel;
+    float searchR = 0.5 * maxPen * texel;
     float blk = 0.0, nb = 0.0;
     for (int i = 0; i < 16; ++i) {
         float d = texture(uShadowDepth, s.xy + R * kCcPoisson[i] * searchR).r;
@@ -61,7 +65,7 @@ float ccKeyShadow(vec3 P, vec3 Ng, vec3 L) {
     if (nb < 0.5) return 1.0;
     blk /= nb;
     float dz = max(s.z - blk, 0.0) * uShadowDepthRange;                          // metres, receiver to blocker
-    float pen = clamp(dz * uShadowLightSize / max(uShadowTexel, 1e-6), 1.0, uShadowMaxPenumbra);
+    float pen = clamp(dz * uShadowLightSize / max(uShadowTexel, 1e-6), 1.0, maxPen);
     float vis = 0.0;
     for (int i = 0; i < 16; ++i) vis += texture(uShadowMap, vec3(s.xy + R * kCcPoisson[i] * (pen * texel), s.z));
     return mix(1.0, vis * (1.0 / 16.0), uShadowStrength);

@@ -22,7 +22,8 @@ struct ShadowSettings {
     int resolution = 2048;       // texels per side
     float lightSize = 0.10f;     // tan of the key light's angular half-size (a ~0.3 m softbox at 1.5 m)
     float strength = 1.0f;       // 1 = physically full occlusion of the key light
-    float maxPenumbraTexels = 24.0f;
+    float maxPenumbraMm = 3.0f;      // widest penumbra radius in world space, so close-ups and wide shots soften alike
+    float maxPenumbraTexels = 64.0f; // kernel ceiling: the 16-tap filter undersamples beyond this
 };
 
 struct SkinSettings {

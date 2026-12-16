@@ -17,7 +17,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(__file__))
 import cc_testenv
 from bridge_client import BridgeError
-from render_matrix import launch, VIEWS
+from render_matrix import launch, VIEWS, hide_feature_handles
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_EXE = os.path.join(ROOT, "build", "windows-mingw-release", "bin", "character-creator-baseline-d52e2b1.exe")
@@ -54,17 +54,21 @@ def main():
         b.call("session.open", client="render_features", lock_input=True)
         b.call("studio.wait_for_idle", timeout_ms=300000)
         gpu = b.call("studio.gpu")["gpu"]
+        hide_feature_handles(b)
         check("GPU context", "PASS" if "NVIDIA" in str(gpu.get("vendor", "")) + str(gpu.get("renderer", "")) else "FAIL",
               f"{gpu.get('renderer')} / {gpu.get('version')}")
         b.call("cmd.apply", op="render.quality", args={"name": "Still capture"})
         f = b.call("cmd.apply", op="render.features", args={})
         check("features available", "PASS" if f.get("available") else "FAIL", f.get("error"))
         check("still tier uses a 4096 shadow map", "PASS" if f["shadows"]["resolution"] == 4096 else "FAIL", f["shadows"]["resolution"])
+        check("penumbra cap is in world space", "PASS" if abs(f["shadows"].get("max_penumbra_mm", 0) - 3.0) < 1e-3 else "FAIL",
+              f"max_penumbra_mm {f['shadows'].get('max_penumbra_mm')}, kernel ceiling {f['shadows'].get('max_penumbra_texels')} texels")
         T = b.call("cmd.camera", view="face")["camera"]["target"]
 
         # argument validation: rejected, state unchanged
         for args, op in [({"resolution": 3000}, "render.shadows"), ({"light_size": 2.0}, "render.shadows"),
-                         ({"strength": -1}, "render.shadows"), ({"model": "glowing"}, "render.skin_model"),
+                         ({"strength": -1}, "render.shadows"), ({"max_penumbra_mm": 50}, "render.shadows"),
+                         ({"model": "glowing"}, "render.skin_model"),
                          ({"penumbra_scatter": 9}, "render.skin_model")]:
             try:
                 b.call("cmd.apply", op=op, args=args)
@@ -94,6 +98,7 @@ def main():
             try:
                 bb.call("session.open", client="render_features", lock_input=True)
                 bb.call("studio.wait_for_idle", timeout_ms=300000)
+                hide_feature_handles(bb)
                 bb.call("cmd.apply", op="render.quality", args={"name": "Still capture"})
                 bb.call("cmd.camera", view="face")
                 for v in views:

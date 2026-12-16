@@ -1453,6 +1453,11 @@
                                 if (!(st >= 0.0f && st <= 1.0f)) { bad("INVALID_ARGUMENTS", "strength must be in [0, 1]"); return; }
                                 F.shadow.strength = st;
                             }
+                            if (v.contains("max_penumbra_mm")) {
+                                const float mp = v["max_penumbra_mm"].get<float>();
+                                if (!(mp >= 0.5f && mp <= 10.0f)) { bad("INVALID_ARGUMENTS", "max_penumbra_mm must be in [0.5, 10]"); return; }
+                                F.shadow.maxPenumbraMm = mp;
+                            }
                         } else if (op == "render.colour") {
                             if (v.contains("output")) {
                                 const std::string o = v["output"].get<std::string>();
@@ -1477,7 +1482,8 @@
                         res["available"] = F.ready;
                         if (!F.error.empty()) res["error"] = F.error;
                         res["shadows"] = {{"enabled", F.shadow.enabled}, {"resolution", F.shadow.resolution}, {"light_size", F.shadow.lightSize},
-                                          {"strength", F.shadow.strength}, {"max_penumbra_texels", F.shadow.maxPenumbraTexels},
+                                          {"strength", F.shadow.strength}, {"max_penumbra_mm", F.shadow.maxPenumbraMm},
+                                          {"max_penumbra_texels", F.shadow.maxPenumbraTexels},
                                           {"last_texel_mm", F.fit.texelWorld * 1000.0f}, {"last_gpu_ms", F.lastShadowGpuMs},
                                           {"last_cpu_ms", F.lastShadowCpuMs}, {"passes", F.shadowPasses}, {"caster_draws", F.casterDraws},
                                           {"memory_mb", double(F.allocatedRes) * F.allocatedRes * 4.0 / (1024.0 * 1024.0)}};
