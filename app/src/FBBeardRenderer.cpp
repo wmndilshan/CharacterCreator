@@ -1,4 +1,5 @@
 #include "FBBeardRenderer.hpp"
+#include "fbhair/Melanin.hpp"
 
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
@@ -486,7 +487,7 @@ void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const 
         sh_.setVec3("uSigma", sigma);
         glDrawElements(GL_TRIANGLE_STRIP, n * per, GL_UNSIGNED_INT, (void*)(size_t(first) * size_t(per) * sizeof(uint32_t)));
     };
-    const glm::vec3 sigma = p.eumelanin * glm::vec3(0.419f, 0.697f, 1.370f) + p.pheomelanin * glm::vec3(0.187f, 0.400f, 1.050f);
+    const glm::vec3 sigma = fbh::melaninSigma(p.eumelanin, p.pheomelanin);
     const float L = p.lengthMm;
     // 1) skin shadow: short hair below and at the skin darkens it (the blue-grey "five o'clock shadow"); wide, faint
     //    strokes of the dark hairs, fading out for longer beards whose hair covers the skin itself

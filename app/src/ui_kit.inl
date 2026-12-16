@@ -150,13 +150,13 @@ static bool listRow(const char* icon, const char* label, bool selected, const ch
 
 
 // ------------------------------------------------------------------ colour controls (Phase 20)
-// Approximate rendered colour of a hair fibre from its melanin (absorption: eumelanin / pheomelanin spectra after d'Eon et
-// al. 2011, single pass through ~2 fibre diameters) - used for the picker field and swatches, not by the renderer.
+// Rendered colour of a hair fibre from its melanin: the same albedo the strand shader starts from (fbhair/Melanin.hpp),
+// so the picker field and swatches show what the viewport will render.
 static ImVec4 melaninColor(float eu, float pheo, float gray = 0.0f) {
-    const float a[3] = {0.419f * eu + 0.187f * pheo, 0.697f * eu + 0.400f * pheo, 1.370f * eu + 1.050f * pheo};
+    const glm::vec3 alb = fbh::melaninAlbedo(eu, pheo);
     float c[3];
     for (int k = 0; k < 3; ++k) {
-        const float lin = std::exp(-a[k] * 0.55f);
+        const float lin = alb[k];
         c[k] = std::pow(std::clamp(lin * (1.0f - gray) + 0.78f * gray, 0.0f, 1.0f), 1.0f / 2.2f);
     }
     return ImVec4(c[0], c[1], c[2], 1.0f);

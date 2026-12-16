@@ -1,4 +1,5 @@
 #include "FBBrowRenderer.hpp"
+#include "fbhair/Melanin.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
@@ -325,8 +326,7 @@ void FBBrowRenderer::draw(const glm::mat4& model, const glm::mat4& view, const g
     sh_.setFloat("uAmbient", lights.ambient);
 
     // Melanin absorption per unit diameter + optional manual tint blend
-    glm::vec3 sigma = params.eumelanin * glm::vec3(0.419f, 0.697f, 1.370f)
-                    + params.pheomelanin * glm::vec3(0.187f, 0.400f, 1.050f);
+    glm::vec3 sigma = fbh::melaninSigma(params.eumelanin, params.pheomelanin);
     sh_.setVec3("uSigma", sigma);
     sh_.setVec3("uTintColor", params.tintColor);
     sh_.setFloat("uTintMix", params.tintMix);

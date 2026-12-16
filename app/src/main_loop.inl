@@ -581,7 +581,7 @@
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
-    constexpr const char* kPreviewRendererVer = "p20.preview.5";
+    constexpr const char* kPreviewRendererVer = "p20.preview.6";   // 6: perceptual melanin absorption (fbhair/Melanin.hpp)
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
     auto headSig = [&]() {

@@ -1,4 +1,5 @@
 #include "CharacterCreatorUI.hpp"
+#include "fbhair/Melanin.hpp"
 #include "WearablesEngine.hpp"
 #include "body/skin_spectral.hpp"
 #include "UiProbe.hpp"

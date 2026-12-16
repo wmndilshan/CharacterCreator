@@ -15,6 +15,7 @@
 
 #include "HeadModel.hpp"
 #include "StyleSpec.hpp"
+#include "Melanin.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -136,10 +137,7 @@ inline glm::vec3 safeNorm(const glm::vec3& v, const glm::vec3& fb = glm::vec3(0,
     return l > 1e-8f ? v / l : fb;
 }
 
-// Melanin absorption (d'Eon et al. 2011 / Chiang et al. 2016), per unit fibre diameter.
-inline glm::vec3 melaninSigma(float eu, float pheo) {
-    return eu * glm::vec3(0.419f, 0.697f, 1.37f) + pheo * glm::vec3(0.187f, 0.4f, 1.05f);
-}
+// melaninSigma(eu, pheo): Melanin.hpp (shared with the beard, brows and the colour swatches)
 
 inline std::vector<glm::vec3> resampleByArc(const std::vector<glm::vec3>& in, int n) {
     std::vector<glm::vec3> out;
