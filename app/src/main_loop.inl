@@ -2067,6 +2067,7 @@
                 if (ccCtx.dirtyBrows) {
                     browRenderer.rebuildAndUpload(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.browParams);
                 }
+                if (gPhotoHairVisibleRequest >= 0) { istate.showHair = gPhotoHairVisibleRequest == 1; gPhotoHairVisibleRequest = -1; }
                 // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
                 beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false);
             } else {

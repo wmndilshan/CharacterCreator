@@ -117,31 +117,48 @@ def front_metrics(parse: np.ndarray, P: np.ndarray, bgr=None) -> dict:
 
 
 def hair_init(hp: dict) -> dict | None:
-    """Starting groom for SHORT hair from the photo measurements (long styles keep the existing style hint path).
-    Short = hair ends near the ear in the side views (nape_low < 0.22 of the skin box) and no long back mass. The
-    numbers are a prior; tools/appearance_fit.py / hair.fit_silhouette refine them against renders."""
+    """Starting groom from the photo measurements, for any length (bald photos: None, the caller hides the hair).
+
+    Length class from the side views: the lowest hair below the ear bottom over the skin-box height (nape_low)
+      short  < 0.22  (hair ends near the ear: S1, S7)
+      medium < 0.45  (jaw / chin length: S2, S3)
+      long   >= 0.45 (S4, S5)
+    Curl from the orientation coherence of the hair texture, fringe from a forehead covered by hair (hairline_h <
+    0.30 IOD), crown volume from the top width. The base style is a parameter set chosen by class and curl; every
+    measured field then overrides it. The numbers are a prior: the appearance fit refines them against renders."""
     f = hp.get("front") or {}
-    sides = [hp[k] for k in ("left", "right") if isinstance(hp.get(k), dict) and not hp[k].get("bald")]
+    sides = [hp[k] for k in ("left", "right") if isinstance(hp.get(k), dict) and not hp[k].get("bald") and hp[k]]
     if f.get("bald") or not sides or f.get("hairline_h") is None:
         return None
-    nape = np.mean([s["nape_low"] for s in sides if s.get("nape_low") is not None] or [1.0])
-    back = np.mean([s["back_ext"] for s in sides if s.get("back_ext") is not None] or [1.0])
-    top = np.mean([s["top_ext"] for s in sides if s.get("top_ext") is not None] or [0.3])
-    if not (nape < 0.22 and back < 0.8):
-        return None
+    nape = float(np.mean([s["nape_low"] for s in sides if s.get("nape_low") is not None] or [0.5]))
+    back = float(np.mean([s["back_ext"] for s in sides if s.get("back_ext") is not None] or [0.7]))
+    top = float(np.mean([s["top_ext"] for s in sides if s.get("top_ext") is not None] or [0.3]))
     coh = f.get("curl_coherence")
     curl = float(np.clip((0.85 - coh) / 0.30, 0.0, 1.0)) if coh is not None else 0.0
-    fields = {
-        "lengthTopCm": round(float(np.clip(2.0 + 12.0 * top, 2.0, 14.0)), 2),
-        "lengthSideCm": 2.0, "lengthBackCm": 2.5, "taper": 0.5, "taperHeightDeg": 10.0,
-        "crownVolume": round(float(1.0 + np.clip((f.get("width_top", 1.0) - 1.0) / 0.4, -0.5, 0.5)), 2),
-        "sideVolume": 0.5,
-        "curlPattern": round(1.0 + 2.3 * curl, 2),
-        "shortCurlDamping": round(0.8 * curl, 2),
-    }
-    return {"base_style": "curly_top" if curl > 0.6 else "side_part", "fields": fields,
-            "evidence": {"nape_low": round(float(nape), 3), "back_ext": round(float(back), 3), "top_ext": round(float(top), 3),
-                         "curl_coherence": coh, "curl": round(curl, 3)}}
+    fringe = f["hairline_h"] < 0.30
+    vol = float(np.clip((f.get("width_top", 1.0) - 1.0) / 0.4, -0.5, 0.5))
+    cls = "short" if (nape < 0.22 and back < 0.8) else "medium" if nape < 0.45 else "long"
+    if cls == "short":
+        base = "curly_top" if curl > 0.6 else "side_part"
+        fields = {"lengthTopCm": round(float(np.clip(2.0 + 12.0 * top, 2.0, 14.0)), 2),
+                  "lengthSideCm": 2.0, "lengthBackCm": 2.5, "taper": 0.5, "taperHeightDeg": 10.0,
+                  "crownVolume": round(1.0 + vol, 2), "sideVolume": 0.5, "shortCurlDamping": round(0.8 * curl, 2)}
+    elif cls == "medium":
+        base = "bob_bangs"
+        side = float(np.clip(16.0 + 40.0 * (nape - 0.22), 16.0, 30.0))
+        fields = {"lengthTopCm": round(side * 1.05, 2), "lengthSideCm": round(side, 2), "lengthBackCm": round(side, 2),
+                  "bulk": round(float(np.clip(0.45 + vol, 0.15, 0.9)), 2)}
+    else:
+        base = "long_curly" if curl > 0.6 else "long_straight_layered"
+        side = float(np.clip(30.0 + 40.0 * (nape - 0.45), 30.0, 55.0))
+        fields = {"lengthTopCm": round(side * 0.95, 2), "lengthSideCm": round(side, 2), "lengthBackCm": round(side * 1.08, 2)}
+    fields["curlPattern"] = round(1.0 + 2.3 * curl, 2)
+    fields["bangsLengthCm"] = 8.0 if fringe and cls != "short" else 0.0
+    if fringe and cls != "short":
+        fields["bangsWidth"] = 0.75
+    return {"class": cls, "base_style": base, "fields": fields,
+            "evidence": {"nape_low": round(nape, 3), "back_ext": round(back, 3), "top_ext": round(top, 3),
+                         "curl_coherence": coh, "curl": round(curl, 3), "fringe": bool(fringe), "hairline_h": f["hairline_h"]}}
 
 
 def side_metrics(parse: np.ndarray) -> dict:

@@ -2,23 +2,34 @@
 // Only a confident hairstyle hint from the photos replaces the current style: the old code forced 'wavy_shoulder' /
 // 'pixie_short' by gender, which turned a tied ponytail into long loose hair. Colour is applied after the preset (a preset
 // carries its own colour): the base tone and the highlight strands measured over every parsed hair pixel of every view.
+// A bald photo (hair_photo.front.bald) hides the hair the way hair.set_bald does; a photo with hair shows it again.
+// Set here, consumed by the main loop where the interaction state lives (-1 = no request).
+static int gPhotoHairVisibleRequest = -1;
+
 static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
+    if (jm.contains("hair_photo") && jm["hair_photo"].is_object() && jm["hair_photo"].contains("front") && jm["hair_photo"]["front"].is_object())
+        gPhotoHairVisibleRequest = jm["hair_photo"]["front"].value("bald", false) ? 0 : 1;
     gResearch.browParams.eumelanin = jm.value("brow_eumelanin", gResearch.browParams.eumelanin);
     gResearch.browParams.thickness = jm.value("brow_thickness", gResearch.browParams.thickness);   // measured on the parsed brows
     gResearch.browParams.density = jm.value("brow_density", gResearch.browParams.density);
     if (!gFBH) return;
+    // Hairstyle from the photo measurements (pipeline/hair_analysis.py hair_init): length class from the side views,
+    // a base parameter set chosen by class and curl, then every measured region field. The side-silhouette style
+    // hint (appearance_hints) only wins for long hair, where it can see a tie the class cannot; a short or
+    // medium measurement rules out a hanging tail. The appearance fit refines either against renders.
     const std::string hint = jm.value("hair_style_hint", std::string());
-    if (!hint.empty()) gFBH->applyPreset(hint);
-    // short hair measured on the photos (pipeline/hair_analysis.py hair_init): a short base style chosen by the curl
-    // measurement, then the measured region fields (lengths, taper, crown / side volume, curl). Long hair keeps the
-    // style-hint path above; the hairstyle fit refines either against renders.
-    else if (jm.contains("hair_photo") && jm["hair_photo"].is_object() && jm["hair_photo"].contains("init") && jm["hair_photo"]["init"].is_object()) {
-        const auto& init = jm["hair_photo"]["init"];
-        const std::string base = init.value("base_style", std::string());
+    const nlohmann::json* init = nullptr;
+    if (jm.contains("hair_photo") && jm["hair_photo"].is_object() && jm["hair_photo"].contains("init") && jm["hair_photo"]["init"].is_object())
+        init = &jm["hair_photo"]["init"];
+    const std::string cls = init ? init->value("class", std::string()) : std::string();
+    if (!hint.empty() && (!init || cls == "long")) {
+        gFBH->applyPreset(hint);
+    } else if (init) {
+        const std::string base = init->value("base_style", std::string());
         if (!base.empty()) gFBH->applyPreset(base);
-        if (init.contains("fields") && init["fields"].is_object()) {
+        if (init->contains("fields") && (*init)["fields"].is_object()) {
             nlohmann::json spec = gFBH->spec;
-            for (const auto& [k, v] : init["fields"].items())
+            for (const auto& [k, v] : (*init)["fields"].items())
                 if (v.is_number() && spec.contains(k)) spec[k] = v;
             gFBH->spec = spec.get<fbh::StyleSpec>();
         }
