@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <set>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <array>
 #include <cctype>
@@ -781,9 +782,15 @@ static bool studioTabBtn(const char* label, bool active, ImVec2 sz, ImFont* font
     return hit;
 }
 
+// set right before drawing a card: paints its picture while it has no texture (a drawing of the item instead of the
+// first letters of its name); consumed and cleared by studioAssetCard
+static std::function<void(ImDrawList*, ImVec2, float)> gCardPainter;
+static void paintHairPresetCard(ImDrawList* d, ImVec2 o, float s, const char* presetId);   // hair_ui.inl
+
 static bool studioAssetCard(int id, GLuint tex, const char* title, const char* subtitle,
                             bool selected, float cardW, glm::vec3 fallbackTint = glm::vec3(0.24f, 0.28f, 0.36f)) {
     ImGui::PushID(id);
+    struct ClearPainter { ~ClearPainter() { gCardPainter = nullptr; } } clearPainter;
     const float pad = 5.0f;
     const float imgSz = std::max(44.0f, cardW - 2.0f * pad);
     const float footerH = 26.0f;
@@ -804,6 +811,8 @@ static bool studioAssetCard(int id, GLuint tex, const char* title, const char* s
         dl->AddImageRounded(reinterpret_cast<void*>(static_cast<uintptr_t>(tex)),
                             imgMin, imgMax, ImVec2(0, 0), ImVec2(1, 1),
                             IM_COL32(255, 255, 255, 255), 4.0f);
+    } else if (gCardPainter) {
+        gCardPainter(dl, imgMin, imgSz);
     } else {
         ImU32 fc = IM_COL32(int(fallbackTint.x * 255), int(fallbackTint.y * 255), int(fallbackTint.z * 255), 255);
         dl->AddRectFilled(imgMin, imgMax, fc, 4.0f);
@@ -849,7 +858,8 @@ static GLuint previewTexOf(CharacterCreatorContext& ctx, const std::string& slot
     return t;
 }
 static bool previewCard(CharacterCreatorContext& ctx, int id, const std::string& slot, GLuint fallback, const char* title, const char* subtitle,
-                        bool selected, float cardW, bool queue, const std::vector<std::string>& extraSlots = {}, const char* badge = nullptr) {
+                        bool selected, float cardW, bool queue, const std::vector<std::string>& extraSlots = {}, const char* badge = nullptr,
+                        bool pendingBadge = true) {
     bool stale = false;
     GLuint tex = previewTexOf(ctx, slot, queue, &stale);
     const bool rendered = tex != 0;
@@ -857,7 +867,7 @@ static bool previewCard(CharacterCreatorContext& ctx, int id, const std::string&
     const bool hit = studioAssetCard(id, tex, title, nullptr, selected, cardW);
     const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
     ImDrawList* d = ImGui::GetWindowDrawList();
-    if (stale) {   // pending / outdated render: small loader badge in the corner
+    if (stale && (rendered || pendingBadge)) {   // render pending or outdated: small loader badge in the corner
         d->AddCircleFilled(ImVec2(r1.x - 13.0f, r0.y + 13.0f), 9.0f, IM_COL32(23, 25, 29, 220));
         d->AddText(ImVec2(r1.x - 19.0f, r0.y + 5.0f), rendered ? kU32Warn : kU32TextMuted, fbicon::kLoader);
     }
@@ -900,7 +910,16 @@ struct HairCatalogItem {
     const char* label;
     int category; // 1=Short, 2=Medium, 3=Long, 4=Updo
 };
-static constexpr std::array<HairCatalogItem, 13> kHairCatalog{{
+static constexpr std::array<HairCatalogItem, 22> kHairCatalog{{
+    {"buzz_cut",              "Buzz Cut",          1},
+    {"crew_cut",              "Crew Cut",          1},
+    {"textured_crop",         "Textured Crop",     1},
+    {"side_part",             "Side Part",         1},
+    {"slick_back",            "Slick Back",        1},
+    {"undercut",              "Undercut",          1},
+    {"curly_top",             "Curly Top",         1},
+    {"medium_flow",           "Mid-Length Flow",   2},
+    {"man_bun",               "Man Bun",           4},
     {"bob_bangs",             "French Bob",        2},
     {"ponytail_low",          "Low Ponytail",      3},
     {"wavy_shoulder",         "Wavy Lob",          2},
@@ -2206,7 +2225,7 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                         bool any = false, st = false;
                         for (const auto& h : kHairCatalog)
                             if ((ui.hairCategory == 0 || h.category == ui.hairCategory) && !previewTexOf(ctx, std::string("hair/") + h.id + "/primary", false, &st)) { any = true; break; }
-                        if (any) ImGui::TextColored(kColTextDisabled, "Style pictures of this character appear after rendering");
+                        if (any) ImGui::TextColored(kColTextDisabled, "Drawings show each style; render to see them on this character");
                     }
                 }
                 for (size_t i = 0; i < kHairCatalog.size(); ++i) {
@@ -2219,8 +2238,9 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     // no stock thumbnail: those were rendered on a scanned subject, not on this character
                     bool sel = ctx.studio && (ctx.studio->spec.name == h.id);
                     const std::string hs = std::string("hair/") + h.id + "/";
+                    gCardPainter = [hid = h.id](ImDrawList* d, ImVec2 o, float s) { paintHairPresetCard(d, o, s, hid); };
                     if (previewCard(ctx, 200 + int(i), hs + "primary", 0, h.label, "Rendered on this character (front / side / rear below)", sel, cardW,
-                                    false, {hs + "front", hs + "side", hs + "rear"})) {
+                                    false, {hs + "front", hs + "side", hs + "rear"}, nullptr, ctx.previewHairBatch)) {
                         ui.compareOriginal = false;
                         if (ctx.studio && ctx.studio->applyPreset(h.id)) {
                             ctx.studio->requestRegenerate();
