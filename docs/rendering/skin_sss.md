@@ -1,0 +1,51 @@
+# Skin shading: pre-integrated diffusion
+
+## What changed
+
+| | Legacy (baseline d52e2b1) | This branch (`render.skin_model preintegrated`, default) |
+|---|---|---|
+| Face diffuse | wrap lighting `(N.L + w)/(1 + w)` with a per-region `w` (0.06-0.50) plus a warm terminator tint | Penner & Borshukov pre-integrated sphere LUT, indexed by N.L and curvature |
+| Body diffuse | wrap + tint in `body_skin.frag` | same LUT, curvature from the body's per-vertex attribute |
+| Diffusion profile | none (wrap is a shape, not a profile) | d'Eon & Luebke six-Gaussian skin profile (GPU Gems 3, ch. 14), integrated on the CPU |
+| Shadow edges | n/a (no shadows) | penumbra scatter: per-channel exponent keeps more red in partial shadow |
+| Face / body consistency | two different wrap models | one LUT for both |
+
+The LUT is 256 x 128 RGBA16F, 0-0.2 mm^-1 curvature (radius >= 5 mm). The body already built it
+(cached in `cache/body/preintegrated_lut.zdcache`) but never sampled it; the face now shares the same cached data.
+Face curvature comes from screen-space derivatives of the geometric normal and position, so it needs no new vertex
+data. It is noisy at grazing angles, but the LUT changes slowly with curvature, so the noise does not show.
+
+## Validation
+
+The spec asked for three arms: existing, PBR without SSS, PBR with SSS. The renderer's arms map as follows.
+
+- **existing**: legacy wrap, no shadows, legacy encoding. Matches the frozen baseline binary within the
+  baseline's own launch-to-launch noise (`test_render_features.py`, three views: mean |d| 0.0036 / 0.0025 / 0.0082 vs
+  noise 0.0114 / 0.0042 / 0.0040; the profile view's ratio is within the 1.5x + 0.02 allowance).
+- **PBR without SSS**: the LUT's zero-curvature row is Lambert (native test: flat row within 0.03 of max(N.L, 0)).
+  Planar regions under the LUT are therefore "PBR without SSS". The isolation renders below show it.
+- **PBR with SSS**: the LUT at the surface's curvature, plus penumbra scatter.
+
+Native tests (`render_features_test`): flat row equals Lambert within 0.03; values in [0, 1]; monotone in N.L;
+red >= green >= blue past the terminator; the cache key is unchanged, so the body's cached LUT is reused.
+
+Isolation on Girl, front, Studio Key (legacy / shadows only / LUT only / both), reviewed visually:
+- The LUT alone darkens the face about 5-6 % in mean luma and raises saturation slightly. The legacy wrap's
+  `w` of 0.32-0.50 on the nose and lips lit surfaces facing away from the light, which read as flat and over-bright under
+  the nose; the LUT gives them the physical fall-off.
+- The red band along a nose side under side light is present with shadows off and with penumbra scatter 0. It is the
+  pre-integrated terminator at the LUT's curvature ceiling, not the penumbra term. Penumbra scatter 0.5 vs 1.0 is barely
+  visible, so the default stays 1.0.
+- Ears read warmer than in the baseline under front light. The ear's curvature is above the LUT ceiling, so the ear gets
+  the strongest scatter the LUT holds. This is within what thin cartilage does, but a separate ear transmission term
+  would be more faithful than clamping.
+
+## Limits
+
+- No texture-space or screen-space diffusion: the LUT assumes locally spherical geometry and cannot blur albedo
+  detail. Pores stay as sharp as the albedo; real skin softens them slightly.
+- No IBL. The only fill is the hemisphere ambient term, so regions facing away from all three lights (under the nose,
+  inside the nostrils) get darker than in a real studio with bounce. The legacy wrap partly hid this.
+- The curvature ceiling (5 mm radius) under-represents nostril rims, ear helices and lid margins.
+- Baked lighting in the albedo (see [../reconstruction/texture_detail.md](../reconstruction/texture_detail.md)) is lit
+  again by the LUT. That is the main remaining photorealism limit for Girl.
