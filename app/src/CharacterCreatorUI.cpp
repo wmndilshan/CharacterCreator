@@ -14,6 +14,7 @@
 #include "cc/assets/AssetResolver.hpp"
 #include "cc/platform/Platform.hpp"
 #include "cc/platform/ProjectPaths.hpp"
+#include "cc/rendering/RenderFeatures.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"   // ImRect (animation editors)

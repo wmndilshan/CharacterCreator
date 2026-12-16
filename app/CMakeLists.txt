@@ -110,6 +110,7 @@ add_executable(character_creator
     src/body/skin_assets.cpp
     src/body/skin_spectral.cpp
     src/rendering/GpuInfo.cpp
+    src/rendering/RenderFeatures.cpp
     src/perf/AllocCounter.cpp
 )
 set_target_properties(character_creator PROPERTIES OUTPUT_NAME "character-creator")
@@ -263,6 +264,19 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME manual_groom COMMAND manual_groom_test)
     set_tests_properties(manual_groom PROPERTIES LABELS "unit" TIMEOUT 120)
+
+    # scene lighting features without GL: key-light shadow fitting / texel snapping, pre-integrated skin LUT physics
+    add_executable(render_features_test "${CC_ROOT}/tests/native/render_features_test.cpp" src/body/skin_assets.cpp)
+    target_include_directories(render_features_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/body" "${CC_CORE_INCLUDE}")
+    target_link_libraries(render_features_test PRIVATE cc::glm)
+    cc_link_openmp(render_features_test)
+    target_compile_options(render_features_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(render_features_test)
+    if(MINGW)
+        target_link_options(render_features_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME render_features COMMAND render_features_test)
+    set_tests_properties(render_features PROPERTIES LABELS "unit" TIMEOUT 120)
 
     # groom expression language: grammar, functions, context variables, determinism, errors, limits
     add_executable(groom_expr_test "${CC_ROOT}/tests/native/groom_expr_test.cpp")

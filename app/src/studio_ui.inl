@@ -643,6 +643,7 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
             if (ctx.studio) ctx.studio->setQuality(std::min(t, 2));
             if (ctx.body) ctx.body->fastShading = (t == 0);
             if (ctx.studioHD) *ctx.studioHD = (t >= 1);
+            cc::rendering::features().shadow.resolution = cc::rendering::shadowResolutionForTier(t);
             anyCommit = true;
         }
     }
@@ -662,6 +663,27 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
     if (ctx.rigYawDeg) studioSlider("Rig rotation", ctx.rigYawDeg, -180.0f, 180.0f, 0.0f, "%.0f\xc2\xb0", nullptr, ctx.fontMono);
     if (ctx.keyTint) ui20::colorProperty("Key colour", &ctx.keyTint->x);
     if (ctx.body) studioSlider("Body exposure", &ctx.body->look.exposure, 0.6f, 1.4f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+    studioSectionHeader("Shadows & Skin", ctx.fontBold);
+    {
+        auto& F = cc::rendering::features();
+        if (!F.ready) {
+            ImGui::TextDisabled("Unavailable: %s", F.error.c_str());
+        } else {
+            ImGui::Checkbox("Key-light shadows", &F.shadow.enabled);
+            if (F.shadow.enabled) {
+                studioSlider("Light size", &F.shadow.lightSize, 0.0f, 0.5f, 0.10f, "%.2f", nullptr, ctx.fontMono);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Angular half-size of the key light (tan): larger = softer, wider penumbrae");
+                studioSlider("Shadow strength", &F.shadow.strength, 0.0f, 1.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+                ImGui::TextDisabled("%d px map, %.2f mm/texel, %.2f ms GPU", F.allocatedRes, F.fit.texelWorld * 1000.0f, F.lastShadowGpuMs);
+            }
+            bool phys = F.skin.model == 1;
+            if (ImGui::Checkbox("Physical skin diffusion", &phys)) F.skin.model = phys ? 1 : 0;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pre-integrated scattering (d'Eon-Luebke skin profile) on face and body; off = legacy wrap shading");
+            if (phys) studioSlider("Penumbra scatter", &F.skin.penumbraScatter, 0.0f, 2.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+            ImGui::Checkbox("Exact sRGB output", &F.colour.exactSrgb);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("One sRGB encoding for face, eyes, body and garments (off = legacy per-shader curves)");
+        }
+    }
     studioSectionHeader("Backdrop & Stage", ctx.fontBold);
     {
         static const ui20::Seg kBgs[4] = {{nullptr, "Slate", "Dark slate", nullptr}, {nullptr, "Warm", "Warm portrait", nullptr},

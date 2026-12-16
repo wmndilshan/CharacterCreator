@@ -62,6 +62,7 @@
 #include "cc/platform/Platform.hpp"
 #include "cc/platform/ProjectPaths.hpp"
 #include "cc/rendering/GpuInfo.hpp"
+#include "cc/rendering/RenderFeatures.hpp"
 #include "cc/app/PipelineRunner.hpp"
 #include <condition_variable>
 #include <atomic>
@@ -516,6 +517,7 @@ void setCommonLightUniforms(
     sh.setVec3("uRimDir", dirFromAngles(160.0f + light.rigYawDeg, 24.0f));
     sh.setVec3("uRimColor", glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity);
     sh.setFloat("uAmbientStrength", light.ambientStrength);
+    cc::rendering::bindLightingUniforms(sh.id());   // key-light shadow map + skin diffusion LUT (cc_lighting.glsl)
 }
 
 void drawScene(
@@ -596,6 +598,27 @@ void drawScene(
     glm::mat4 proj = camera.projectionMatrix(aspect);
     glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(model)));
     glm::vec3 camPos = camera.position();
+    // key-light shadow map: head, body, garments and head accessories cast; every character material receives
+    // (cc::rendering::RenderFeatures). Lashes and the alpha scalp cap do not cast (their opacity is not in the depth
+    // map); hair shadows the skin through its own light volume.
+    if (cc::rendering::features().ready && cc::rendering::features().shadow.enabled && renderMode == 0 && gResearch.isolateMask == 0) {
+        const glm::vec3 keyDir = dirFromAngles(light.keyAzimuthDeg + light.rigYawDeg, light.keyElevationDeg);
+        const float radius = cc::rendering::shadowRadiusForFraming(camera.distance(), camera.fovDeg(), aspect);
+        cc::rendering::renderShadowPass(keyDir, camera.target(), radius, [&](const std::function<void(const glm::mat4&)>& setModel) {
+            if (showHead && gpuMesh.isUploaded()) {
+                setModel(model);
+                for (const auto& grp : meshData.drawGroups) {
+                    const bool oral = isOralMaterial(grp.materialName);
+                    if (isEyeMaterial(grp.materialName) || isLashMaterial(grp.materialName) || isScalpCapMaterial(grp.materialName) ||
+                        isHairTieMaterial(grp.materialName) || (oral && !showOral)) continue;
+                    gpuMesh.drawGroup(grp);
+                }
+            }
+            if (gBody && gBody->enabled && gBody->ready()) gBody->drawShadowCasters(setModel, model, showHead);
+        });
+    } else {
+        cc::rendering::invalidateShadow();
+    }
     // P10 X86: the hair base's opaque interior goes into the depth buffer first: head fragments it covers are never shaded
     if (showHair && gResearch.hairBsdfMode == 9 && gResearch.isolateMask == 0 && gFBH && gFBH->ready()) gFBH->drawDepthPrepass(view, proj);
     fbprof::mark("scalp_prepass");
@@ -1267,6 +1290,7 @@ void drawScene(
     }
 
     glDisable(GL_SCISSOR_TEST);
+    cc::rendering::invalidateShadow();
     auto t1 = std::chrono::high_resolution_clock::now();
     outDrawMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 }
@@ -3356,6 +3380,11 @@ int main(int argc, char** argv) {
               << " HairSegs=" << hairRenderer.segmentCount() << "\n";
 
     // ---- full body ----
+    {
+        std::string rferr;
+        if (!cc::rendering::initRenderFeatures(cfg.shaderDir, (finalRoot / "cache" / "body").string(), rferr))
+            std::cerr << "Render features (shadow map / skin LUT) unavailable: " << rferr << "\n";
+    }
     std::unique_ptr<fb::BodySystem> bodySystem;
     std::unique_ptr<fb::GarmentEngine> garmentEngine;   // declared after the body: destroyed (worker joined) first
     {

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 // full-body character. Authentic SMPL neutral body (ZD-ECN workspace export) posed by LBS plus either the SMPL pose
 // blendshapes or the production ZD-ECN correction network, displayed after one Loop subdivision level and shaded by
 // body_skin.frag (spectral chromophore albedo, pre-integrated SSS, rest-space micro-relief, body hair, apparel).
@@ -381,6 +382,9 @@ public:
     glm::vec3 regionCentroidWorld(int region) const;   // posed centroid of a region mask (preview framing)
     size_t displayVertexCount() const { return dispPos_.size() / 3; }
     void drawFloor(const glm::mat4& view, const glm::mat4& proj);
+    // key-light shadow pass (cc::rendering::renderShadowPass): body, visible garments and, with withHeadAcc, the head
+    // accessories (headModel). setModel switches to the depth program and sets each caster's model matrix.
+    void drawShadowCasters(const std::function<void(const glm::mat4&)>& setModel, const glm::mat4& headModel, bool withHeadAcc) const;
 
     // ---- stats ----
     double lastPoseMs = 0.0, lastSubdivMs = 0.0, lastUploadMs = 0.0, lastWeldMs = 0.0, lastShapeMs = 0.0;

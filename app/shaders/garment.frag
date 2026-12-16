@@ -34,6 +34,8 @@ uniform float uAmbientStrength;
 
 const float PI = 3.14159265359;
 
+#include "cc_lighting.glsl"
+
 vec3 ACESFilm(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float valueNoise(vec2 p) {
@@ -242,6 +244,9 @@ void main() {
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
     vec3 cols[3] = vec3[3](uKeyColor, uFillColor, uRimColor);
     vec3 Lo = vec3(0.0);
+    vec3 Ngc = normalize(vNrm);
+    if (!gl_FrontFacing) Ngc = -Ngc;
+    float keyVis = ccKeyShadow(vWorldPos, Ngc, dirs[0]);   // 1.0 exactly when shadows are off
     for (int i = 0; i < 3; ++i) {
         vec3 L = dirs[i];
         float ndl = dot(N, L);
@@ -259,7 +264,7 @@ void main() {
         float sheen = uFabric.y * pow(1.0 - NdotV, 2.6) * fresnelFade * clamp(ndl + 0.35, 0.0, 1.0) * 0.42;
         vec3 specCol = mix(vec3(1.0), albedo, effMetal);
         vec3 sheenCol = mix(albedo, vec3(1.0), 0.18);
-        Lo += (albedo / PI * wrap * (1.0 - effMetal) + specCol * spec + sheenCol * sheen) * cols[i];
+        Lo += (albedo / PI * wrap * (1.0 - effMetal) + specCol * spec + sheenCol * sheen) * (cols[i] * (i == 0 ? keyVis : 1.0));
     }
 
     float hemi = 0.5 * N.y + 0.5;
@@ -272,5 +277,5 @@ void main() {
     vec3 ambient = mix(vec3(0.17, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * cav * mix(1.0, 2.2, effMetal);
     vec3 color = ACESFilm(ambient + Lo * cav);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
-    FragColor = vec4(s1 * (1.135 - 0.135 * s1), 1.0);
+    FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : s1 * (1.135 - 0.135 * s1), 1.0);
 }

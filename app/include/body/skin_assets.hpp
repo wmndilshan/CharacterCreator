@@ -5,8 +5,10 @@
 //  * Procedural, tileable micro-relief (pores + criss-cross skin lines) - an artistic model at physical scale, not measured data.
 //  * Per-vertex mean curvature, ray-traced ambient occlusion and anatomical region weights from SMPL skinning weights.
 #include <cstdint>
+#include <string>
 #include <vector>
 
+#include "asset_cache.hpp"
 #include "smpl_body.hpp"
 
 namespace zdskin {
@@ -28,6 +30,13 @@ std::vector<float> buildPreintegratedLUT(int res_ndl, int res_curv);
 // azimuth integrated in closed form. tools/sss_reference.cpp shows the ring form recovers only ~1/4 of the curvature-induced
 // light wrap at r = 5-25 mm.
 std::vector<float> buildPreintegratedLUTSphere(int res_ndl, int res_curv);
+// disk-cache key of the sphere LUT: the body and the face (cc::rendering::RenderFeatures) share one cached integration
+inline uint64_t preintegratedLutKey(int res_ndl, int res_curv) {
+    uint64_t k = fnv1a("preintegrated-lut sphere v3 |" + std::to_string(res_ndl) + "x" + std::to_string(res_curv) + "|" +
+                       std::to_string(kLutMaxCurvaturePerMm));
+    k = fnv1a(SkinProfile::var, sizeof(SkinProfile::var), k);
+    return fnv1a(SkinProfile::w, sizeof(SkinProfile::w), k);
+}
 // Tileable micro-relief: RGBA8 normal map (xyz in [0,1], a = cavity 0..1) of size res^2 covering tile_mm x tile_mm
 std::vector<uint8_t> buildMicroReliefNormalMap(int res, float tile_mm, uint32_t seed);
 // Tileable RGBA8 pigment map: r = hemoglobin mottling, g = melanin blotches/freckles, b,a = unused (0.5)

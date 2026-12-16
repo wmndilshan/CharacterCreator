@@ -697,7 +697,7 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "timeline.save_clip", "history.undo", "history.redo"}},
+                             "render.lighting", "render.quality", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "timeline.save_clip", "history.undo", "history.redo"}},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
                                {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
                                {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
@@ -1423,6 +1423,74 @@
                         if (ctx.studio) ctx.studio->setQuality(std::min(i, 2));
                         if (ctx.body) ctx.body->fastShading = (i == 0);
                         if (ctx.studioHD) *ctx.studioHD = (i >= 1);
+                        cc::rendering::features().shadow.resolution = cc::rendering::shadowResolutionForTier(i);
+                    } else if (op == "render.light_rig") {
+                        // rotate the whole key/fill/rim rig about the vertical axis (the Render tab's "Rig rotation")
+                        if (!v.contains("yaw_deg") || !v["yaw_deg"].is_number()) { bad("INVALID_ARGUMENTS", "render.light_rig needs yaw_deg"); return; }
+                        const float yd = v["yaw_deg"].get<float>();
+                        if (!(yd >= -180.0f && yd <= 180.0f)) { bad("INVALID_ARGUMENTS", "yaw_deg must be in [-180, 180]"); return; }
+                        if (!ctx.rigYawDeg) { bad("UNAVAILABLE", "no light rig"); return; }
+                        *ctx.rigYawDeg = yd;
+                        res["yaw_deg"] = yd;
+                    } else if (op == "render.shadows" || op == "render.skin_model" || op == "render.colour" || op == "render.features") {
+                        // scene lighting features of the native renderer (cc::rendering::RenderFeatures): the same state the
+                        // Render tab edits, read by every character shader on the next frame
+                        auto& F = cc::rendering::features();
+                        if (op == "render.shadows") {
+                            if (v.contains("enabled")) F.shadow.enabled = v["enabled"].get<bool>();
+                            if (v.contains("resolution")) {
+                                const int res = v["resolution"].get<int>();
+                                if (res != 1024 && res != 2048 && res != 4096) { bad("INVALID_ARGUMENTS", "resolution must be 1024, 2048 or 4096"); return; }
+                                F.shadow.resolution = res;
+                            }
+                            if (v.contains("light_size")) {
+                                const float ls = v["light_size"].get<float>();
+                                if (!(ls >= 0.0f && ls <= 0.5f)) { bad("INVALID_ARGUMENTS", "light_size (tan of the light's half angle) must be in [0, 0.5]"); return; }
+                                F.shadow.lightSize = ls;
+                            }
+                            if (v.contains("strength")) {
+                                const float st = v["strength"].get<float>();
+                                if (!(st >= 0.0f && st <= 1.0f)) { bad("INVALID_ARGUMENTS", "strength must be in [0, 1]"); return; }
+                                F.shadow.strength = st;
+                            }
+                        } else if (op == "render.colour") {
+                            if (v.contains("output")) {
+                                const std::string o = v["output"].get<std::string>();
+                                if (o == "srgb") F.colour.exactSrgb = true;
+                                else if (o == "legacy") F.colour.exactSrgb = false;
+                                else { bad("INVALID_ARGUMENTS", "output must be srgb | legacy"); return; }
+                            }
+                        } else if (op == "render.skin_model") {
+                            if (v.contains("model")) {
+                                const std::string mdl = v["model"].get<std::string>();
+                                if (mdl == "preintegrated") F.skin.model = 1;
+                                else if (mdl == "legacy") F.skin.model = 0;
+                                else { bad("INVALID_ARGUMENTS", "model must be preintegrated | legacy"); return; }
+                            }
+                            if (v.contains("penumbra_scatter")) {
+                                const float ps = v["penumbra_scatter"].get<float>();
+                                if (!(ps >= 0.0f && ps <= 2.0f)) { bad("INVALID_ARGUMENTS", "penumbra_scatter must be in [0, 2]"); return; }
+                                F.skin.penumbraScatter = ps;
+                            }
+                        }
+                        cc::rendering::pollShadowTimer();
+                        res["available"] = F.ready;
+                        if (!F.error.empty()) res["error"] = F.error;
+                        res["shadows"] = {{"enabled", F.shadow.enabled}, {"resolution", F.shadow.resolution}, {"light_size", F.shadow.lightSize},
+                                          {"strength", F.shadow.strength}, {"max_penumbra_texels", F.shadow.maxPenumbraTexels},
+                                          {"last_texel_mm", F.fit.texelWorld * 1000.0f}, {"last_gpu_ms", F.lastShadowGpuMs},
+                                          {"last_cpu_ms", F.lastShadowCpuMs}, {"passes", F.shadowPasses}, {"caster_draws", F.casterDraws},
+                                          {"memory_mb", double(F.allocatedRes) * F.allocatedRes * 4.0 / (1024.0 * 1024.0)}};
+                        res["colour"] = {{"output", F.colour.exactSrgb ? "srgb" : "legacy"}, {"tone_map", "ACES (Narkowicz fit) per shader"},
+                                         {"albedo_decode", "GL_SRGB8_ALPHA8 (hardware)"}};
+                        res["skin"] = {{"model", F.skin.model == 1 ? "preintegrated" : "legacy"}, {"penumbra_scatter", F.skin.penumbraScatter},
+                                       {"lut", "Penner-Borshukov sphere LUT 256x128 RGBA16F, d'Eon-Luebke 6-Gaussian profile"}};
+                        if (op == "render.features") {
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
                     } else if (op.rfind("face.mesh.", 0) == 0) {
                         // the Face Mesh editor's own operations (same MeshEditor + sculpt layer as the GUI)
                         if (!gMeshEd || !gMeshEd->ready() || !ctx.expr) { bad("UNAVAILABLE", "the face mesh editor is not ready"); return; }
@@ -2190,9 +2258,14 @@
                         }
                         if (params.contains("yaw") || params.contains("pitch") || params.contains("dist") || params.contains("target") || params.contains("focus")) {
                             camera.setOrbitExact(float(params.value("yaw", double(camera.yawDeg()))), float(params.value("pitch", double(camera.pitchDeg()))),
-                                                 float(params.value("dist", double(camera.distance()))), camTgt);
+                                                 float(params.value("dist", double(camera.distance()))), camTgt,
+                                                 float(params.value("fov", 34.0)));
+                        } else if (params.contains("fov")) {
+                            camera.setFovDeg(float(params["fov"].get<double>()));
                         }
-                        bridge.reply(pp.conn, pp.id, {{"path", "command"}, {"camera", {{"yaw", camera.yawDeg()}, {"pitch", camera.pitchDeg()}, {"dist", camera.distance()}}}});
+                        const glm::vec3 ct = camera.target();
+                        bridge.reply(pp.conn, pp.id, {{"path", "command"}, {"camera", {{"yaw", camera.yawDeg()}, {"pitch", camera.pitchDeg()}, {"dist", camera.distance()},
+                                                                                       {"target", {ct.x, ct.y, ct.z}}, {"fov", camera.fovDeg()}}}});
                         bridgePending.erase(r);
                     } else if (m == "cmd.export_glb") {
                         const int mode = params.value("mode", 0);

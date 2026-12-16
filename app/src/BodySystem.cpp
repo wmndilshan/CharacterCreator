@@ -9,6 +9,7 @@
 #include "body/skin_assets.hpp"
 #include "body/skin_spectral.hpp"
 #include "cc/perf/CpuProfiler.hpp"
+#include "cc/rendering/RenderFeatures.hpp"
 #include "fitting/BodyColliderSetup.h"
 #include "fitting/GarmentSimulation.h"
 
@@ -253,10 +254,7 @@ bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir,
     std::string cdir = cacheDir.empty() ? std::string() : cacheDir + "/body";
     if (!cdir.empty()) fs::create_directories(cdir);
     const int lw = 256, lh = 128;
-    uint64_t lutKey = zdskin::fnv1a("preintegrated-lut sphere v3 |" + std::to_string(lw) + "x" + std::to_string(lh) + "|" +
-                                    std::to_string(zdskin::kLutMaxCurvaturePerMm));
-    lutKey = zdskin::fnv1a(zdskin::SkinProfile::var, sizeof(zdskin::SkinProfile::var), lutKey);
-    lutKey = zdskin::fnv1a(zdskin::SkinProfile::w, sizeof(zdskin::SkinProfile::w), lutKey);
+    const uint64_t lutKey = zdskin::preintegratedLutKey(lw, lh);
     texLut_ = makeTexRGBA16F(lw, lh, zdskin::cachedBlob<float>(cdir, "preintegrated_lut", lutKey, [&] { return zdskin::buildPreintegratedLUTSphere(lw, lh); }));
     texDetail_ = makeTexRGBA8(1024, zdskin::cachedBlob<uint8_t>(cdir, "micro_relief", zdskin::fnv1a("micro-relief v2|1024|24mm|seed7"),
                                                                 [] { return zdskin::buildMicroReliefNormalMap(1024, 24.0f, 7u); }));
@@ -1305,6 +1303,7 @@ void BodySystem::draw(const glm::mat4& view, const glm::mat4& proj, const glm::v
     sh.setVec3("uRimDir", L.rimDir);
     sh.setVec3("uRimColor", L.rimColor);
     sh.setFloat("uAmbientStrength", L.ambient);
+    cc::rendering::bindLightingUniforms(sh.id());
 
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -3003,6 +3002,7 @@ void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, cons
     sh.setVec3("uFillDir", L.fillDir); sh.setVec3("uFillColor", L.fillColor);
     sh.setVec3("uRimDir", L.rimDir); sh.setVec3("uRimColor", L.rimColor);
     sh.setFloat("uAmbientStrength", L.ambient);
+    cc::rendering::bindLightingUniforms(sh.id());
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);   // single-layer cloth: both sides visible (sleeve and hem interiors)
     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -3667,6 +3667,31 @@ void BodySystem::uploadHeadAccessory(HeadAccessory& a) {
     glBindVertexArray(0);
 }
 
+void BodySystem::drawShadowCasters(const std::function<void(const glm::mat4&)>& setModel, const glm::mat4& headModel,
+                                   bool withHeadAcc) const {
+    if (!ready_ || !enabled) return;
+    if (indexCount_ > 0 && vao_) {
+        setModel(glm::translate(glm::mat4(1.0f), -headAlign_));   // same model matrix as draw()
+        glBindVertexArray(vao_);
+        glDrawElements(GL_TRIANGLES, GLsizei(indexCount_), GL_UNSIGNED_SHORT, nullptr);
+    }
+    setModel(glm::mat4(1.0f));
+    for (const BodyGarment& g : garments_) {
+        if (!g.visible || !g.vao || g.idx.empty()) continue;
+        glBindVertexArray(g.vao);
+        glDrawElements(GL_TRIANGLES, GLsizei(g.idx.size()), GL_UNSIGNED_INT, nullptr);
+    }
+    if (withHeadAcc) {
+        setModel(headModel);
+        for (const auto& a : headAcc_) {
+            if (!a.visible || !a.vao || a.idx.empty()) continue;
+            glBindVertexArray(a.vao);
+            glDrawElements(GL_TRIANGLES, GLsizei(a.idx.size()), GL_UNSIGNED_INT, nullptr);
+        }
+    }
+    glBindVertexArray(0);
+}
+
 void BodySystem::drawHeadAccessories(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L,
                                      const glm::mat4& headModel) {
     bool any = false;
@@ -3682,6 +3707,7 @@ void BodySystem::drawHeadAccessories(const glm::mat4& view, const glm::mat4& pro
     sh.setVec3("uFillDir", L.fillDir); sh.setVec3("uFillColor", L.fillColor);
     sh.setVec3("uRimDir", L.rimDir); sh.setVec3("uRimColor", L.rimColor);
     sh.setFloat("uAmbientStrength", L.ambient);
+    cc::rendering::bindLightingUniforms(sh.id());
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     for (const auto& a : headAcc_) {
