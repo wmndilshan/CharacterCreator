@@ -63,6 +63,7 @@ struct StyleSpec {
     float bangsLengthCm = 0.0f;    // 0 = no bangs
     float bangsWidth = 0.6f;       // fraction of the forehead covered (0..1)
     float bangsWispy = 0.4f;       // see-through fringe (0 heavy .. 1 wispy)
+    float bangsSweep = 0.0f;       // side-swept fringe: +1 sweeps to the character's left (+x), -1 to the right, 0 follows the part
 
     // Direction
     PartType part = PartType::Center;
@@ -144,7 +145,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TieRegion, {{TieRegion::All, "all"}, {TieRegion::To
 
 #define FBH_STYLE_FIELDS(X) X(name) X(density) X(hairlineOffsetMm) X(napeOffsetMm) X(lengthTopCm) X(lengthSideCm) \
     X(lengthBackCm) X(lengthJitter) X(cutEnabled) X(cutHeightCm) X(cutFrontDropCm) X(layering) X(bangsLengthCm) \
-    X(bangsWidth) X(bangsWispy) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
+    X(bangsWidth) X(bangsWispy) X(bangsSweep) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
     X(curlPattern) X(curlRadiusScale) X(curlIrregularity) X(curlOnset) X(clumping) X(clumpSizeMm) X(frizz) X(flyaways) \
     X(eumelanin) X(pheomelanin) X(pigmentVariation) X(highlightFraction) X(highlightEumelanin) \
     X(highlightPheomelanin) X(tipLighten) X(gray)
@@ -299,6 +300,74 @@ inline std::vector<StyleSpec> builtinPresets() {
         s.lengthTopCm = 32; s.lengthSideCm = 30; s.lengthBackCm = 32;
         s.part = PartType::Side; s.partOffset = -0.4f; s.rootLift = 0.4f; s.bulk = 0.45f;
         s.curlPattern = 2.4f; s.clumping = 0.6f; s.frizz = 0.18f;
+        p.push_back(s);
+    }
+    // ---- short and mid-length cuts (men's and unisex barbering). Tuned on the neutral studio head in the editor
+    // (tests/hair_style_sheet.py); lengths below 3 cm rely on the short-cut baby-hair scaling in Groom.hpp.
+    {   // Buzz cut: one even clipper length, lying flat
+        StyleSpec s; s.name = "buzz_cut";
+        s.lengthTopCm = 0.9f; s.lengthSideCm = 0.7f; s.lengthBackCm = 0.7f; s.lengthJitter = 0.05f;
+        s.part = PartType::None; s.flow = FlowMode::Fall; s.rootLift = 0.0f; s.bulk = 0.05f; s.stiffnessCm = 1.2f;
+        s.curlIrregularity = 0.05f; s.clumping = 0.05f; s.frizz = 0.0f; s.flyaways = 0.0f;
+        p.push_back(s);
+    }
+    {   // Crew cut: short top brushed back, clipped sides
+        StyleSpec s; s.name = "crew_cut";
+        s.lengthTopCm = 3.5f; s.lengthSideCm = 1.2f; s.lengthBackCm = 1.2f; s.lengthJitter = 0.08f; s.layering = 0.3f;
+        s.part = PartType::None; s.flow = FlowMode::SweptBack; s.rootLift = 0.6f; s.bulk = 0.1f; s.stiffnessCm = 3.0f;
+        s.curlIrregularity = 0.08f; s.clumping = 0.3f; s.frizz = 0.02f; s.flyaways = 0.0f;
+        p.push_back(s);
+    }
+    {   // Classic side part: combed top, tapered sides
+        StyleSpec s; s.name = "side_part";
+        s.lengthTopCm = 8.0f; s.lengthSideCm = 2.5f; s.lengthBackCm = 2.5f; s.layering = 0.4f;
+        s.part = PartType::Side; s.partOffset = 0.5f; s.flow = FlowMode::Fall; s.rootLift = 0.45f; s.bulk = 0.1f; s.stiffnessCm = 5.0f;
+        s.clumping = 0.5f; s.frizz = 0.05f; s.flyaways = 0.03f;
+        p.push_back(s);
+    }
+    {   // Slick back: longer top combed straight back, short sides and nape
+        StyleSpec s; s.name = "slick_back";
+        s.lengthTopCm = 13.0f; s.lengthSideCm = 4.0f; s.lengthBackCm = 4.0f; s.napeOffsetMm = 6.0f;
+        s.part = PartType::None; s.flow = FlowMode::SweptBack; s.rootLift = 0.3f; s.bulk = 0.1f; s.stiffnessCm = 6.0f;
+        s.curlIrregularity = 0.1f; s.clumping = 0.6f; s.frizz = 0.03f; s.flyaways = 0.0f;
+        p.push_back(s);
+    }
+    {   // Textured crop: short piecey top with a short side-swept fringe, clipped sides
+        StyleSpec s; s.name = "textured_crop";
+        s.lengthTopCm = 5.0f; s.lengthSideCm = 1.5f; s.lengthBackCm = 1.6f; s.layering = 0.3f;
+        s.bangsLengthCm = 3.0f; s.bangsWidth = 0.6f; s.bangsWispy = 0.85f;
+        s.part = PartType::Side; s.partOffset = 0.35f; s.flow = FlowMode::Fall; s.rootLift = 0.4f; s.bulk = 0.1f; s.stiffnessCm = 3.5f;
+        s.curlIrregularity = 0.2f; s.clumping = 0.85f; s.frizz = 0.12f; s.flyaways = 0.03f;
+        p.push_back(s);
+    }
+    {   // Undercut: long top swept back over clipper-short sides and nape
+        StyleSpec s; s.name = "undercut";
+        s.lengthTopCm = 15.0f; s.lengthSideCm = 0.6f; s.lengthBackCm = 0.8f;
+        s.part = PartType::Side; s.partOffset = 0.5f; s.flow = FlowMode::SweptBack; s.rootLift = 0.4f; s.bulk = 0.1f; s.stiffnessCm = 6.0f;
+        s.clumping = 0.6f;
+        p.push_back(s);
+    }
+    {   // Curly top: curls on top, short sides
+        StyleSpec s; s.name = "curly_top";
+        s.lengthTopCm = 9.0f; s.lengthSideCm = 2.0f; s.lengthBackCm = 2.2f;
+        s.part = PartType::None; s.flow = FlowMode::Fall; s.rootLift = 0.7f; s.bulk = 0.3f;
+        s.curlPattern = 3.2f; s.clumping = 0.8f; s.clumpSizeMm = 6.0f;
+        p.push_back(s);
+    }
+    {   // Mid-length flow: ear-to-collar length swept back, slight wave
+        StyleSpec s; s.name = "medium_flow";
+        s.lengthTopCm = 18.0f; s.lengthSideCm = 16.0f; s.lengthBackCm = 17.0f;
+        s.part = PartType::None; s.flow = FlowMode::SweptBack; s.rootLift = 0.3f; s.bulk = 0.3f;
+        s.curlPattern = 1.8f; s.clumping = 0.6f;
+        p.push_back(s);
+    }
+    {   // Man bun: shoulder-length hair gathered into a small high bun
+        StyleSpec s; s.name = "man_bun";
+        s.lengthTopCm = 30.0f; s.lengthSideCm = 28.0f; s.lengthBackCm = 30.0f;
+        s.part = PartType::None; s.flow = FlowMode::SweptBack; s.rootLift = 0.1f;
+        TieSpec t; t.kind = TieKind::Bun; t.region = TieRegion::All; t.azimuthDeg = 180; t.elevationDeg = 50;
+        t.bunRadiusCm = 3.4f; t.tailLengthCm = 24.0f;
+        s.ties = {t};
         p.push_back(s);
     }
     return p;
