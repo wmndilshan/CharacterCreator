@@ -2763,6 +2763,37 @@ int main(int argc, char** argv) {
         activePhotoView.clear();
     };
 
+    std::string currentPhotoMeta;   // the fit report of the photo head on screen (empty for any other head)
+    // copy the photo head's build files into <bundle>/photo_head and return the rewritten meta path ("" if none)
+    auto savePhotoHeadCopy = [&](const std::string& bundleDir) -> std::string {
+        try {
+            if (currentPhotoMeta.empty() || !fs::exists(currentPhotoMeta)) return std::string();
+            std::ifstream mf(currentPhotoMeta);
+            nlohmann::json jm = nlohmann::json::parse(mf);
+            auto norm = [](const std::string& x) { std::error_code ec; return fs::weakly_canonical(fs::absolute(x), ec).lexically_normal(); };
+            if (norm(jm.value("head_obj", std::string())) != norm(gHeadObjPath)) return std::string();
+            const fs::path src = fs::path(currentPhotoMeta).parent_path(), dst = fs::path(bundleDir) / "photo_head";
+            if (fs::exists(dst) && fs::equivalent(src, dst)) return currentPhotoMeta;
+            fs::create_directories(dst);
+            for (const auto& e : fs::directory_iterator(src)) {
+                if (!e.is_regular_file()) continue;
+                const std::string n = e.path().filename().string(), ext = e.path().extension().string();
+                if (n.rfind("mv_fit_", 0) == 0 || n.rfind("crane_fit_", 0) == 0 || n.rfind("stage_", 0) == 0) continue;   // diagnostics
+                if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg") continue;
+                fs::copy_file(e.path(), dst / n, fs::copy_options::overwrite_existing);
+            }
+            for (const char* k : {"head_obj", "rig_json", "skin_png", "eye_png"}) {
+                const std::string v = jm.value(k, std::string());
+                if (!v.empty()) jm[k] = (dst / fs::path(v).filename()).string();
+            }
+            const fs::path meta = dst / "character_meta.json";
+            std::ofstream(meta) << jm.dump(1);
+            return meta.string();
+        } catch (const std::exception& e) {
+            std::cerr << "[photo] project copy of the photo head failed: " << e.what() << "\n";
+            return std::string();
+        }
+    };
     auto loadPhotoMetaResult = [&](const std::string& metaJsonPath) -> bool {
         if (!gFBH || metaJsonPath.empty() || !fs::exists(metaJsonPath)) {
             std::cerr << "[photo] loadPhotoMetaResult missing gFBH or meta: " << metaJsonPath << "\n";
@@ -2863,6 +2894,7 @@ int main(int argc, char** argv) {
             camera.setOrbitExact(-20.0f, 4.0f, 0.72f, c + glm::vec3(0.0f, -0.036f, 0.010f), 26.5f);
             activePhotoView.clear();
             updatePhotoPreviewFromJson(jm);
+            currentPhotoMeta = metaJsonPath;
             return true;
         } catch (const std::exception& e) {
             std::cerr << "[photo] loadPhotoMetaResult exception: " << e.what() << "\n";

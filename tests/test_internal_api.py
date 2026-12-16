@@ -50,6 +50,21 @@ def main():
         sp = st()["hair"]["spec"]
         check("hair.set colour + curl (internal spec fields)", abs(sp["eumelanin"] - 10.5) < 1e-3 and abs(sp["curlPattern"] - 3.0) < 1e-3 and r["regenerating"], r["applied"])
         check("hair.set out of range rejected", rejects("hair.set", "OUT_OF_RANGE", values={"frizz": 3.0}))
+        # bald: a real render switch, verified in the state and in the pixels (the groom itself is kept)
+        import numpy as np
+        from PIL import Image
+        b.call("cmd.camera", view="face")
+        time.sleep(1.5)
+        img_hair = np.asarray(Image.open(b.call("studio.capture_viewport", name="bald_before")["file"]).convert("L"), np.float32)
+        r = ap("hair.set_bald", bald=True)
+        time.sleep(1.5)
+        img_bald = np.asarray(Image.open(b.call("studio.capture_viewport", name="bald_after")["file"]).convert("L"), np.float32)
+        h = st()["hair"]
+        changed = float(np.mean(np.abs(img_hair - img_bald) > 12)) if img_hair.shape == img_bald.shape else 0.0
+        check("hair.set_bald hides the hair (state + render)", h["visible"] is False and r["after"]["bald"] and h["strands"] > 0 and changed > 0.02,
+              {"r": r, "visible": h.get("visible"), "changed_frac": changed})
+        r = ap("hair.set_bald", bald=False)
+        check("hair.set_bald false restores the hair", st()["hair"]["visible"] is True and r["before"]["bald"], r)
         # face
         r = ap("face.expression", name="Warm Smile", intensity=0.8)
         e = st()["expr"]

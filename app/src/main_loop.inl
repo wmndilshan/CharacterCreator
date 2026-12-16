@@ -166,6 +166,7 @@
             nlohmann::json hs = gFBH->spec;
             st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
                           {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"},
+                          {"visible", istate.showHair},
                           {"groom", gFBH->manualMode() ? fb::groomState(*gFBH) : nlohmann::json{{"manual", false}}}};
         }
         st["light"] = {{"preset", light.presetIdx}, {"key", light.keyIntensity}, {"keyAz", light.keyAzimuthDeg}};
@@ -1577,6 +1578,11 @@
                                              {"blinkR", exprParams.eyelidBlinkR}, {"eyeYaw", exprParams.eyeYawDeg}, {"eyePitch", exprParams.eyePitchDeg},
                                              {"facs", fx}};
                     }
+                    {   // a photo-built head: the build folder is shared (the next build overwrites it), so the project keeps
+                        // its own copy (head, rig, textures, fit report) and reload adopts it before the rest is restored
+                        std::string pm = savePhotoHeadCopy(ccUi.bundleDir);
+                        if (!pm.empty()) app["photo_head_meta"] = pm;
+                    }
                     gFBH->status = (hExp.success && gFBH->saveBundle(ccUi.bundleDir, app, e, cfg.commercialExport))
                                  ? std::string("Saved ") + ccUi.bundleDir : "Save failed: " + e;
                 };
@@ -1584,6 +1590,14 @@
                     if (!gFBH) return;
                     std::string e;
                     nlohmann::json app;
+                    try {   // re-adopt the project's photo head first (the bundle refuses a different head)
+                        std::ifstream cf(fs::path(ccUi.bundleDir) / "character.json");
+                        if (cf) {
+                            const nlohmann::json cj = nlohmann::json::parse(cf);
+                            const std::string pm = cj.contains("app") ? cj["app"].value("photo_head_meta", std::string()) : std::string();
+                            if (!pm.empty() && fs::exists(pm) && !loadPhotoMetaResult(pm)) { gFBH->status = "Reload refused: the project's photo head did not load"; return; }
+                        }
+                    } catch (...) {}
                     if (!gFBH->loadBundle(ccUi.bundleDir, app, e)) {
                         gFBH->status = "Reload refused: " + e;
                         return;

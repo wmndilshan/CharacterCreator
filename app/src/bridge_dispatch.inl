@@ -114,7 +114,7 @@
                          {"manual", gFBH->manualMode()}, {"points", gFBH->groom().pos.size()}, {"drawn_strands", rs.drawnStrands},
                          {"drawn_indices", rs.drawnVertices}, {"index_budget", gFBH->renderer().indexBudget},
                          {"auto_budget", gFBH->renderer().autoBudget}, {"lod_fraction", gFBH->renderer().effectiveLod()},
-                         {"point_stride", gFBH->renderer().pointStride}};
+                         {"point_stride", gFBH->renderer().pointStride}, {"visible", istate.showHair}};
         }
         {
             const cc::platform::ProcessUsage pu = cc::platform::processUsage();
@@ -691,7 +691,7 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -754,6 +754,12 @@
                         // pigment is per-strand groom data, so colour edits regenerate too (see apply19::hairFields)
                         if (any) ctx.studio->requestRegenerate();
                         res["applied"] = applied; res["regenerating"] = any; res["geometry"] = geom;
+                    } else if (op == "hair.set_bald") {
+                        // the same switch as the Hair workspace's "Bald (hide hair)" button: the groom is kept, only
+                        // the render of hair (and tie) stops, so un-balding restores the exact previous hair
+                        const bool before = !istate.showHair;
+                        istate.showHair = !v.value("bald", true);
+                        res["before"] = {{"bald", before}}; res["after"] = {{"bald", !istate.showHair}};
                     } else if (op == "hair.wind") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
                         ctx.studio->physicsOn = v.value("on", true);
