@@ -154,6 +154,110 @@ static float cutY(const fbh::StyleSpec& sp, float frontness) {
     return kChin + sp.cutHeightCm - sp.cutFrontDropCm * frontness;
 }
 
+// ---- head illustration (vector, drawn in the editor's centimetre grid) ----
+// smooth closed / open outline through control points (centripetal-ish Catmull-Rom, 8 samples per span)
+static std::vector<ImVec2> smoothPath(const std::vector<ImVec2>& c, bool closed) {
+    std::vector<ImVec2> out;
+    const int n = int(c.size());
+    if (n < 2) return c;
+    auto at = [&](int i) { return closed ? c[size_t((i % n + n) % n)] : c[size_t(std::clamp(i, 0, n - 1))]; };
+    const int spans = closed ? n : n - 1;
+    for (int i = 0; i < spans; ++i) {
+        const ImVec2 p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+        for (int k = 0; k < 8; ++k) {
+            const float t = k / 8.0f, t2 = t * t, t3 = t2 * t;
+            auto cr = [&](float a, float b, float cc, float dd) {
+                return 0.5f * ((2.0f * b) + (-a + cc) * t + (2.0f * a - 5.0f * b + 4.0f * cc - dd) * t2 + (-a + 3.0f * b - 3.0f * cc + dd) * t3);
+            };
+            out.push_back(ImVec2(cr(p0.x, p1.x, p2.x, p3.x), cr(p0.y, p1.y, p2.y, p3.y)));
+        }
+    }
+    if (!closed) out.push_back(c.back());
+    return out;
+}
+static const ImU32 kHeadFill = IM_COL32(64, 69, 79, 255);
+static const ImU32 kHeadLine = IM_COL32(128, 134, 145, 255);
+static const ImU32 kHeadDetail = IM_COL32(104, 110, 121, 255);
+
+// profile facing right: cranium, forehead, nose, lips, chin, jaw and neck as one filled outline, plus ear and eye
+template <class Pf> static void drawHeadProfile(ImDrawList* d, Pf P) {
+    const float cpts[][2] = {
+        {-3.6f, -22.0f}, {-4.0f, -15.0f}, {-4.6f, -11.0f}, {-7.6f, -7.2f}, {-9.4f, -2.0f}, {-9.3f, 3.2f}, {-7.0f, 7.4f},
+        {-2.6f, 9.7f}, {2.4f, 9.8f}, {6.6f, 7.6f}, {8.9f, 3.8f}, {9.7f, 0.6f}, {9.2f, -0.9f}, {10.4f, -2.6f},
+        {11.7f, -4.4f}, {10.2f, -5.3f}, {9.7f, -5.6f}, {10.3f, -6.6f}, {9.6f, -7.3f}, {10.0f, -8.1f}, {9.2f, -9.0f},
+        {9.7f, -10.6f}, {8.6f, -11.9f}, {6.0f, -12.2f}, {3.6f, -11.8f}, {3.0f, -14.0f}, {3.4f, -22.0f}};
+    std::vector<ImVec2> c;
+    for (const auto& q : cpts) c.push_back(P(q[0], q[1]));
+    std::vector<ImVec2> o = smoothPath(c, false);
+    d->AddConcavePolyFilled(o.data(), int(o.size()), kHeadFill);
+    d->AddPolyline(o.data(), int(o.size()), kHeadLine, 0, 1.4f);
+    // ear (behind the jaw, at ear level) with the helix fold
+    std::vector<ImVec2> ear = smoothPath({P(-0.2f, 1.6f), P(-1.9f, 1.2f), P(-2.4f, -1.4f), P(-1.6f, -3.9f), P(-0.4f, -4.2f), P(0.3f, -2.0f), P(0.4f, 0.4f)}, true);
+    d->AddConcavePolyFilled(ear.data(), int(ear.size()), IM_COL32(74, 80, 91, 255));
+    d->AddPolyline(ear.data(), int(ear.size()), kHeadLine, ImDrawFlags_Closed, 1.2f);
+    std::vector<ImVec2> fold = smoothPath({P(-0.5f, 0.6f), P(-1.5f, -0.6f), P(-1.2f, -2.6f), P(-0.4f, -3.0f)}, false);
+    d->AddPolyline(fold.data(), int(fold.size()), kHeadDetail, 0, 1.0f);
+    // brow and eye
+    std::vector<ImVec2> brow = smoothPath({P(6.6f, 1.6f), P(8.0f, 1.9f), P(9.1f, 1.4f)}, false);
+    d->AddPolyline(brow.data(), int(brow.size()), kHeadDetail, 0, 1.6f);
+    std::vector<ImVec2> eye = smoothPath({P(7.4f, -0.6f), P(8.3f, -0.2f), P(8.7f, -0.9f)}, false);
+    d->AddPolyline(eye.data(), int(eye.size()), kHeadDetail, 0, 1.3f);
+}
+
+// front view: face oval with temples, cheekbones, jaw and chin; ears; neck; subtle brows, eyes, nose and mouth
+template <class Pf> static void drawHeadFront(ImDrawList* d, Pf P) {
+    // neck first (behind the jaw)
+    const ImVec2 neck[] = {P(-4.4f, -9.0f), P(4.4f, -9.0f), P(4.9f, -22.0f), P(-4.9f, -22.0f)};
+    d->AddConvexPolyFilled(neck, 4, kHeadFill);
+    d->AddLine(P(-4.4f, -10.6f), P(-4.9f, -22.0f), kHeadLine, 1.4f);
+    d->AddLine(P(4.4f, -10.6f), P(4.9f, -22.0f), kHeadLine, 1.4f);
+    for (int sg : {-1, 1}) {   // ears behind the face
+        const float f = float(sg);
+        std::vector<ImVec2> ear = smoothPath({P(f * 7.3f, 1.4f), P(f * 8.7f, 1.6f), P(f * 9.1f, -0.8f), P(f * 8.4f, -3.6f), P(f * 7.2f, -4.0f)}, true);
+        d->AddConcavePolyFilled(ear.data(), int(ear.size()), IM_COL32(74, 80, 91, 255));
+        d->AddPolyline(ear.data(), int(ear.size()), kHeadLine, ImDrawFlags_Closed, 1.2f);
+    }
+    std::vector<ImVec2> c;
+    const float half[][2] = {{0.0f, 9.6f}, {4.6f, 8.6f}, {7.3f, 5.2f}, {7.9f, 1.0f}, {7.6f, -2.4f}, {6.9f, -5.6f}, {5.4f, -8.8f}, {2.8f, -11.4f}};
+    for (const auto& q : half) c.push_back(P(q[0], q[1]));
+    c.push_back(P(0.0f, -12.0f));
+    for (int i = 7; i >= 1; --i) c.push_back(P(-half[i][0], half[i][1]));
+    std::vector<ImVec2> o = smoothPath(c, true);
+    d->AddConcavePolyFilled(o.data(), int(o.size()), kHeadFill);
+    d->AddPolyline(o.data(), int(o.size()), kHeadLine, ImDrawFlags_Closed, 1.4f);
+    for (int sg : {-1, 1}) {
+        const float f = float(sg);
+        std::vector<ImVec2> brow = smoothPath({P(f * 1.3f, 1.5f), P(f * 3.2f, 2.1f), P(f * 5.0f, 1.6f)}, false);
+        d->AddPolyline(brow.data(), int(brow.size()), kHeadDetail, 0, 1.6f);
+        std::vector<ImVec2> eye = smoothPath({P(f * 1.9f, -0.6f), P(f * 3.2f, -0.1f), P(f * 4.5f, -0.6f), P(f * 3.2f, -1.0f)}, true);
+        d->AddPolyline(eye.data(), int(eye.size()), kHeadDetail, ImDrawFlags_Closed, 1.2f);
+    }
+    std::vector<ImVec2> nose = smoothPath({P(-0.5f, -1.0f), P(-0.9f, -4.0f), P(-1.4f, -4.9f), P(0.0f, -5.3f), P(1.4f, -4.9f)}, false);
+    d->AddPolyline(nose.data(), int(nose.size()), kHeadDetail, 0, 1.2f);
+    std::vector<ImVec2> mouth = smoothPath({P(-2.2f, -7.4f), P(0.0f, -7.8f), P(2.2f, -7.4f)}, false);
+    d->AddPolyline(mouth.data(), int(mouth.size()), kHeadDetail, 0, 1.4f);
+}
+
+// gathered tail (ponytail / braid) as a tapered strand of hair from a (root) towards b, bending through m
+static void drawTail(ImDrawList* d, ImVec2 a, ImVec2 m, ImVec2 b, float w0, bool sel) {
+    std::vector<ImVec2> left, right;
+    const int N = 16;
+    for (int i = 0; i <= N; ++i) {
+        const float t = i / float(N), u = 1.0f - t;
+        const ImVec2 p(u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y);
+        ImVec2 tg(2 * u * (m.x - a.x) + 2 * t * (b.x - m.x), 2 * u * (m.y - a.y) + 2 * t * (b.y - m.y));
+        const float L = std::max(1e-3f, std::sqrt(tg.x * tg.x + tg.y * tg.y));
+        const ImVec2 nrm(-tg.y / L, tg.x / L);
+        const float w = 0.5f * w0 * (1.0f - 0.75f * t) * (t < 0.08f ? 0.75f + 3.0f * t : 1.0f);
+        left.push_back(ImVec2(p.x + nrm.x * w, p.y + nrm.y * w));
+        right.push_back(ImVec2(p.x - nrm.x * w, p.y - nrm.y * w));
+    }
+    std::vector<ImVec2> poly = left;
+    for (int i = N; i >= 0; --i) poly.push_back(right[size_t(i)]);
+    d->AddConcavePolyFilled(poly.data(), int(poly.size()), IM_COL32(176, 132, 82, 150));
+    d->AddPolyline(poly.data(), int(poly.size()), sel ? kSel : kHair, ImDrawFlags_Closed, sel ? 1.8f : 1.3f);
+}
+
 // returns true when a drag finished (commit)
 static bool silhouette(fbh::StyleSpec& sp, float width) {
     const float H = std::clamp(width * 0.62f, 150.0f, 260.0f);
@@ -174,14 +278,8 @@ static bool silhouette(fbh::StyleSpec& sp, float width) {
     // ---- profile ----
     {
         const ImVec2 c = P(0, 0, 0);
-        // head + face
-        d->AddCircle(c, kR * ppc, kSkin, 40, 1.5f);
-        const ImVec2 face[] = {P(0, 8.6f, 3.6f), P(0, 9.9f, -1.5f), P(0, 11.4f, -3.4f), P(0, 9.6f, -4.6f), P(0, 10.1f, -6.6f), P(0, 9.6f, -8.5f),
-                               P(0, 9.4f, -10.5f), P(0, 7.6f, -12.0f), P(0, 2.0f, -10.5f)};
-        d->AddPolyline(face, 9, kSkin, 0, 1.5f);
-        d->AddLine(P(0, -1.5f, -9.0f), P(0, -2.5f, -22.0f), kSkin, 1.5f);
-        d->AddLine(P(0, 3.0f, -11.0f), P(0, 3.0f, -22.0f), kSkin, 1.5f);
-        d->AddEllipse(P(0, -0.5f, -1.0f), ImVec2(1.2f * ppc, 2.8f * ppc), kSkin, 0.0f, 14, 1.2f);
+        (void)c;
+        drawHeadProfile(d, [&](float x, float y) { return P(0, x, y); });
         // hair cap: hairline angle (front) to nape angle (back)
         const float aFront = 3.14159f * 0.33f - sp.hairlineOffsetMm * 0.1f / kR;         // +raises hairline (less forehead hair)
         const float aBack = 3.14159f * 1.22f - sp.napeOffsetMm * 0.1f / kR;
@@ -228,10 +326,12 @@ static bool silhouette(fbh::StyleSpec& sp, float width) {
                 d->AddCircleFilled(P(0, px * 1.1f, py * 1.05f), tie.bunRadiusCm * ppc, kHairFill);
                 d->AddCircle(P(0, px * 1.1f, py * 1.05f), tie.bunRadiusCm * ppc, col, 20, 1.6f);
             } else {
+                (void)col;
                 const ImVec2 a = P(0, px, py);
                 const ImVec2 b = P(0, px - 2.0f, py - tie.tailLengthCm);
-                d->AddBezierQuadratic(a, P(0, px - 4.0f - tie.tailSpread * 3.0f, py - tie.tailLengthCm * 0.3f), b, col,
-                                      (tie.kind == fbh::TieKind::Ponytail ? 3.0f + tie.tailSpread * 6.0f : tie.braidWidthCm * ppc * 0.7f));
+                // tapered hair, as wide as the gathered bundle (ponytail spreads, braid keeps its width)
+                const float wCm = tie.kind == fbh::TieKind::Ponytail ? 2.6f + tie.tailSpread * 3.5f : std::max(1.5f, tie.braidWidthCm);
+                drawTail(d, a, P(0, px - 4.0f - tie.tailSpread * 3.0f, py - tie.tailLengthCm * 0.3f), b, wCm * ppc, int(i) == gSelTie);
                 d->AddRectFilled(ImVec2(a.x - 3, a.y - 3), ImVec2(a.x + 3, a.y + 3), kHandle);
                 if (int(i) == gSelTie) handles.push_back({20, 0, b, "Gather tail length"});
             }
@@ -249,27 +349,37 @@ static bool silhouette(fbh::StyleSpec& sp, float width) {
     }
     // ---- front ----
     {
-        const ImVec2 c = P(1, 0, 0);
-        d->AddEllipse(c, ImVec2(7.8f * ppc, kR * ppc), kSkin, 0.0f, 36, 1.5f);
-        d->AddBezierQuadratic(P(1, -7.0f, -3.0f), P(1, -5.0f, -12.5f), P(1, 0, -12.4f), kSkin, 1.5f);
-        d->AddBezierQuadratic(P(1, 7.0f, -3.0f), P(1, 5.0f, -12.5f), P(1, 0, -12.4f), kSkin, 1.5f);
-        for (int sg : {-1, 1}) {
-            d->AddEllipse(P(1, sg * 8.3f, -1.0f), ImVec2(0.9f * ppc, 2.6f * ppc), kSkin, 0.0f, 12, 1.2f);
-            d->AddEllipse(P(1, sg * 3.2f, -0.6f), ImVec2(1.4f * ppc, 0.6f * ppc), kSkin, 0.0f, 12, 1.0f);
-        }
-        d->AddLine(P(1, -4.5f, -18.0f), P(1, -4.0f, -12.0f), kSkin, 1.5f);
-        d->AddLine(P(1, 4.5f, -18.0f), P(1, 4.0f, -12.0f), kSkin, 1.5f);
+        drawHeadFront(d, [&](float x, float y) { return P(1, x, y); });
         const float partX = sp.part == fbh::PartType::Side ? sp.partOffset * 7.8f : 0.0f;
         float ySide = kR - sp.lengthSideCm;
         if (sp.cutEnabled) ySide = std::max(ySide, cutY(sp, 0.5f));
         const bool loose = sp.ties.empty();
         if (!loose) ySide = std::max(ySide, 3.0f);
-        // side curtains (behind the ears if tucked)
+        // each half of the hair: a cap that follows the skull from the part down to the temple, with a soft
+        // hairline on the forehead; loose hair continues down the side as a curtain (behind the ears if tucked)
+        const float rx = 7.9f + t, ry = kR + 0.1f + t;
+        const float hairlineY = 6.2f - sp.hairlineOffsetMm * 0.1f;
         for (int sg : {-1, 1}) {
-            const float xo = sg * (7.8f + t), xi = sg * (sp.tuckBehindEars ? 8.9f : 6.4f);
-            const ImVec2 q[] = {P(1, partX, kR + t), P(1, xo, 4.0f), P(1, xo + sg * sp.bulk * 1.5f, ySide), P(1, xi, ySide), P(1, xi, 2.0f), P(1, partX, kR)};
-            d->AddConcavePolyFilled(q, 6, kHairFill);
-            d->AddPolyline(q, 6, kHair, ImDrawFlags_Closed, 1.6f);
+            const float f = float(sg);
+            std::vector<ImVec2> outer{P(1, partX, ry)}, inner;
+            for (int k = 1; k <= 8; ++k) {
+                const float a = glm::radians(90.0f - k * 78.0f / 8.0f);
+                outer.push_back(P(1, f * rx * std::cos(a), ry * std::sin(a)));
+            }
+            const bool curtain = loose && ySide < 1.5f;
+            if (curtain) {
+                const float xo = f * (rx + sp.bulk * 1.5f), xi = f * (sp.tuckBehindEars ? 8.9f : 6.9f);
+                outer.push_back(P(1, xo, 0.5f * (2.0f + ySide)));
+                outer.push_back(P(1, xo, ySide));
+                inner = {P(1, xi, ySide), P(1, xi, 0.5f * (1.6f + ySide)), P(1, f * 7.2f, 1.6f)};
+            } else {
+                inner = {P(1, f * 7.3f, 1.6f)};
+            }
+            for (const ImVec2& q : {P(1, f * 5.8f, 4.4f), P(1, f * 3.0f, hairlineY), P(1, partX, hairlineY + 0.3f)}) inner.push_back(q);
+            std::vector<ImVec2> poly = smoothPath(outer, false), in = smoothPath(inner, false);
+            poly.insert(poly.end(), in.begin(), in.end());
+            d->AddConcavePolyFilled(poly.data(), int(poly.size()), kHairFill);
+            d->AddPolyline(poly.data(), int(poly.size()), kHair, ImDrawFlags_Closed, 1.6f);
         }
         if (sp.part != fbh::PartType::None) d->AddLine(P(1, partX, kR + t), P(1, partX, kR - 1.5f), kHandle, 2.0f);
         handles.push_back({9, 1, P(1, partX, kR + t + 0.4f), "Part position"});

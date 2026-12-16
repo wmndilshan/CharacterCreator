@@ -54,7 +54,10 @@ static void drawPoseEditor(CharacterCreatorContext& ctx, CharacterCreatorActions
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImDrawList* d = ImGui::GetWindowDrawList();
     d->AddRectFilled(o, ImVec2(o.x + W, o.y + H), IM_COL32(12, 13, 15, 255), 4.0f);
-    auto P = [&](int j) { return ImVec2(o.x + kLay[j].x * W, o.y + kLay[j].y * H); };
+    // the figure keeps its proportions: it is laid out in a mapW x H box centred in the panel, so widening the
+    // inspector widens the dark backdrop, not the body (it used to stretch the torso and arms sideways)
+    const float mapW = std::min(W, H / 1.15f), mapX = o.x + 0.5f * (W - mapW);
+    auto P = [&](int j) { return ImVec2(mapX + kLay[j].x * mapW, o.y + kLay[j].y * H); };
     const ImU32 limb = IM_COL32(150, 154, 160, 255);
     for (int j = 1; j < 24; ++j) d->AddLine(P(kParent[j]), P(j), limb, 10.0f);
     d->AddCircleFilled(P(15), H * 0.055f, limb, 24);   // head
