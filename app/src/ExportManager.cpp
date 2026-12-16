@@ -75,7 +75,8 @@ ExportReport ExportManager::exportCurrentAssembly(
                 fs::path dstTex = outDir / texName;
                 std::error_code ec;
                 if (fs::weakly_canonical(props.diffuseTexPath, ec) != fs::weakly_canonical(dstTex, ec)) {
-                    fs::copy_file(props.diffuseTexPath, dstTex, fs::copy_options::overwrite_existing, ec);
+                    fs::remove(dstTex, ec);   // MinGW libstdc++: overwrite_existing fails with "File exists"
+                    fs::copy_file(props.diffuseTexPath, dstTex, ec);
                 }
                 if (rep.texturePath.empty()) rep.texturePath = dstTex.string();
                 mfs << "map_Kd " << texName << "\n";

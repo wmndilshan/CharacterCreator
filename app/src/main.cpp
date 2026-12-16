@@ -2783,7 +2783,11 @@ int main(int argc, char** argv) {
                 const std::string n = e.path().filename().string(), ext = e.path().extension().string();
                 if (n.rfind("mv_fit_", 0) == 0 || n.rfind("crane_fit_", 0) == 0 || n.rfind("stage_", 0) == 0) continue;   // diagnostics
                 if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg") continue;
-                fs::copy_file(e.path(), dst / n, fs::copy_options::overwrite_existing);
+                // MinGW GCC 12 libstdc++: copy_file with overwrite_existing still throws "File exists" on Windows,
+                // so a second save into the same project failed. Remove the old copy first.
+                std::error_code rmEc;
+                fs::remove(dst / n, rmEc);
+                fs::copy_file(e.path(), dst / n);
             }
             for (const char* k : {"head_obj", "rig_json", "skin_png", "eye_png"}) {
                 const std::string v = jm.value(k, std::string());

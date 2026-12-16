@@ -1529,6 +1529,7 @@
                             for (const auto& f : fb::beardFields()) bj[f.name] = gResearch.beardParams.*(f.ptr);
                             return bj;
                         }()},
+                        {"hairVisible", istate.showHair},   // hair.set_bald / bald photo: part of the character
                         {"sculpt", {
                             {"headWidthMm", sc.headWidthMm}, {"craniumHeightMm", sc.craniumHeightMm},
                             {"templeWidthMm", sc.templeWidthMm}, {"cheekboneProminenceMm", sc.cheekboneProminenceMm},
@@ -1718,6 +1719,8 @@
                             for (const auto& f : fb::beardFields()) bp.*(f.ptr) = bj.value(f.name, bp.*(f.ptr));
                         }
                     }
+                    istate.showHair = app.value("hairVisible", true);   // older projects: hair shown
+                    gPhotoHairVisibleRequest = -1;   // the saved state wins over the re-adopted photo head's bald flag
                     {   // Face Mesh editor layer; a project without one clears any sculpt of the current session
                         auto& sc = exprParams.sculpt;
                         sc.meshIdx.clear();
