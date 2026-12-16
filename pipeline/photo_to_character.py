@@ -744,7 +744,7 @@ def appearance_hints(alignment_dir, al_views: dict, front_bgr: np.ndarray, front
     return out
 
 
-def build_side_targets(side_views_data, F) -> list:
+def build_side_targets(side_views_data, F, side_names=None) -> list:
     """Side-view fit targets from the Photo Workspace (alignment.json points + BiSeNet parsing): facing direction, the
     named profile points (px) and the face's forward contour per image row (the profile silhouette)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -752,6 +752,10 @@ def build_side_targets(side_views_data, F) -> list:
     out = []
     for k, (sbgr, sparse, spts) in enumerate(side_views_data):
         if sparse is None or not all(n in spts for n in ("nasion", "pronasale", "menton")):
+            continue
+        import fit_silhouette as fsil
+        if not fsil.is_profile(sparse):
+            print(f"side view {k}: both eyes visible (three-quarter view), not used as a profile", file=sys.stderr)
             continue
         face = np.isin(sparse, pp.FACE)
         facing = "right" if spts["pronasale"][0] > spts.get("tragus", (spts["nasion"][0] - 1, 0))[0] else "left"
@@ -764,9 +768,208 @@ def build_side_targets(side_views_data, F) -> list:
         h = abs(spts["menton"][1] - spts["nasion"][1])
         y_lo = spts.get("glabella", spts["nasion"])[1] - 0.15 * h
         y_hi = spts["menton"][1] - 0.03 * h
-        out.append({"name": f"side{k}", "facing": facing, "pts": {n: np.asarray(v, dtype=np.float64) for n, v in spts.items()},
+        out.append({"name": f"side{k}", "facing": facing, "parse": sparse, "view_index": k, "view": side_names[k] if side_names else "",
+                    "pts": {n: np.asarray(v, dtype=np.float64) for n, v in spts.items()},
                     "rows": rows, "front": fr[ok], "y_lo": y_lo, "y_hi": y_hi, "w_curve": 0.55, "ear": ""})
     return out
+
+
+CRANIUM_FIT = __import__("os").environ.get("FB_CRANIUM_FIT", "1") != "0"
+FACE_OUTLINE_FIT = __import__("os").environ.get("FB_FACE_OUTLINE_FIT", "1") != "0"
+W_OUTLINE = 0.35        # per row target, px; the 68 landmarks weigh ~1 each
+
+
+def fit_cranium(q0, side_fits, front_parse, obs2d, img_shape, out_dir, side_views_data, m) -> tuple[dict, np.ndarray | None]:
+    """Stage 2c (see the call site). Returns (report, accepted parameter vector or None when the gate rejects)."""
+    import pickle
+    import fit_silhouette as fsil
+    vt, S50, b0, b1, total_q = m["vt"], m["S50"], m["idx_b0"], m["idx_e0"], m["total_q"]
+    masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+    drop = np.zeros(len(vt), bool)
+    for k in ("left_ear", "right_ear", "neck", "left_eyeball", "right_eyeball"):
+        drop[np.asarray(masks[k])] = True
+    cand = np.nonzero(~drop)[0]
+
+    def proj_front(q, V):
+        return project_persp((rodrigues(q[1:4]) @ V.T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])[0]
+
+    def proj_side(k):
+        o = m["base"] + k * m["n_side"]
+
+        def f(q, V):
+            Y = V @ rodrigues(q[o:o + 3]).T
+            s_ = np.exp(q[o + 3])
+            return np.stack([s_ * Y[:, 0] + q[o + 4], -s_ * Y[:, 1] + q[o + 5]], axis=1)
+        return f
+
+    views = []   # (name, centre, rays, projector, wedge)
+    fh_front = float(obs2d[8, 1] - obs2d[27, 1])
+    if front_parse is not None and front_parse.shape[:2] == tuple(img_shape[:2]):
+        c = 0.5 * (obs2d[0] + obs2d[16])
+        rays = fsil.outline_targets(front_parse, c, np.arange(-88, 89, 4), 0.0, float(obs2d[17:27, 1].min()), 2.4 * fh_front, "front",
+                                    m["parse_boxes"].get("front"))
+        if rays:
+            views.append(("front", c, rays, proj_front, max(6.0, 0.035 * fh_front)))
+    for k, sf in enumerate(side_fits):
+        if sf.get("parse") is None or "tragus" not in sf["pts"]:
+            continue
+        fh = abs(sf["pts"]["menton"][1] - sf["pts"]["nasion"][1])
+        c = sf["pts"]["tragus"]
+        rays = fsil.outline_targets(sf["parse"], c, np.arange(-70, 101, 4), 1.0 if sf["facing"] == "right" else -1.0,
+                                    float(sf["pts"].get("glabella", sf["pts"]["nasion"])[1]), 2.0 * fh, sf["name"],
+                                    m["parse_boxes"].get(sf["view"]))
+        if rays:
+            views.append((sf["name"], c, rays, proj_side(k), max(6.0, 0.035 * fh)))
+    if not views:
+        return {"skipped": "no head outline targets"}, None
+
+    W_RAY = 0.8
+    beta = q0[b0:b1]
+    V0 = vt + S50 @ beta                      # the identity from stages 2/2b; this stage leaves it untouched
+    deform = CraniumDeform(V0, m["L_T"] + m["L_S"] @ beta, m["F"])
+
+    def geom(c, idx):
+        return deform.apply(V0, c)[idx]
+
+    def qof(x):              # x = [cranium log-scales (4), front camera (7: log s, rot, tx, ty, log f)]
+        q = q0.copy()
+        q[0:7] = x[CraniumDeform.N:]
+        return q
+
+    def corr(x):
+        out = []
+        Vc = deform.apply(V0, x[:CraniumDeform.N])
+        q = qof(x)
+        for _, cen, rays, pf, wedge in views:
+            P = np.zeros((len(vt), 2))
+            P[cand] = pf(q, Vc[cand])
+            idx = fsil.ray_vertices(P, cand, cen, rays, wedge)
+            sel = idx >= 0
+            out.append((cen, [r for r, s in zip(rays, sel) if s], idx[sel], pf))
+        return out
+
+    def crane_res(x, cs):
+        Vc = deform.apply(V0, x[:CraniumDeform.N])
+        q = qof(x)
+        return np.concatenate([fsil.ray_residuals(pf(q, Vc[idx]), cen, rays, W_RAY) for cen, rays, idx, pf in cs])
+
+    def lmk_rms(q):
+        L3 = m["L_T"] + m["L_S"] @ q[b0:b1] + m["L_E"] @ q[b1:total_q]
+        return float(np.sqrt(np.mean(np.sum((proj_front(q, L3) - obs2d) ** 2, axis=1))))
+
+    def rms(r):
+        return float(np.sqrt(np.mean(r ** 2))) if r.size else 0.0
+
+    nC = CraniumDeform.N
+    x0 = np.concatenate([np.zeros(nC), q0[0:7]])
+    before = {"cranium_rms_px": rms(crane_res(x0, corr(x0)) / W_RAY), "lmk_rms_px": lmk_rms(q0), "focal_px": float(np.exp(q0[6]))}
+    x = x0.copy()
+    L3b = m["L_T"] + m["L_S"] @ beta
+    px_per_m = fh_front / max(abs(float(L3b[27, 1] - L3b[8, 1])), 1e-3)
+    lo = np.concatenate([CraniumDeform.LO, m["bounds"][0][0:7]])
+    hi = np.concatenate([CraniumDeform.HI, m["bounds"][1][0:7]])
+    x = np.clip(x, lo + 1e-9, hi - 1e-9)
+    # the front landmarks stay in the objective: the camera may only move where they agree (mostly the focal length,
+    # i.e. how strongly the face is in front of the skull - landmarks alone barely see it)
+    for _ in range(4):
+        cs = corr(x)
+        x = least_squares(lambda y: np.concatenate([m["res_joint"](qof(y)[:total_q]), crane_res(y, cs), deform.reg(y[:nC], px_per_m)]), x,
+                          bounds=(lo, hi), loss="soft_l1", f_scale=6.0, max_nfev=80).x
+    qx_ = qof(x)
+    after = {"cranium_rms_px": rms(crane_res(x, corr(x)) / W_RAY), "lmk_rms_px": lmk_rms(qx_), "focal_px": float(np.exp(qx_[6]))}
+    after["per_view_rms_px"] = {n: rms(crane_res(x, [cs_]) / W_RAY) for (n, *_), cs_ in zip(views, corr(x))}
+    after["per_view_bias_px"] = {n: float(np.mean(crane_res(x, [cs_]) / W_RAY)) for (n, *_), cs_ in zip(views, corr(x))}
+    ok = after["cranium_rms_px"] < 0.9 * before["cranium_rms_px"] and after["lmk_rms_px"] <= 1.10 * before["lmk_rms_px"] + 0.5
+    c = x[:nC]
+    rep = {"views": {n: {"rays": len(r), "hair_rays": int(sum(y["hair"] for y in r))} for n, _, r, _, _ in views},
+           "before": before, "after": after, "params": dict(zip(CraniumDeform.NAMES, map(float, c))), "accepted": bool(ok)}
+
+    # diagnostic overlays: target outline points (green skin, orange hair), accepted model outline points (blue)
+    xa = x if ok else x0
+    ca, qa = xa[:nC], qof(xa)
+    for (name, cen, rays, pf, _), (_, rays_c, idx, _) in zip(views, corr(xa)):
+        img = m["images"].get(name)
+        if img is None:
+            continue
+        img = img.copy()
+        for r in rays:
+            cv2.circle(img, tuple(int(v) for v in r["xy"]), 5, (0, 165, 255) if r["hair"] else (0, 255, 0), -1)
+        for p in pf(qa, geom(ca, idx)):
+            cv2.circle(img, (int(p[0]), int(p[1])), 4, (255, 80, 0), -1)
+        cv2.circle(img, (int(cen[0]), int(cen[1])), 6, (255, 0, 255), -1)
+        cv2.imwrite(str(out_dir / f"crane_fit_{name}.png"), img)
+    return rep, ((deform, ca, qa) if ok else None)
+
+
+class CraniumDeform:
+    """Region-limited skull reshaping on the FLAME vertices (topology, UVs and rig untouched; the studio head follows
+    through the usual FLAME->studio transfer). About a pivot at brow height in the head centre:
+      width       log-scale of x,
+      arc_<deg>   radial offset (m) of a smooth bump on the sagittal arc (0 = top of the head, 90 = back, -60 = forehead).
+    The blend weight is 0 at and below the brows / ears and in front of the face, so face geometry is never moved."""
+    ARC = (-60, -30, 0, 30, 60, 90, 120)
+    SIGMA = 24.0
+    N = 1 + len(ARC)
+    NAMES = ("width",) + tuple(f"arc_{a}" for a in ARC)
+    LO = np.array([-0.40] + [-0.045] * len(ARC))
+    HI = np.array([0.20] + [0.025] * len(ARC))
+
+    def __init__(self, V: np.ndarray, L3: np.ndarray, F: np.ndarray | None = None):
+        brow_y = float(L3[17:27, 1].mean())
+        brow_top = float(L3[17:27, 1].max()) + 0.005
+        ear_y = float(0.5 * (L3[0, 1] + L3[16, 1]))
+        head = V[V[:, 1] > ear_y]
+        self.p = np.array([0.0, brow_y, float(0.5 * (head[:, 2].min() + head[:, 2].max()))])
+        face_z = float(L3[27, 2])
+        t_up = np.clip((V[:, 1] - brow_top) / 0.03, 0.0, 1.0)
+        t_up = t_up * t_up * (3 - 2 * t_up)
+        # the back of the skull: also below brow height (down to the ears), but never the face or the neck
+        t_back = np.clip((V[:, 1] - (ear_y - 0.03)) / max(brow_y - ear_y + 0.03, 1e-3), 0.0, 1.0) * np.clip((self.p[2] - V[:, 2]) / 0.05, 0.0, 1.0)
+        t_back = t_back * t_back * (3 - 2 * t_back)
+        w = np.maximum(t_up, t_back) * (V[:, 2] < face_z + 0.01)
+        # diffuse the weight over the mesh so no crease forms where a ramp ends (e.g. behind the ears); the face below
+        # the brows and in front of the pivot stays pinned at zero, the skull above stays near one
+        import pickle
+        masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+        face_v = np.zeros(len(V), bool)
+        for k in ("face", "eye_region", "nose", "lips", "left_eyeball", "right_eyeball"):
+            face_v[np.asarray(masks[k])] = True
+        pin0 = (face_v & (V[:, 1] < brow_top)) | ((V[:, 1] < ear_y - 0.03) & (V[:, 2] > self.p[2]))
+        pin1 = t_up >= 1.0
+        if F is not None:
+            n = len(V)
+            e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+            A = __import__("scipy.sparse", fromlist=["coo_matrix"]).coo_matrix(
+                (np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), shape=(n, n)).tocsr()
+            A.data[:] = 1.0
+            deg = np.asarray(A.sum(1)).ravel()
+            for _ in range(40):
+                w = 0.5 * w + 0.5 * (A @ w) / np.maximum(deg, 1)
+                w[pin0] = 0.0
+                w[pin1] = 1.0
+        self.w = w
+        d = V - self.p
+        self.dx = d[:, 0]
+        # the arc angle is measured about a left-right axis at ear level (the weight is ~0 there), not at brow height:
+        # near that axis the angle is undefined, so the bumps also fade within 3 cm of it
+        pa = np.array([0.0, ear_y - 0.01, self.p[2]])
+        da = V - pa
+        self.u = da / np.maximum(np.linalg.norm(da, axis=1, keepdims=True), 1e-6)
+        th = np.degrees(np.arctan2(-da[:, 2], da[:, 1]))        # 0 up, +90 back, -90 front
+        rho = np.hypot(da[:, 1], da[:, 2])
+        fade = np.clip(rho / 0.03, 0.0, 1.0)
+        fade = fade * fade * (3 - 2 * fade)
+        self.B = fade[:, None] * np.exp(-0.5 * ((th[:, None] - np.asarray(self.ARC)[None]) / self.SIGMA) ** 2)   # (V, K)
+
+    def apply(self, V: np.ndarray, c: np.ndarray) -> np.ndarray:
+        out = V.copy()
+        out[:, 0] += self.w * (np.exp(c[0]) - 1) * self.dx
+        out += (self.w * (self.B @ c[1:]))[:, None] * self.u
+        return out
+
+    def reg(self, c: np.ndarray, px_per_m: float) -> np.ndarray:
+        a = c[1:]
+        return np.concatenate([[0.25 * 0.12 * px_per_m * c[0]], 0.25 * px_per_m * a, 0.6 * px_per_m * np.diff(a)])
 
 
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
@@ -776,6 +979,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     al_views = {}
     front_parse = None
     side_views_data: list[tuple[np.ndarray, np.ndarray | None, dict]] = []
+    side_names: list[str] = []
     if alignment_dir is not None and (alignment_dir / "alignment.json").exists():
         try:
             al = json.load(open(alignment_dir / "alignment.json"))
@@ -803,6 +1007,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 spts = {k: (float(pt["x"]), float(pt["y"])) for k, pt in sv.get("points", {}).items() if "x" in pt and "y" in pt}
                 if sbgr is not None:
                     side_views_data.append((sbgr, sparse, spts))
+                    side_names.append(sname)
                 if sname == "left" and left_path is None:
                     left_path = img_p
                 if sname == "right" and right_path is None:
@@ -915,6 +1120,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     idx_e0 = idx_b0 + N_PC
     total_q = idx_e0 + 15
 
+    outline = {"idx": None, "x": None}
+
     def res_joint(q):
         sc = np.exp(q[0])
         R = rodrigues(q[1:4])
@@ -941,6 +1148,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             jw3 = max(0.06, float(L3[16, 0] - L3[0, 0]))
             fh3 = max(0.05, float(L3[27, 1] - L3[8, 1]) * 1.45)
             extra.append(0.20 * iod_px * ((jw3 / fh3) - back_wh))
+        if outline["idx"] is not None:     # front face silhouette (cheeks / jaw), fixed correspondences per solve
+            ids = outline["idx"]
+            Vo = vt[ids] + S50[ids] @ beta + E15[ids] @ psi
+            po, _ = project_persp((R @ Vo.T).T, sc, f_px, tx, ty)
+            extra.extend(W_OUTLINE * (po[:, 0] - outline["x"]))
         return np.concatenate([data_err, reg_b, reg_e, reg_f, np.asarray(extra, dtype=np.float64)])
 
     q0 = np.zeros(total_q, dtype=np.float64)
@@ -954,13 +1166,62 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     sol = least_squares(res_joint, q0, bounds=(lb, ub), max_nfev=95)
     qx = sol.x.copy()
 
+    # Stage 2a: front face silhouette. The 68 landmarks' jaw contour is a 2D outline matched to fixed 3D points, and
+    # nothing else sees the cheeks; the parsed face edge per row (eye line .. above the chin, rows next to hair or ears
+    # skipped) constrains the face width directly. Correspondences: the model's outermost vertex in each row, refreshed
+    # between solves. Every later stage keeps this term (it lives in res_joint).
+    outline_report = {}
+    if FACE_OUTLINE_FIT and front_parse is not None and front_parse.shape[:2] == bgr.shape[:2]:
+        import fit_silhouette as fsil
+        fh_px = float(obs2d[8, 1] - obs2d[27, 1])
+        tg = fsil.face_edge_targets(front_parse, float(obs2d[36:48, 1].mean()), float(obs2d[8, 1] - 0.08 * fh_px))
+        masks_o = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+        drop = np.zeros(len(vt), bool)
+        for k in ("left_ear", "right_ear", "neck", "left_eyeball", "right_eyeball"):
+            drop[np.asarray(masks_o[k])] = True
+        cand_o = np.nonzero(~drop)[0]
+
+        def edge_rms(q, ids, xs):
+            Vo = vt[ids] + S50[ids] @ q[idx_b0:idx_e0] + E15[ids] @ q[idx_e0:total_q]
+            po, _ = project_persp((rodrigues(q[1:4]) @ Vo.T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
+            return float(np.sqrt(np.mean((po[:, 0] - xs) ** 2)))
+
+        def refresh(q):
+            Vc = vt[cand_o] + S50[cand_o] @ q[idx_b0:idx_e0] + E15[cand_o] @ q[idx_e0:total_q]
+            P = np.zeros((len(vt), 2))
+            P[cand_o], _ = project_persp((rodrigues(q[1:4]) @ Vc.T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
+            idx = fsil.face_edge_vertices(P, cand_o, tg, max(3.0, 0.012 * fh_px))
+            sel = idx >= 0
+            return idx[sel], np.array([t["x"] for t, k in zip(tg, sel) if k])
+
+        if len(tg) >= 20:
+            ids0, xs0 = refresh(qx)
+            before = edge_rms(qx, ids0, xs0)
+            lmk_before = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(qx[1:4]) @ (L_T + L_S @ qx[idx_b0:idx_e0] + L_E @ qx[idx_e0:total_q]).T).T, np.exp(qx[0]), float(np.exp(qx[6])), qx[4], qx[5])[0] - obs2d) ** 2, axis=1))))
+            q_try = qx.copy()
+            for _ in range(3):
+                outline["idx"], outline["x"] = refresh(q_try)
+                q_try = least_squares(res_joint, q_try, bounds=(lb, ub), max_nfev=60).x
+            ids1, xs1 = refresh(q_try)
+            after = edge_rms(q_try, ids1, xs1)
+            lmk_after = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(q_try[1:4]) @ (L_T + L_S @ q_try[idx_b0:idx_e0] + L_E @ q_try[idx_e0:total_q]).T).T, np.exp(q_try[0]), float(np.exp(q_try[6])), q_try[4], q_try[5])[0] - obs2d) ** 2, axis=1))))
+            accepted = after < before and lmk_after <= 1.10 * lmk_before + 0.5
+            outline_report = {"targets": len(tg), "edge_rms_px_before": before, "edge_rms_px_after": after,
+                              "lmk_rms_px_before": lmk_before, "lmk_rms_px_after": lmk_after, "accepted": bool(accepted)}
+            if accepted:
+                qx = q_try
+                outline["idx"], outline["x"] = ids1, xs1      # keep the term (fresh correspondences) for later stages
+            else:
+                outline["idx"], outline["x"] = None, None
+            print("face outline fit:", json.dumps(outline_report), file=sys.stderr)
+
     # Stage 2b (Phase 20 likeness): joint multi-view fit. The front photo alone cannot see depth (nose projection,
     # forehead slope, lip and chin position): the side photos constrain it directly. One shared identity (beta) is fit
     # to the front 68 landmarks AND, per side view, its semantic profile points (nasion, nose tip, nose base, lips,
     # chin, ear) and its whole profile silhouette (FLAME midline vs the photo's parsed face contour), each side view
     # with its own orthographic camera and its own (small) expression.
     mv_report = {}
-    side_fits = build_side_targets(side_views_data, F) if side_views_data else []
+    side_fits = build_side_targets(side_views_data, F, side_names) if side_views_data else []
     if side_fits:
         mid_idx = np.nonzero((np.abs(vt[:, 0]) < 0.0015) & (vt[:, 2] > L_T[0, 2]) & (vt[:, 1] > L_T[8, 1] - 0.004) & (vt[:, 1] < L_T[27, 1] + 0.055))[0]
         # keep only the outer profile: a midline vertex hidden behind another within +-3 mm height (lip interior) is dropped
@@ -1075,6 +1336,28 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                     cv2.circle(img, (int(sf["pts"][name][0]), int(sf["pts"][name][1])), 6, (0, 255, 0), -1)
             cv2.imwrite(str(out_dir / f"mv_fit_{sf['name']}.png"), img)
 
+    # Stage 2c: cranium silhouette. Landmarks stop at the brows, so without this the skull stays FLAME's mean skull.
+    # The photo's head outline above the brows (front + each profile) pulls the skull where it shows skin and only
+    # caps it where hair covers it. Kept only if the landmark and profile fits stay as good (closed-loop gate).
+    crane_report = {}
+    crane_deform = None
+    if CRANIUM_FIT:
+        q_full = solm.x.copy() if side_fits else qx.copy()
+        crane_report, q_new = fit_cranium(q_full, side_fits, front_parse, obs2d, bgr.shape, out_dir, side_views_data, dict(
+            vt=vt, S50=S50, F=F, idx_b0=idx_b0, idx_e0=idx_e0, total_q=total_q, n_side=(16 if side_fits else 0),
+            base=total_q, res_joint=res_joint, res_mv=(res_mv if side_fits else None),
+            side_residuals=(side_residuals if side_fits else None), L_T=L_T, L_S=L_S, L_E=L_E,
+            bounds=((lb2, ub2) if side_fits else (lb, ub)),
+            parse_boxes={k: v.get("parse_box") for k, v in al_views.items()},
+            images={"front": bgr, **{sf["name"]: side_views_data[sf["view_index"]][0] for sf in side_fits}}))
+        crane_deform = q_new            # (CraniumDeform, params, q with the refined front camera) or None
+        if crane_deform is not None:
+            qx = qx.copy()
+            qx[0:7] = crane_deform[2][0:7]
+        print("cranium fit:", json.dumps(crane_report), file=sys.stderr)
+        if mv_report is not None:
+            mv_report["cranium"] = crane_report
+
     sc = float(np.exp(qx[0]))
     R_cam = rodrigues(qx[1:4])
     tx, ty = float(qx[4]), float(qx[5])
@@ -1101,6 +1384,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     # Reconstruct clean NEUTRAL-POSED identity 3D head (discard temporary expression psi!)
     V_neutral_5023 = vt + S50 @ beta
+    if crane_deform is not None:
+        V_neutral_5023 = crane_deform[0].apply(V_neutral_5023, crane_deform[1])
     V_posed_5023 = V_neutral_5023 + E15 @ psi
 
     # the subject's FLAME meshes (neutral identity and the photo pose) for the scan-base Headshot wrap (scan_wrap.py)
@@ -1235,6 +1520,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "focal_px": f_px,
         "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
         "multiview": mv_report,
+        "face_outline": outline_report,
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
     }
@@ -1244,6 +1530,36 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         json.dump(meta, f, indent=2)
     print(json.dumps(meta, indent=2))
     return meta
+
+
+def auto_align(front: Path, left: Path | None, right: Path | None, out_dir: Path) -> Path | None:
+    """Side photos without a Photo Workspace alignment folder (the bridge's photo.build, scripted builds): run the same
+    observation steps the workspace runs (BiSeNet parsing + MediaPipe, then the named profile points) into
+    <out>/align, so the multi-view and cranium stages see the side views. FB_PHOTO_AUTO_ALIGN=0 restores the old
+    front-only fit. Any failure falls back to that, with a warning."""
+    import os, subprocess
+    if os.environ.get("FB_PHOTO_AUTO_ALIGN", "1") == "0":
+        return None
+    al = out_dir / "align"
+    here = Path(__file__).resolve().parent
+    views = [f"front={front.resolve()}"]
+    for name, p in (("left", left), ("right", right)):
+        if p is not None and p.is_file():
+            views.append(f"{name}={p.resolve()}")
+    env = dict(os.environ, PYTHONUTF8="1")
+    try:
+        al.mkdir(parents=True, exist_ok=True)
+        for args in ([str(here / "prepare_photo_views.py"), str(al)] + views, [str(here / "photo_points.py"), str(al)]):
+            r = subprocess.run([sys.executable] + args, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode != 0:
+                raise RuntimeError(f"{Path(args[0]).name} exited {r.returncode}: {r.stderr[-400:]}")
+        if not (al / "alignment.json").exists():
+            raise RuntimeError("no alignment.json written")
+        print(f"auto-align: side views observed -> {al}", file=sys.stderr)
+        return al
+    except Exception as e:
+        print(f"Warning: auto-align failed, fitting the front photo only ({e})", file=sys.stderr)
+        return None
 
 
 def main() -> int:
@@ -1269,6 +1585,9 @@ def main() -> int:
     if args.detect_only:
         res = detect_photo_only(front_p, Path(args.out)) if front_p else {"ok": False, "error": "Missing --front"}
         return 0 if res.get("ok") else 1
+
+    if al_dir is None and front_p is not None and (args.left or args.right):
+        al_dir = auto_align(front_p, Path(args.left) if args.left else None, Path(args.right) if args.right else None, Path(args.out))
 
     res = fit_photo_3d(
         front_p,
