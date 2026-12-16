@@ -105,6 +105,7 @@ const CORE = new Set(["studio.catalog", "studio.state", "studio.wait_idle", "stu
 export function groupOf(name: string): string {
   if (CORE.has(name)) return "core";
   const pre = name.split(".")[0];
+  if (name.startsWith("face.fit.")) return "photo";   // reconstruction evidence travels with photo.build_character
   if (pre === "face" || pre === "character") return "character";
   if (pre === "motion") return "body";
   if (pre === "image") return "vision";

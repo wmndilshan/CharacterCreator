@@ -501,6 +501,17 @@ const hairTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "hair.set_bald", risk: "edit", scopes: ["Hair"],
+    description: "Show the head bald (hair hidden, the groom kept) or bring the hair back. Use for bald or shaved subjects. " +
+      "Verified by the studio state's hair.visible flag.",
+    schema: z.object({ bald: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.set_bald", { bald: a.bald });
+      await ctx.studio.waitFor("/hair/visible", "eq", !a.bald, 5000);
+      return ok(a.bald ? "hair hidden (bald)" : "hair shown", ctx, "command", { data: { before: r.before, after: r.after } });
+    }),
+  }),
+  defineTool({
     name: "hair.set_colour", risk: "edit", scopes: ["Hair"],
     description: "Hair pigment: 'Darkness (Eumelanin)' 0.2..12 (higher = darker; ~8-10 dark brown, 12 black), 'Warmth / Auburn' 0..3, " +
       "'Silver / Gray Blend' 0..1, 'Ombre Tip Lighten' 0..0.6, 'Strand Variation' 0..0.5. Highlights: 'Highlight Amount' 0..1 is the fraction " +
@@ -1202,7 +1213,7 @@ const partTools: ToolDef[] = [
 export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.build_character", risk: "destructive", scopes: ["Character"],
-    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~2-4 min, runs in the background); then call photo.status once, it waits for the build.",
+    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~3-6 min with side photos: they are parsed and fitted too; runs in the background); then call photo.status once, it waits for the build.",
     schema: z.object({
       front: z.string().describe("path to the front photo (.jpg/.png)"),
       left: z.string().optional(), right: z.string().optional(),
@@ -1217,8 +1228,8 @@ export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.status", risk: "read", scopes: ["*"],
     description: "Progress of a photo -> character build: busy / completed / ok / error and the adopted head. Waits for a running " +
-      "build to finish (up to wait_s, default 240 s) before answering, so one call is enough: do not poll it in a loop.",
-    schema: z.object({ wait_s: z.number().min(0).max(300).default(240).describe("seconds to wait for a running build to finish (0 = answer now)") }),
+      "build to finish (up to wait_s, default 420 s) before answering, so one call is enough: do not poll it in a loop.",
+    schema: z.object({ wait_s: z.number().min(0).max(600).default(420).describe("seconds to wait for a running build to finish (0 = answer now)") }),
     run: (a, ctx) => guard(ctx, async () => {
       // one blocking call instead of a model round-trip per poll (a polling agent spent its whole call budget on a 4 min build)
       if (a.wait_s > 0) {
@@ -1227,6 +1238,79 @@ export const photoTools: ToolDef[] = [
       const r = await ctx.studio.call("photo.status");
       const msg = r.busy ? "photo build running" : r.completed ? (r.ok ? "photo build finished; head adopted" : `photo build failed: ${r.error}`) : "no photo build this session";
       return ok(msg, ctx, "read", { data: r });
+    }),
+  }),
+  // face.fit.*: the reconstruction's own evidence. A build runs with photo.build_character / photo.status (the fit
+  // itself, its gates and the keep-the-better-result rule live in pipeline/photo_to_character.py); these read the
+  // fitter's report and score a build with the independent evaluator (tools/identity_eval.py), locally.
+  defineTool({
+    name: "face.fit.inspect", risk: "read", scopes: ["*"],
+    description: "The last photo build's fitting report: landmark RMS, the multi-view (profile) fit residuals, the cranium " +
+      "silhouette stage (before/after error, accepted or rejected by its gate) and whether the side photos were used.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.call("photo.status");
+      if (!st.meta || !fs.existsSync(st.meta)) throw new BridgeError("NO_BUILD", "no finished photo build this session (photo.build_character first)");
+      const m = JSON.parse(fs.readFileSync(st.meta, "utf8"));
+      const dir = path.dirname(st.meta);
+      const mv = m.multiview ?? {};
+      const data = {
+        build_dir: dir, ok: m.ok, lmk_rms_px: m.lmk_rms_px, iod_px: m.iod_px, focal_px: m.focal_px,
+        side_views_used: Array.isArray(mv.views) ? mv.views.length : 0,
+        side_residual_px: mv.views ? { before: mv.side_residual_rms_before_px, after: mv.side_residual_rms_after_px } : null,
+        cranium: mv.cranium ?? null, auto_aligned: fs.existsSync(path.join(dir, "align", "alignment.json")),
+      };
+      const cr = data.cranium?.accepted === undefined ? "cranium stage not run" : data.cranium.accepted ? "cranium fit accepted" : "cranium fit rejected by its gate";
+      return ok(`fit: landmark RMS ${Number(m.lmk_rms_px).toFixed(1)} px, ${data.side_views_used} side view(s), ${cr}`, ctx, "read", { data });
+    }),
+  }),
+  defineTool({
+    name: "face.fit.validate", risk: "read", scopes: ["*"],
+    description: "Score a photo build with the independent evaluator: re-detected front landmarks per region, face-outline and " +
+      "width error, profile contour and cranium outline per side photo (normalised by eye span / face height). Default: the last build.",
+    schema: z.object({ build_dir: z.string().optional().describe("a photo build folder (default: the last build)") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let dir = a.build_dir;
+      if (!dir) {
+        const st = await ctx.studio.call("photo.status");
+        if (!st.meta) throw new BridgeError("NO_BUILD", "no photo build this session");
+        dir = path.dirname(st.meta);
+      } else if (!insideRoots(dir, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${dir} is outside the approved roots`);
+      const align = path.join(dir, "align");
+      if (!fs.existsSync(path.join(align, "alignment.json"))) throw new BridgeError("NO_OBSERVATIONS", "the build has no side-view observations (built from the front photo only)");
+      const root = path.resolve(moduleDir(import.meta.url), "../../../..");
+      const out = path.join(dir, "eval.json");
+      const p = spawnSync(projectPython(root), [path.join(root, "tools/identity_eval.py"), dir, align, "--json", out], { encoding: "utf8", timeout: 300000 });
+      if (p.status !== 0 || !fs.existsSync(out)) return { ok: false, summary: "evaluation failed", error: { code: "EVAL_FAILED", message: untrusted("evaluator", (p.stderr || "").slice(-1500), 1500) }, evidence: { path: "external", calls: [] } };
+      const rep = JSON.parse(fs.readFileSync(out, "utf8"));
+      return { ok: true, summary: "build scored (lower is better; overlays in <build>/eval/)", data: { summary: rep.summary, report: out }, evidence: { path: "external", calls: [] } };
+    }),
+  }),
+  defineTool({
+    name: "face.fit.compare", risk: "read", scopes: ["*"],
+    description: "Compare two scored builds (face.fit.validate first): per-metric change and which build is better. Lower errors are better; " +
+      "a build is only called better if no metric got clearly worse.",
+    schema: z.object({ before_dir: z.string(), after_dir: z.string() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      for (const d of [a.before_dir, a.after_dir]) if (!insideRoots(d, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${d} is outside the approved roots`);
+      const load = (d: string) => {
+        const f = path.join(d, "eval.json");
+        if (!fs.existsSync(f)) throw new BridgeError("NOT_SCORED", `${d} has no eval.json (run face.fit.validate on it)`);
+        return JSON.parse(fs.readFileSync(f, "utf8")).summary as Record<string, number | null>;
+      };
+      const b = load(a.before_dir), c = load(a.after_dir);
+      const rows: Record<string, { before: number; after: number; change: number }> = {};
+      let better = 0, worse = 0;
+      for (const k of Object.keys(b)) {
+        const x = b[k], y = c[k];
+        if (typeof x !== "number" || typeof y !== "number" || k.endsWith("bias_px")) continue;
+        const ex = k.endsWith("pct") ? Math.abs(x) : x, ey = k.endsWith("pct") ? Math.abs(y) : y;
+        rows[k] = { before: x, after: y, change: ey - ex };
+        if (ey < ex * 0.95 - 1e-4) better++;
+        else if (ey > ex * 1.10 + 1e-3) worse++;
+      }
+      const verdict = worse === 0 && better > 0 ? "after is better" : better === 0 && worse > 0 ? "before is better" : worse === 0 ? "no clear change" : "mixed: review the overlays";
+      return ok(`${verdict} (${better} metrics improved, ${worse} worse)`, ctx, "read", { data: { verdict, metrics: rows } });
     }),
   }),
 ];
