@@ -1202,7 +1202,7 @@ const partTools: ToolDef[] = [
 export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.build_character", risk: "destructive", scopes: ["Character"],
-    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~2-4 min, runs in the background); poll photo.status.",
+    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~2-4 min, runs in the background); then call photo.status once, it waits for the build.",
     schema: z.object({
       front: z.string().describe("path to the front photo (.jpg/.png)"),
       left: z.string().optional(), right: z.string().optional(),
@@ -1216,9 +1216,14 @@ export const photoTools: ToolDef[] = [
   }),
   defineTool({
     name: "photo.status", risk: "read", scopes: ["*"],
-    description: "Progress of a photo -> character build: busy / completed / ok / error and the adopted head.",
-    schema: z.object({}),
-    run: (_a, ctx) => guard(ctx, async () => {
+    description: "Progress of a photo -> character build: busy / completed / ok / error and the adopted head. Waits for a running " +
+      "build to finish (up to wait_s, default 240 s) before answering, so one call is enough: do not poll it in a loop.",
+    schema: z.object({ wait_s: z.number().min(0).max(300).default(240).describe("seconds to wait for a running build to finish (0 = answer now)") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      // one blocking call instead of a model round-trip per poll (a polling agent spent its whole call budget on a 4 min build)
+      if (a.wait_s > 0) {
+        try { await ctx.studio.waitFor("/photo/busy", "eq", false, a.wait_s * 1000); } catch { /* still running: report it */ }
+      }
       const r = await ctx.studio.call("photo.status");
       const msg = r.busy ? "photo build running" : r.completed ? (r.ok ? "photo build finished; head adopted" : `photo build failed: ${r.error}`) : "no photo build this session";
       return ok(msg, ctx, "read", { data: r });
