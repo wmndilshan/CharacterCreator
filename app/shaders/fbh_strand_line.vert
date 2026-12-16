@@ -128,7 +128,18 @@ vec4 fastExpNeg4(vec4 z) {
     return t;
 }
 
-vec3 ACESFilm(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+uniform int uToneMapLegacy;   // 0 (default): hue-preserving display mapping (cc_lighting.glsl ccToneMap), 1: legacy per channel
+vec3 ACESChannel(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+vec3 ACESFilm(vec3 x) {
+    x = max(x, vec3(0.0));
+    vec3 pc = ACESChannel(x);
+    float m = max(max(x.r, x.g), x.b);
+    if (uToneMapLegacy == 1 || m < 1e-6) return pc;
+    float tm = ACESChannel(vec3(m)).r;
+    return mix(x * (tm / m), pc, smoothstep(0.82, 1.0, tm));
+}
 
 vec3 toSRGBFast(vec3 lin) {
     vec3 c = ACESFilm(max(lin, vec3(0.0)));

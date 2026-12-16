@@ -417,7 +417,7 @@ void main() {
     color *= uExposure;
 
     // Match face_pbr_fast ACES + sRGB curve
-    vec3 mapped = ACESFilm(color);
+    vec3 mapped = ccToneMap(color);
     vec3 s1 = sqrt(clamp(mapped, 0.0, 1.0));
     FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(mapped) : s1 * (1.135 - 0.135 * s1), 1.0);
     if (uClay == 1) {   // Phase 20 clay: grey albedo, key + fill + soft rim, AO; no skin colour, no specular sheen

@@ -270,6 +270,7 @@ void bindLightingUniforms(GLuint program) {
         glUniform1f(loc("uShadowRes"), float(F.allocatedRes));
     }
     glUniform1i(loc("uOutputSrgb"), (F.ready && F.colour.exactSrgb) ? 1 : 0);
+    glUniform1i(loc("uToneMap"), F.colour.toneMap);
     const bool lut = F.ready && F.skin.model == 1 && F.skinLut;
     glUniform1i(loc("uSkinModel"), lut ? 1 : 0);
     if (lut) {

@@ -187,7 +187,7 @@ void main() {
     vec3 ambient = (uRenderMode == 9) ? vec3(0.0) : mix(vec3(0.18, 0.17, 0.17), vec3(0.34, 0.35, 0.38), hemi) * albedo * uAmbientStrength * ao;
 
     vec3 color = ambient + Lo * ao;
-    color = ACESFilm(color);
+    color = ccToneMap(color);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
     FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : mix(s1, sqrt(s1), 0.157), 1.0);
 }
