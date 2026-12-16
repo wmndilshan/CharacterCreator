@@ -368,6 +368,48 @@ const tests: Record<string, () => Promise<Outcome>> = {
       return { test: "N", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s) };
     } finally { await ed.close(); }
   },
+  // appearance tools (photo beard, hairline, region hairstyle, display mapping, skin colour) on a real photo build;
+  // every effect is verified from the editor state, not from the tools' own summaries
+  O: async () => {
+    const checks: Check[] = [];
+    const sdir = process.env.RECON_SUBJECT_DIR;
+    if (!sdir || !fs.existsSync(path.join(sdir, "front.png"))) {
+      return { test: "O", pass: true, checks: [], seconds: 0, notes: ["skipped: RECON_SUBJECT_DIR not set (local subject photos)"] };
+    }
+    const ed = await launchEditor("O", { lockInput: false });
+    try {
+      const model = scripted("O", ["build", "wait", "inspect appearance", "inspect beard", "inspect hairline", "load the hair tools", "taper the sides",
+                                   "legacy mapping", "calibrated mapping", "measure skin colour"], [
+        { calls: [{ name: "photo__build_character", args: { front: path.join(sdir, "front.png"), left: path.join(sdir, "side_a.png"), right: path.join(sdir, "side_b.png"), gender: process.env.RECON_GENDER ?? "auto" } }] },
+        { calls: [{ name: "photo__status", args: { wait_s: 600 } }] },
+        { calls: [{ name: "appearance__inspect", args: {} }] },
+        { calls: [{ name: "beard__inspect", args: {} }] },
+        { calls: [{ name: "hair__inspect_hairline", args: {} }] },
+        { calls: [{ name: "tools__load_groups", args: { groups: ["hair"] } }] },   // hair.* is a lazily loaded group
+        { calls: [{ name: "hair__set_region", args: { sides: { taper: 0.8, length_cm: 1.5 } } }] },
+        { calls: [{ name: "skin__set_display_mapping", args: { tone_map: "legacy" } }] },
+        { calls: [{ name: "skin__set_display_mapping", args: { tone_map: "calibrated" } }] },
+        { calls: [{ name: "skin__inspect_colour", args: {} }] },
+      ], "Appearance inspected and edited.");
+      const s = await runAgent(ed, model, "Build the character from these photos, report its appearance layers, taper the sides harder and compare the skin under both display mappings.");
+      const log = s.toolLog;
+      const by = (n: string) => log.filter((e) => e.name === n);
+      check(checks, "all tool calls ok", log.every((e) => e.ok), trace(s));
+      const after = await st(ed);
+      const ps = await ed.bridge.call("photo.status");
+      const meta = ps.meta && fs.existsSync(ps.meta) ? JSON.parse(fs.readFileSync(ps.meta, "utf8")) : {};
+      check(checks, "photo beard drives the strand beard when the photo has facial hair",
+        meta.facial_hair?.detected ? (after.beard?.enabled === true && after.beard?.photoCoverage === 1 && (after.beard?.hairs ?? 0) > 0)
+                                   : after.beard?.enabled !== true, { detected: meta.facial_hair?.detected, beard: after.beard });
+      check(checks, "hair.set_region changed the real groom spec", Math.abs((after.hair?.spec?.taper ?? -1) - 0.8) < 1e-3 &&
+        Math.abs((after.hair?.spec?.lengthSideCm ?? -1) - 1.5) < 1e-3, after.hair?.spec);
+      const feat = await ed.bridge.call("cmd.apply", { op: "render.features", args: {} });
+      check(checks, "display mapping back to calibrated", JSON.stringify(feat).includes("calibrated"), feat.colour ?? feat.tone_map);
+      check(checks, "inspection tools returned measurements", by("appearance.inspect")[0]?.ok === true && by("beard.inspect")[0]?.ok === true &&
+        by("hair.inspect_hairline")[0]?.ok === true && by("skin.inspect_colour")[0]?.ok === true, trace(s));
+      return { test: "O", pass: checks.every((c) => c.pass), checks, seconds: 0, trace: trace(s) };
+    } finally { await ed.close(); }
+  },
 };
 
 async function main() {

@@ -43,6 +43,22 @@ def shoot(b, T, view, name, light="Studio Key"):
     return b.call("studio.capture_viewport", name=name)["file"]
 
 
+def run_baselines(caps, views, T, out):
+    for run in ("baseline", "baseline2"):
+        pb, bb = launch(BASE_EXE, BASE_SHADERS, "face5", os.path.join(out, run))
+        try:
+            bb.call("session.open", client="render_features", lock_input=True)
+            bb.call("studio.wait_for_idle", timeout_ms=300000)
+            hide_feature_handles(bb)
+            bb.call("cmd.apply", op="render.quality", args={"name": "Still capture"})
+            bb.call("cmd.camera", view="face")
+            for v in views:
+                caps[(run, v)] = shoot(bb, T, v, f"{run}__{v}")
+            bb.call("session.close")
+        finally:
+            pb.terminate(); pb.wait(60)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "artifacts", "tests", "render_features")
     os.makedirs(out, exist_ok=True)
@@ -80,7 +96,10 @@ def main():
                                     ("full", True, "preintegrated", "srgb")]:
             b.call("cmd.apply", op="render.shadows", args={"enabled": sh})
             b.call("cmd.apply", op="render.skin_model", args={"model": skin})
-            b.call("cmd.apply", op="render.colour", args={"output": col})
+            # tone_map is pinned to legacy in every mode: check 1 compares against the frozen d52e2b1 binary, which predates
+            # the calibrated (hue-preserving) mapping that is now the default; checks 2-3 isolate shadows / skin model.
+            # The calibrated mapping has its own tests (tests/test_appearance.py, tests/test_appearance_editor.py).
+            b.call("cmd.apply", op="render.colour", args={"output": col, "tone_map": "legacy"})
             for v in views:
                 caps[(mode, v)] = shoot(b, T, v, f"{mode}__{v}")
         f = b.call("cmd.apply", op="render.features", args={})
@@ -93,19 +112,17 @@ def main():
 
     # 1. legacy parity against the frozen baseline binary
     if os.path.exists(BASE_EXE) and os.path.isdir(BASE_SHADERS):
-        for run in ("baseline", "baseline2"):
-            pb, bb = launch(BASE_EXE, BASE_SHADERS, "face5", os.path.join(out, run))
-            try:
-                bb.call("session.open", client="render_features", lock_input=True)
-                bb.call("studio.wait_for_idle", timeout_ms=300000)
-                hide_feature_handles(bb)
-                bb.call("cmd.apply", op="render.quality", args={"name": "Still capture"})
-                bb.call("cmd.camera", view="face")
-                for v in views:
-                    caps[(run, v)] = shoot(bb, T, v, f"{run}__{v}")
-                bb.call("session.close")
-            finally:
-                pb.terminate(); pb.wait(60)
+        # the frozen binary predates the v2 preview index (cache/previews/index.json, per-slot objects) and aborts on it
+        # at startup; it never needs the previews, so the index is moved aside while it runs and always restored
+        pidx = os.path.join(ROOT, "cache", "previews", "index.json")
+        aside = pidx + ".baseline-aside"
+        if os.path.exists(pidx):
+            os.replace(pidx, aside)
+        try:
+            run_baselines(caps, views, T, out)
+        finally:
+            if os.path.exists(aside):
+                os.replace(aside, pidx)
         for v in views:
             # run-to-run noise of the baseline itself (strand hair and cloth are not bit-stable between launches)
             n = np.abs(img(caps[("baseline", v)]) - img(caps[("baseline2", v)])).max(axis=2)
