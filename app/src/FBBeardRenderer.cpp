@@ -4,6 +4,7 @@
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -181,6 +182,14 @@ void FBBeardRenderer::sync(const FaceMeshData& m, const glm::vec3& eyeL, const g
 }
 
 void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, const glm::vec3& eyeR, const FBBeardParams& p) {
+    const auto tStart = std::chrono::steady_clock::now();
+    struct Report {   // one line per rebuild: hair count and CPU time (docs/windows/APPEARANCE_GPU_PERFORMANCE.md)
+        const std::vector<Hair>& h; std::chrono::steady_clock::time_point t0; float pc;
+        ~Report() {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "[beard] rebuild: %zu hairs in %.1f ms (photo coverage %.2f)\n", h.size(), ms, pc);
+        }
+    } report{hairs_, tStart, covW_ > 0 ? p.photoCoverage : 0.0f};
     tris_.clear(); hairs_.clear(); local_.clear(); width_.clear();
     nDark_ = 0;
     lm_ = Landmarks{};
