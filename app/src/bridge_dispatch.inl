@@ -691,7 +691,7 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -703,7 +703,7 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "timeline.save_clip", "history.undo", "history.redo"}},
+                             "render.lighting", "render.quality", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"}},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
                                {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
                                {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
@@ -723,7 +723,7 @@
                     auto num = [&](const char* k, double d) { return v.contains(k) && v[k].is_number() ? v[k].get<double>() : d; };
                     nlohmann::json res = {{"op", op}};
                     // the procedural style controls do nothing while a manual (guide) groom is on the head: say so
-                    if ((op == "hair.set" || op == "hair.new" || op == "hair.layout" || op == "hair.ties") && ctx.studio && ctx.studio->manualMode()) {
+                    if ((op == "hair.set" || op == "hair.set_region" || op == "hair.new" || op == "hair.layout" || op == "hair.ties") && ctx.studio && ctx.studio->manualMode()) {
                         bad("MANUAL_GROOM_ACTIVE", "the head carries a manual guide groom: edit it with groom.* ops, or groom.exit to return to style editing");
                         return;
                     }
@@ -754,6 +754,53 @@
                         // pigment is per-strand groom data, so colour edits regenerate too (see apply19::hairFields)
                         if (any) ctx.studio->requestRegenerate();
                         res["applied"] = applied; res["regenerating"] = any; res["geometry"] = geom;
+                    } else if (op == "hair.set_region") {
+                        // region-based hairstyle editing: {top: {length_cm, volume}, sides: {length_cm, volume, taper,
+                        // taper_height_deg}, back: {length_cm}, hairline_mm, nape_mm, curl: {pattern, radius_scale,
+                        // short_damping, coherence}, density, root_lift, part: {type: none|center|side, offset}}.
+                        // Every number maps onto a StyleSpec field and is range-checked like hair.set.
+                        if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
+                        static const std::vector<std::tuple<const char*, const char*, const char*>> map = {
+                            {"top", "length_cm", "lengthTopCm"}, {"top", "volume", "crownVolume"},
+                            {"sides", "length_cm", "lengthSideCm"}, {"sides", "volume", "sideVolume"}, {"sides", "taper", "taper"},
+                            {"sides", "taper_height_deg", "taperHeightDeg"}, {"back", "length_cm", "lengthBackCm"},
+                            {"curl", "pattern", "curlPattern"}, {"curl", "radius_scale", "curlRadiusScale"},
+                            {"curl", "short_damping", "shortCurlDamping"}, {"curl", "coherence", "clumping"},
+                            {"", "hairline_mm", "hairlineOffsetMm"}, {"", "nape_mm", "napeOffsetMm"}, {"", "density", "density"},
+                            {"", "root_lift", "rootLift"}, {"", "bulk", "bulk"}};
+                        nlohmann::json spec = ctx.studio->spec, applied = nlohmann::json::object();
+                        bool any = false;
+                        for (const auto& [grp, key, field] : map) {
+                            const nlohmann::json* src = &v;
+                            if (*grp) { if (!v.contains(grp) || !v[grp].is_object()) continue; src = &v[grp]; }
+                            if (!src->contains(key)) continue;
+                            const auto& val = (*src)[key];
+                            if (!val.is_number()) { bad("INVALID_PARAMS", std::string(*grp ? grp : "") + (*grp ? "." : "") + key + " must be a number"); return; }
+                            const float x = val.get<float>();
+                            float lo = -1e9f, hi = 1e9f;
+                            for (const auto& h : apply19::hairFields()) if (std::string(field) == h.name) { lo = h.lo; hi = h.hi; }
+                            if (std::string(field) == "density") { lo = 0.2f; hi = 2.0f; }
+                            if (x < lo - 1e-4f || x > hi + 1e-4f) { bad("OUT_OF_RANGE", std::string(field) + " range is [" + std::to_string(lo) + ", " + std::to_string(hi) + "]"); return; }
+                            applied[field] = {{"before", spec.value(field, 0.0)}, {"after", x}};
+                            spec[field] = x;
+                            any = true;
+                        }
+                        if (v.contains("part") && v["part"].is_object()) {
+                            const std::string t = v["part"].value("type", spec.value("part", std::string("center")));
+                            if (t != "none" && t != "center" && t != "side") { bad("INVALID_PARAMS", "part.type is none, center or side"); return; }
+                            applied["part"] = {{"before", spec.value("part", std::string())}, {"after", t}};
+                            spec["part"] = t;
+                            if (v["part"].contains("offset")) {
+                                const float o = std::clamp(v["part"].value("offset", 0.0f), -1.0f, 1.0f);
+                                applied["partOffset"] = {{"before", spec.value("partOffset", 0.0)}, {"after", o}};
+                                spec["partOffset"] = o;
+                            }
+                            any = true;
+                        }
+                        if (!any) { bad("INVALID_PARAMS", "hair.set_region needs at least one of top, sides, back, curl, part, hairline_mm, nape_mm, density, root_lift, bulk"); return; }
+                        ctx.studio->spec = spec.get<fbh::StyleSpec>();
+                        ctx.studio->requestRegenerate();
+                        res["applied"] = applied; res["regenerating"] = true;
                     } else if (op == "hair.set_bald") {
                         // the same switch as the Hair workspace's "Bald (hide hair)" button: the groom is kept, only
                         // the render of hair (and tie) stops, so un-balding restores the exact previous hair
@@ -1468,6 +1515,22 @@
                         if (ctx.body) ctx.body->fastShading = (i == 0);
                         if (ctx.studioHD) *ctx.studioHD = (i >= 1);
                         cc::rendering::features().shadow.resolution = cc::rendering::shadowResolutionForTier(i);
+                    } else if (op == "render.debug_view") {
+                        // colour-pipeline stages of the head shader for calibration (same renderer, same frame state):
+                        // the stage replaces the viewport shading until "final" is set again
+                        static const std::pair<const char*, int> kStages[] = {
+                            {"final", 0}, {"albedo", 7}, {"graded_albedo", 30}, {"irradiance", 31}, {"pre_tonemap", 32},
+                            {"no_specular", 8}, {"specular", 9}, {"no_ao", 11}};
+                        const std::string stg = v.value("stage", std::string());
+                        int mode = -1;
+                        for (const auto& [n, m] : kStages) if (stg == n) mode = m;
+                        if (mode < 0) { bad("INVALID_ARGUMENTS", "stage must be final | albedo | graded_albedo | irradiance | pre_tonemap | no_specular | specular | no_ao"); return; }
+                        istate.renderMode = mode;
+                        res["stage"] = stg;
+                        res["render_mode"] = mode;
+                        res["head_shader"] = (gResearch.useFastHeadShader && mode == 0) ? "face_pbr_fast" : "face_pbr";
+                        if (mode == 31) res["scale"] = 0.5;
+                        res["encoding"] = (mode >= 30) ? "exact sRGB" : (cc::rendering::features().colour.exactSrgb ? "exact sRGB" : "legacy");
                     } else if (op == "render.light_rig") {
                         // rotate the whole key/fill/rim rig about the vertical axis (the Render tab's "Rig rotation")
                         if (!v.contains("yaw_deg") || !v["yaw_deg"].is_number()) { bad("INVALID_ARGUMENTS", "render.light_rig needs yaw_deg"); return; }
@@ -1509,6 +1572,12 @@
                                 else if (o == "legacy") F.colour.exactSrgb = false;
                                 else { bad("INVALID_ARGUMENTS", "output must be srgb | legacy"); return; }
                             }
+                            if (v.contains("tone_map")) {
+                                const std::string t = v["tone_map"].get<std::string>();
+                                if (t == "calibrated") F.colour.toneMap = 1;
+                                else if (t == "legacy") F.colour.toneMap = 0;
+                                else { bad("INVALID_ARGUMENTS", "tone_map must be calibrated | legacy"); return; }
+                            }
                         } else if (op == "render.skin_model") {
                             if (v.contains("model")) {
                                 const std::string mdl = v["model"].get<std::string>();
@@ -1531,7 +1600,9 @@
                                           {"last_texel_mm", F.fit.texelWorld * 1000.0f}, {"last_gpu_ms", F.lastShadowGpuMs},
                                           {"last_cpu_ms", F.lastShadowCpuMs}, {"passes", F.shadowPasses}, {"caster_draws", F.casterDraws},
                                           {"memory_mb", double(F.allocatedRes) * F.allocatedRes * 4.0 / (1024.0 * 1024.0)}};
-                        res["colour"] = {{"output", F.colour.exactSrgb ? "srgb" : "legacy"}, {"tone_map", "ACES (Narkowicz fit) per shader"},
+                        res["head_shader"] = gResearch.useFastHeadShader ? "face_pbr_fast" : "face_pbr";
+                        res["render_mode"] = istate.renderMode;
+                        res["colour"] = {{"output", F.colour.exactSrgb ? "srgb" : "legacy"}, {"tone_map", F.colour.toneMap == 1 ? "calibrated (ACES on a hue-preserving norm)" : "legacy (per-channel ACES)"},
                                          {"albedo_decode", "GL_SRGB8_ALPHA8 (hardware)"}};
                         res["skin"] = {{"model", F.skin.model == 1 ? "preintegrated" : "legacy"}, {"penumbra_scatter", F.skin.penumbraScatter},
                                        {"lut", "Penner-Borshukov sphere LUT 256x128 RGBA16F, d'Eon-Luebke 6-Gaussian profile"}};

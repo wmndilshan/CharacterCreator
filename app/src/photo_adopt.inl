@@ -9,6 +9,20 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
     if (!gFBH) return;
     const std::string hint = jm.value("hair_style_hint", std::string());
     if (!hint.empty()) gFBH->applyPreset(hint);
+    // short hair measured on the photos (pipeline/hair_analysis.py hair_init): a short base style chosen by the curl
+    // measurement, then the measured region fields (lengths, taper, crown / side volume, curl). Long hair keeps the
+    // style-hint path above; the hairstyle fit refines either against renders.
+    else if (jm.contains("hair_photo") && jm["hair_photo"].is_object() && jm["hair_photo"].contains("init") && jm["hair_photo"]["init"].is_object()) {
+        const auto& init = jm["hair_photo"]["init"];
+        const std::string base = init.value("base_style", std::string());
+        if (!base.empty()) gFBH->applyPreset(base);
+        if (init.contains("fields") && init["fields"].is_object()) {
+            nlohmann::json spec = gFBH->spec;
+            for (const auto& [k, v] : init["fields"].items())
+                if (v.is_number() && spec.contains(k)) spec[k] = v;
+            gFBH->spec = spec.get<fbh::StyleSpec>();
+        }
+    }
     gFBH->spec.eumelanin = jm.value("hair_eumelanin", gFBH->spec.eumelanin);
     gFBH->spec.pheomelanin = jm.value("hair_pheomelanin", gFBH->spec.pheomelanin);
     gFBH->spec.highlightFraction = jm.value("hair_highlight_fraction", 0.0f);

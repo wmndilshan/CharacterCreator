@@ -27,7 +27,8 @@ static const std::vector<HairField>& hairFields() {
     static const std::vector<HairField> f = {
         {"lengthTopCm", 0.5f, 65, true}, {"lengthSideCm", 0.5f, 65, true}, {"lengthBackCm", 0.5f, 65, true}, {"layering", 0, 1, true},
         {"bangsLengthCm", 0, 22, true}, {"bangsWidth", 0.2f, 1, true}, {"bangsWispy", 0, 1, true}, {"bangsSweep", -1, 1, true}, {"hairlineOffsetMm", -12, 12, true},
-        {"rootLift", 0, 1, true}, {"bulk", 0, 1, true}, {"curlPattern", 0.5f, 4.15f, true}, {"curlIrregularity", 0, 1, true},
+        {"rootLift", 0, 1, true}, {"bulk", 0, 1, true}, {"taper", 0, 1, true}, {"taperHeightDeg", -30, 40, true},
+        {"sideVolume", 0, 2, true}, {"crownVolume", 0, 2, true}, {"shortCurlDamping", 0, 1, true}, {"curlRadiusScale", 0.3f, 2.5f, true}, {"curlPattern", 0.5f, 4.15f, true}, {"curlIrregularity", 0, 1, true},
         {"clumping", 0, 1, true}, {"flyaways", 0, 0.8f, true}, {"frizz", 0, 0.6f, true},
         {"eumelanin", 0.2f, 12, false}, {"pheomelanin", 0, 3, false}, {"tipLighten", 0, 0.6f, false}, {"pigmentVariation", 0, 0.5f, false},
         {"gray", 0, 1, false},

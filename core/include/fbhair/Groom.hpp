@@ -1188,7 +1188,12 @@ private:
         // layering: shorter layers higher on the head
         float layer = glm::clamp(S.layering, 0.0f, 1.0f) * glm::smoothstep(-10.0f, 60.0f, el);
         L *= (1.0f - 0.55f * layer);
-        return std::max(0.8f, L) * 0.01f;
+        // taper: sides and back run down to clipper length below the taper line (barber's fade), the top keeps its length
+        if (S.taper > 0.0f) {
+            float low = 1.0f - glm::smoothstep(S.taperHeightDeg - 30.0f, S.taperHeightDeg + 10.0f, el);
+            L = glm::mix(L, std::min(L, 0.6f), glm::clamp(S.taper, 0.0f, 1.0f) * low * (1.0f - top));
+        }
+        return std::max(S.taper > 0.0f ? 0.5f : 0.8f, L) * 0.01f;
     }
     // Geometric curl model (Andre-style types). Waves are planar sines; curls are helices whose
     // pitch follows from radius and shrinkage: P = 2 pi r s / sqrt(1 - s^2), so the fibre length per
@@ -1290,6 +1295,19 @@ private:
         pts.push_back(p);
         float s = 0.0f;
         float bulkK = (0.02f + 0.11f * glm::clamp(S.bulk, 0.0f, 1.0f)) * (1.0f + 0.6f * glm::clamp(S.curlPattern - 2.0f, 0.0f, 1.5f));
+        // region volume: the crown and the sides / back stand off the scalp independently (a short tapered side under a
+        // full curly top); 1 / 1 is the previous uniform shell
+        float volK = 1.0f;
+        if (grp == 0) {
+            float faz, fel; H.toSph(f.p, faz, fel);
+            volK = glm::mix(glm::clamp(S.sideVolume, 0.0f, 2.0f), glm::clamp(S.crownVolume, 0.0f, 2.0f), glm::smoothstep(25.0f, 65.0f, fel));
+        }
+        // short curls: hair shorter than ~1.5 curl periods cannot form a free curl and lies close to the scalp
+        float ampK = 1.0f;
+        if (S.shortCurlDamping > 0.0f) {
+            const CurlModel cm = curlModel();
+            ampK = glm::mix(1.0f, glm::clamp(L / std::max(1e-4f, 1.5f * cm.period), 0.15f, 1.0f), glm::clamp(S.shortCurlDamping, 0.0f, 1.0f));
+        }
         float yCut = H.chinY + S.cutHeightCm * 0.01f + (hash11(key ^ 0x4u) - 0.5f) * 0.006f;
         float hairlineY = H.C.y + 0.06f;
         while (s < L) {
@@ -1300,7 +1318,7 @@ private:
             float relax = std::min(1.0f, ds / std::max(0.005f, bend));
             if (S.flow == FlowMode::Radial && grp == 0) relax *= 0.25f;
             dir = safeNorm(dir + (grav - dir) * relax);
-            float shell = 0.0006f + lift * 0.004f * glm::smoothstep(0.0f, 0.03f, s) + bulkK * std::min(s, 0.18f) + amp * 0.8f;
+            float shell = 0.0006f + volK * (lift * 0.004f * glm::smoothstep(0.0f, 0.03f, s) + bulkK * std::min(s, 0.18f)) + ampK * amp * 0.8f;
             if (grp == 1) {
                 // 3-tier feathered fringe volume + gentle inward brow bevel (eliminates flat ruler visor & barcode needles!)
                 float depthLayer = glm::clamp(f.scalpDist / 0.036f, 0.0f, 1.0f);
