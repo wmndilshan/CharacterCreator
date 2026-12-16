@@ -252,6 +252,7 @@ struct ResearchState {
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
     fb::FBBeardParams beardParams;
+    std::string beardPhotoSource;   // beard_coverage.png the beard's photoCoverage samples (empty: zone model only)
     fb::FBBeardRenderer* beardRenderer = nullptr;
     const fb::Texture2D* regionMaskTex = nullptr;
     glm::vec3 bgColor{0.085f, 0.095f, 0.115f};
@@ -965,6 +966,7 @@ void drawScene(
             bl.rimDir = dirFromAngles(160.0f + light.rigYawDeg, 24.0f);
             bl.rimColor = glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity;
             bl.ambient = light.ambientStrength;
+            bl.toneMapLegacy = cc::rendering::features().colour.toneMap == 0 ? 1 : 0;
             gResearch.browRenderer->draw(model, view, proj, camPos, glm::vec2(float(fbWidth), float(fbHeight)), bl, gResearch.browParams, isFastHead);
         }
         if (!onlyScalpCap && gResearch.studioHD && gResearch.beardRenderer && gResearch.beardParams.enabled &&
@@ -977,6 +979,7 @@ void drawScene(
             bl.rimDir = dirFromAngles(160.0f + light.rigYawDeg, 24.0f);
             bl.rimColor = glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity;
             bl.ambient = light.ambientStrength;
+            bl.toneMapLegacy = cc::rendering::features().colour.toneMap == 0 ? 1 : 0;
             gResearch.beardRenderer->draw(model, view, proj, camPos, glm::vec2(float(fbWidth), float(fbHeight)), bl, gResearch.beardParams, isFastHead);
         }
         fbprof::mark("head_brows");
@@ -2786,6 +2789,11 @@ int main(int argc, char** argv) {
                 const std::string v = jm.value(k, std::string());
                 if (!v.empty()) jm[k] = (dst / fs::path(v).filename()).string();
             }
+            if (jm.contains("facial_hair") && jm["facial_hair"].is_object())
+                for (const char* k : {"beard_coverage_png", "skin_provenance_png"}) {
+                    const std::string v = jm["facial_hair"].value(k, std::string());
+                    if (!v.empty()) jm["facial_hair"][k] = (dst / fs::path(v).filename()).string();
+                }
             const fs::path meta = dst / "character_meta.json";
             std::ofstream(meta) << jm.dump(1);
             return meta.string();
@@ -2793,6 +2801,52 @@ int main(int argc, char** argv) {
             std::cerr << "[photo] project copy of the photo head failed: " << e.what() << "\n";
             return std::string();
         }
+    };
+    // Facial hair measured on the photo (pipeline/facial_hair.py): the UV coverage map drives the follicle density of
+    // the strand beard, and the pigment / length / grey estimates set its look. A photo without detected facial hair
+    // switches the beard off and clears the map, so a later subject never inherits the previous one's beard.
+    auto applyPhotoFacialHair = [&](const nlohmann::json& jm) {
+        const nlohmann::json fh = jm.contains("facial_hair") && jm["facial_hair"].is_object() ? jm["facial_hair"] : nlohmann::json::object();
+        const bool detected = fh.value("detected", false);
+        const std::string covPng = fh.value("beard_coverage_png", std::string());
+        std::vector<uint8_t> px;
+        int w = 0, h = 0;
+        if (detected && !covPng.empty() && fs::exists(covPng)) {
+            int n = 0;
+            // Texture.cpp leaves stb's global vertical flip on (GL textures load bottom-up); the coverage map is
+            // sampled in image rows (row 0 = v 1, as the pipeline writes it), so load it top-down and restore the flag
+            stbi_set_flip_vertically_on_load(0);
+            unsigned char* d = stbi_load(covPng.c_str(), &w, &h, &n, 1);
+            stbi_set_flip_vertically_on_load(1);
+            if (d) {
+                px.assign(d, d + size_t(w) * size_t(h));
+                stbi_image_free(d);
+            }
+        }
+        if (!detected || px.empty()) {
+            beardRenderer.setCoverageMap({}, 0, 0);
+            gResearch.beardParams.photoCoverage = 0.0f;
+            if (detected == false) gResearch.beardParams.enabled = false;
+            gResearch.beardPhotoSource.clear();
+            return;
+        }
+        beardRenderer.setCoverageMap(std::move(px), w, h);
+        fb::FBBeardParams bp = gResearch.beardParams;
+        bp.enabled = true;
+        bp.photoCoverage = 1.0f;
+        bp.moustache = bp.chin = bp.cheeks = bp.sideburns = bp.neck = 1.0f;
+        bp.jawBandMm = 0.0f;
+        bp.cheekLineMm = 12.0f;
+        bp.lengthMm = std::clamp(fh.value("length_mm_est", 3.0f), 0.5f, 30.0f);
+        bp.eumelanin = std::clamp(fh.value("eumelanin_est", bp.eumelanin), 0.0f, 12.0f);
+        bp.pheomelanin = std::clamp(fh.value("pheomelanin_est", bp.pheomelanin), 0.0f, 4.0f);
+        bp.gray = std::clamp(fh.value("gray_est", 0.0f), 0.0f, 1.0f);
+        bp.density = std::clamp(fh.value("density_est", 1.0f), 0.2f, 2.0f);
+        bp.shadow = std::clamp(fh.value("shadow_est", 0.6f), 0.0f, 1.0f);
+        gResearch.beardParams = bp;
+        gResearch.beardPhotoSource = covPng;
+        std::cerr << "[photo] facial hair: coverage map " << w << "x" << h << " length " << bp.lengthMm << " mm, eu "
+                  << bp.eumelanin << ", grey " << bp.gray << "\n";
     };
     auto loadPhotoMetaResult = [&](const std::string& metaJsonPath) -> bool {
         if (!gFBH || metaJsonPath.empty() || !fs::exists(metaJsonPath)) {
@@ -2883,6 +2937,7 @@ int main(int argc, char** argv) {
             gResearch.eyeGrade.irisBrightness = jm.value("iris_brightness", gResearch.eyeGrade.irisBrightness);
             gFBH->spec = keptStyle;
             applyPhotoHairAndBrows(jm);
+            applyPhotoFacialHair(jm);
             controller.applyPreset(fb::ExpressionPreset::Neutral, exprParams);
             controller.evaluate(meshData, noseParams, exprParams);
             applyBakedAO(false);

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import subprocess
 import sys
 import types
@@ -240,6 +241,7 @@ def project_frontal_uv_skin(
     f_px: float = 1e6,
     front_parsing: np.ndarray | None = None,
     side_views: list[tuple[np.ndarray, np.ndarray | None, dict]] | None = None,
+    facial_hair: dict | None = None,
 ):
     """Project photo face RGB onto 2048x2048 FLAME UV space and blend seamlessly over tone-matched neutral skin."""
     H_img, W_img = bgr.shape[:2]
@@ -292,6 +294,14 @@ def project_frontal_uv_skin(
         keep_photo *= bmask
     keep_photo = cv2.GaussianBlur(keep_photo, (0, 0), max(1.5, iod * 0.025))
     keep_photo[hard.astype(bool)] = 0.0        # the feather never leaks back into eyes / lashes / mouth interior
+    # facial hair is a layer of its own (beard_coverage.png drives the 3D beard): its pixels are not skin albedo.
+    # The excluded texels are filled from the subject's nearest observed clean skin below and marked as inferred in
+    # skin_provenance.png (the skin under a beard is not observed).
+    hair_cov_img = None
+    if facial_hair is not None and facial_hair.get("detected"):
+        fh_score = cv2.GaussianBlur(facial_hair["score"].astype(np.float32), (0, 0), max(1.0, iod * 0.012))
+        keep_photo *= np.clip(1.0 - 2.5 * fh_score, 0.0, 1.0)
+        hair_cov_img = facial_hair["coverage"].astype(np.float32)
 
     if DEBUG_STAGES:
         dbg = (bgr.astype(np.float32) * (0.25 + 0.75 * keep_photo[..., None])).astype(np.uint8)
@@ -334,6 +344,8 @@ def project_frontal_uv_skin(
     uv_px = np.stack([uvs[:, 0] * UV_SZ, (1.0 - uvs[:, 1]) * UV_SZ], axis=1).astype(np.float32)
     proj_uv = np.zeros((UV_SZ, UV_SZ, 3), dtype=np.float32)
     proj_w = np.zeros((UV_SZ, UV_SZ), dtype=np.float32)
+    cov_uv = np.zeros((UV_SZ, UV_SZ), dtype=np.float32)      # facial-hair coverage, front view
+    fhv_w = np.zeros((UV_SZ, UV_SZ), dtype=np.float32)       # its visibility weight
 
     v0 = Vp[tris_v[:, 0]]
     v1 = Vp[tris_v[:, 1]]
@@ -382,6 +394,13 @@ def project_frontal_uv_skin(
         take = conf > cur_w
         proj_w[y0:y0 + h_box, x0:x0 + w_box][take] = conf[take]
         proj_uv[y0:y0 + h_box, x0:x0 + w_box][take] = w_rgb[take]
+        if hair_cov_img is not None:
+            vis = tri_mask * float(np.clip((fn_z[ti] - 0.12) / 0.30, 0.0, 1.0))
+            w_c = cv2.warpAffine(hair_cov_img[sy0:sy0 + sh, sx0:sx0 + sw], M, (w_box, h_box), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_REFLECT_101)
+            tk = vis > fhv_w[y0:y0 + h_box, x0:x0 + w_box]
+            fhv_w[y0:y0 + h_box, x0:x0 + w_box][tk] = vis[tk]
+            cov_uv[y0:y0 + h_box, x0:x0 + w_box][tk] = w_c[tk]
 
     # Optional side-view BiSeNet skin blend for cheeks/jaw/temple regions seen poorly from front
     if side_views:
@@ -451,9 +470,14 @@ def project_frontal_uv_skin(
     delighted = matched_1024.copy()
     if valid_m.sum() > 500:
         w0_f = valid_m.astype(np.float32)
-        filled_uv = proj_uv * w0_f[:, :, None]
+        # fill sources: observed skin only. The lips stay as observed but do not bleed their colour into a removed
+        # moustache or the corners around them (that read as a brown ring once the beard was taken out)
+        lip_src = cv2.dilate(uv_region_mask(uvs, tris_v, tris_vt, ("Upper lip", "Lower lip"), UV_SZ).astype(np.float32),
+                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        w0_src = w0_f * (1.0 - np.clip(lip_src, 0.0, 1.0)) if hair_cov_img is not None else w0_f
+        filled_uv = proj_uv * w0_src[:, :, None]
         fine_num = gaussian_filter(filled_uv, sigma=(3.0, 3.0, 0.0))
-        fine_den = gaussian_filter(w0_f, sigma=3.0)[:, :, None]
+        fine_den = gaussian_filter(w0_src, sigma=3.0)[:, :, None]
         # Fill tiny UV crevices (< 4 px wide) from neighbors, wider masked regions gently fall back to matched_1024
         blend_hole = np.clip(fine_den / 0.15, 0.0, 1.0)
         # larger unobserved patches (nose wings / sill / columella face away from the front camera) were filled
@@ -463,7 +487,7 @@ def project_frontal_uv_skin(
         got = np.zeros(w0_f.shape, np.float32)
         for sig in (40.0, 16.0, 6.0):
             num_s = gaussian_filter(filled_uv, sigma=(sig, sig, 0.0))
-            den_s = gaussian_filter(w0_f, sigma=sig)[:, :, None]
+            den_s = gaussian_filter(w0_src, sigma=sig)[:, :, None]
             ok_s = np.clip(den_s[:, :, 0] / 0.05, 0.0, 1.0)
             coarse = coarse * (1.0 - ok_s[:, :, None]) + (num_s / np.maximum(den_s, 1e-4)) * ok_s[:, :, None]
             got = np.maximum(got, ok_s)
@@ -545,6 +569,32 @@ def project_frontal_uv_skin(
         cv2.imwrite(str(out_skin_path.parent / "stage_hp_detail.png"), np.clip(128 + 2.0 * hp_uv[..., ::-1], 0, 255).astype(np.uint8))
     out_skin_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(np.clip(np.round(final_rgb), 0, 255).astype(np.uint8)).save(out_skin_path)
+    # provenance: R = skin observed in the photo, G = skin inferred under facial hair, B = not observed (base skin)
+    observed = np.clip(cv2.resize(blend_1024, (UV_SZ, UV_SZ)) * np.clip(proj_w, 0, 1), 0.0, 1.0)
+    cov_vis = np.where(fhv_w > 0.15, cov_uv, 0.0).astype(np.float32)
+    if hair_cov_img is not None:
+        # fill the coverage a little into texels the front camera saw obliquely (jaw sides) and smooth to ~2 mm
+        num = gaussian_filter(cov_vis * (fhv_w > 0.15), 6.0)
+        den = gaussian_filter((fhv_w > 0.15).astype(np.float32), 6.0)
+        cov_vis = np.where(den > 0.25, num / np.maximum(den, 1e-4), 0.0).astype(np.float32)
+        # texels the front camera never saw (under the jaw, behind the jaw angle): unobserved is not clean shaven, so
+        # the coverage continues from the nearest observed texels (normalised convolution, ~7 mm reach) and is
+        # marked inferred in the provenance map; observed texels keep their measured value, cheeks included
+        seen = (fhv_w > 0.15).astype(np.float32)
+        num2 = gaussian_filter(cov_vis * seen, 22.0)
+        den2 = gaussian_filter(seen, 22.0)
+        ext = np.where(den2 > 0.04, num2 / np.maximum(den2, 1e-4), 0.0) * np.clip((0.5 - den) / 0.5, 0.0, 1.0)
+        cov_ext = gaussian_filter(np.where(seen > 0, cov_vis, np.maximum(cov_vis, ext)), 2.5).astype(np.float32)
+        unseen_fill = np.clip(cov_ext - cov_vis, 0.0, 1.0)
+        cov_vis = cov_ext
+    else:
+        unseen_fill = np.zeros_like(cov_vis)
+    inferred = np.clip(np.clip(cov_vis * 1.4, 0.0, 1.0) * np.clip(gaussian_filter((fhv_w > 0.15).astype(np.float32), 3.0) * 1.5, 0.0, 1.0)
+                       + unseen_fill * 1.4, 0.0, 1.0)
+    prov = np.stack([observed * (1.0 - inferred), inferred, 1.0 - np.clip(observed + inferred, 0.0, 1.0)], -1)
+    Image.fromarray((prov * 255).round().astype(np.uint8)).save(out_skin_path.parent / "skin_provenance.png")
+    if hair_cov_img is not None:
+        Image.fromarray((np.clip(cov_vis, 0, 1) * 255).round().astype(np.uint8)).save(out_skin_path.parent / "beard_coverage.png")
 
     # Extract Iris RGB, Brow Eumelanin, and Hair Eumelanin/Pheomelanin priors
     iris_pts = []
@@ -970,6 +1020,76 @@ class CraniumDeform:
     def reg(self, c: np.ndarray, px_per_m: float) -> np.ndarray:
         a = c[1:]
         return np.concatenate([[0.25 * 0.12 * px_per_m * c[0]], 0.25 * px_per_m * a, 0.6 * px_per_m * np.diff(a)])
+
+
+FACIAL_HAIR = os.environ.get("FB_FACIAL_HAIR", "1") != "0"
+
+
+def melanin_from_colour(lin_rgb) -> tuple[float, float]:
+    """Eumelanin / pheomelanin whose fibre colour (core/include/fbhair/Melanin.hpp, melaninAlbedo) best matches a
+    measured linear hair colour. A grid search: the model is 2-D and cheap."""
+    c = np.clip(np.asarray(lin_rgb, np.float64), 1e-4, 1.0)
+    best, arg = 1e9, (6.0, 0.3)
+    for eu in np.linspace(0.5, 12.0, 47):
+        for ph in np.linspace(0.0, 4.0, 21):
+            e = eu * np.array([0.419, 0.697, 1.37])
+            p_ = ph * np.array([0.187, 0.4, 1.05])
+            sig = np.array([0.658 * e[0] ** 0.920, 0.607 * e[1] ** 0.755 + 0.732 * p_[1], 0.693 * e[2] ** 0.535 + 0.384 * p_[2]])
+            alb = np.exp(-sig * 1.6)
+            err = float(np.sum((np.log(alb) - np.log(c)) ** 2))
+            if err < best:
+                best, arg = err, (float(eu), float(ph))
+    return arg
+
+
+def analyse_facial_hair(bgr: np.ndarray, lms: np.ndarray, parse) -> tuple[dict | None, dict]:
+    """Facial-hair layer of the front photo (pipeline/facial_hair.py): coverage map, per-region coverage, colour."""
+    if not FACIAL_HAIR:
+        return None, {"detected": False, "disabled": True}
+    try:
+        import facial_hair as fhm
+        r = fhm.analyse(bgr, P=lms, parse=parse if parse is not None and parse.shape[:2] == bgr.shape[:2] else None)
+    except Exception as e:   # never fail a build on the optional layer
+        return None, {"detected": False, "error": str(e)}
+    if r is None:
+        return None, {"detected": False}
+    info = r["info"]
+    reg = info.get("regions", {})
+    peak = max([v["coverage"] for v in reg.values()] or [0.0])
+    detected = peak >= 0.10   # clean-shaven / female subjects measure <= 0.075 in every region (7-subject check)
+    r["detected"] = detected
+    meta = {"detected": bool(detected), "coverage_mean": info.get("coverage_mean"), "peak_region_coverage": round(peak, 3),
+            "regions": reg, "hair_lin_rgb": info.get("hair_lin_rgb"), "skin_ref": info.get("skin_ref")}
+    if detected and info.get("hair_lin_rgb"):
+        eu, ph = melanin_from_colour(info["hair_lin_rgb"])
+        meta["eumelanin_est"], meta["pheomelanin_est"] = round(eu, 2), round(ph, 2)
+    if detected:
+        # Stubble cannot hide the skin, so the densest region's apparent coverage bounds the length: light stubble
+        # (<= 0.15) ~1 mm, heavy stubble ~3 mm, a short beard (>= 0.55) 6-12 mm. Grey share: unpigmented hair pixels.
+        meta["length_mm_est"] = round(float(np.interp(peak, [0.10, 0.20, 0.35, 0.55, 0.80], [0.8, 1.8, 3.5, 6.5, 12.0])), 2)
+        meta["gray_est"] = round(min(0.8, 1.6 * float(info.get("grey_fraction", 0.0))), 3)
+        meta["density_est"] = 1.0
+        meta["shadow_est"] = round(float(np.interp(peak, [0.10, 0.55], [0.45, 0.8])), 2)
+    return r, meta
+
+
+def photo_hair_metrics(bgr, lms, front_parse, left_path, right_path) -> dict:
+    """Hairline / silhouette measurements of the photos (pipeline/hair_analysis.py), the targets of the hairstyle fit."""
+    try:
+        import hair_analysis as ha
+        out = {"front": ha.front_metrics(front_parse, lms, bgr) if front_parse is not None and front_parse.shape[:2] == bgr.shape[:2]
+               else ha.analyse(bgr, P=lms)}
+        for k, pth in (("left", left_path), ("right", right_path)):
+            if pth and Path(pth).exists():
+                img = cv2.imread(str(pth))
+                if img is not None:
+                    out[k] = ha.analyse(img, view="side")
+        init = ha.hair_init(out)
+        if init:
+            out["init"] = init
+        return out
+    except Exception as e:   # optional layer: never fail a build on it
+        return {"error": str(e)}
 
 
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
@@ -1488,10 +1608,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     # Project frontal + optional side skin & extract eye/brow/hair appearance
     uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
+    fh_res, fh_meta = analyse_facial_hair(bgr, lms, front_parse)
     iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo = project_frontal_uv_skin(
         bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
-        f_px=f_px, front_parsing=front_parse, side_views=side_views_data
+        f_px=f_px, front_parsing=front_parse, side_views=side_views_data, facial_hair=fh_res
     )
+    if (out_dir / "beard_coverage.png").exists() and fh_meta.get("detected"):
+        fh_meta["beard_coverage_png"] = str((out_dir / "beard_coverage.png").resolve())
+    fh_meta["skin_provenance_png"] = str((out_dir / "skin_provenance.png").resolve())
 
     g_blend = -0.85 if gender == "male" else (0.85 if gender == "female" else 0.0)
     shape_pc = beta[:24].tolist()
@@ -1523,6 +1647,9 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "face_outline": outline_report,
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
+        "facial_hair": fh_meta,
+        "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path)) if v},
+        "hair_photo": photo_hair_metrics(bgr, lms, front_parse, left_path, right_path),
     }
     hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px)
     meta.update(hints)

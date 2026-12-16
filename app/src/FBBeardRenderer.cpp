@@ -3,8 +3,10 @@
 
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <numeric>
@@ -134,6 +136,26 @@ void FBBeardRenderer::destroy() {
     indexCount_ = 0;
 }
 
+void FBBeardRenderer::setCoverageMap(std::vector<uint8_t> px, int w, int h) {
+    if (w <= 0 || h <= 0 || px.size() < size_t(w) * size_t(h)) { cov_.clear(); covW_ = covH_ = 0; covMean_ = 0.0f; ++covVersion_; return; }
+    cov_ = std::move(px);
+    covW_ = w; covH_ = h;
+    double acc = 0.0; size_t n = 0;
+    for (uint8_t c : cov_) if (c > 0) { acc += c; ++n; }
+    covMean_ = n ? float(acc / double(n) / 255.0) : 0.0f;
+    ++covVersion_;
+}
+
+float FBBeardRenderer::sampleCoverage(const glm::vec2& uv) const {
+    if (covW_ <= 0) return 0.0f;
+    const float x = std::clamp(uv.x, 0.0f, 1.0f) * float(covW_ - 1);
+    const float y = (1.0f - std::clamp(uv.y, 0.0f, 1.0f)) * float(covH_ - 1);   // image row 0 = v 1
+    const int x0 = int(x), y0 = int(y), x1 = std::min(x0 + 1, covW_ - 1), y1 = std::min(y0 + 1, covH_ - 1);
+    const float fx = x - float(x0), fy = y - float(y0);
+    auto at = [&](int xx, int yy) { return float(cov_[size_t(yy) * size_t(covW_) + size_t(xx)]) / 255.0f; };
+    return glm::mix(glm::mix(at(x0, y0), at(x1, y0), fx), glm::mix(at(x0, y1), at(x1, y1), fx), fy);
+}
+
 void FBBeardRenderer::sync(const FaceMeshData& m, const glm::vec3& eyeL, const glm::vec3& eyeR, const FBBeardParams& p, bool deformed) {
     if (!loaded_) return;
     if (!p.enabled) { wasEnabled_ = false; return; }
@@ -146,6 +168,7 @@ void FBBeardRenderer::sync(const FaceMeshData& m, const glm::vec3& eyeL, const g
         if (f.ptr == &FBBeardParams::eumelanin || f.ptr == &FBBeardParams::pheomelanin || f.ptr == &FBBeardParams::shadow) continue;   // draw only: no rebuild
         sig = mix64(sig, fbits(p.*(f.ptr)));
     }
+    sig = mix64(sig, covVersion_);
     if (sig != builtSig_) {
         rebuild(m, eyeL, eyeR, p);
         builtSig_ = sig;
@@ -170,6 +193,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
 
     // ---- skin triangles and smooth rest normals
     std::vector<Tri> skin;
+    std::vector<std::array<glm::vec2, 3>> skinUv;   // per skin triangle: corner UVs (photo coverage map)
     std::vector<glm::vec3> vn(nV, glm::vec3(0.0f));
     std::vector<uint8_t> skinV(nV, 0);
     for (const auto& sf : m.sourceFaces) {
@@ -177,6 +201,10 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         const int32_t a = sf.corners[0].vIdx, b = sf.corners[1].vIdx, c = sf.corners[2].vIdx;
         if (a < 0 || b < 0 || c < 0 || size_t(a) >= nV || size_t(b) >= nV || size_t(c) >= nV) continue;
         skin.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
+        auto uvOf = [&](const FaceCorner& fc) {
+            return (fc.vtIdx >= 0 && size_t(fc.vtIdx) < m.texCoords.size()) ? m.texCoords[size_t(fc.vtIdx)] : glm::vec2(-1.0f);
+        };
+        skinUv.push_back({uvOf(sf.corners[0]), uvOf(sf.corners[1]), uvOf(sf.corners[2])});
         const glm::vec3 fnrm = glm::cross(R[b] - R[a], R[c] - R[a]);
         vn[a] += fnrm; vn[b] += fnrm; vn[c] += fnrm;
         skinV[a] = skinV[b] = skinV[c] = 1;
@@ -237,7 +265,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
     // ---- beard zones: weight in [0, 1] at a rest position; zone 0 moustache, 1 chin, 2 cheeks, 3 sideburns, 4 neck
     const float soft = (0.6f + 5.0f * std::clamp(p.edgeSoftness, 0.0f, 1.0f)) * 0.001f;
     const float mw = 0.026f * s, lipTop = yMouth + 0.0075f * s, lipBot = yMouth - 0.0085f * s;
-    auto zoneWeight = [&](const glm::vec3& q, int& zone) -> float {
+    auto zoneWeightP = [&](const FBBeardParams& p, const glm::vec3& q, int& zone) -> float {
         zone = -1;
         const float ax = q.x - E.x;
         const float a = glm::degrees(std::atan2(std::abs(ax), q.z - cz));   // 0 front .. 180 back
@@ -269,6 +297,49 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         return best;
     };
 
+    // ---- photo coverage: apparent coverage c in the photo -> follicle weight through Beer-Lambert, n ~ -ln(1 - c),
+    //      normalised so that c = 0.6 is weight 1: the photo detector's coverage saturates near 0.7 on a full beard
+    //      (strand gaps and its 0.035 IOD blur), measured on S7; light stubble (c ~ 0.14) stays at ~0.16. The zone geometry with every zone enabled is
+    //      the anatomical envelope (it keeps the lips bare and decides the growth direction); the region sliders
+    //      still gate each zone, so the user can trim what the photo produced.
+    const float pc = covW_ > 0 ? std::clamp(p.photoCoverage, 0.0f, 1.0f) : 0.0f;
+    const float zoneGate[5] = {p.moustache, p.chin, p.cheeks, p.sideburns, p.neck};
+    FBBeardParams pAll = p;
+    pAll.moustache = pAll.chin = pAll.cheeks = pAll.sideburns = pAll.neck = 1.0f;
+    pAll.cheekLineMm = std::max(p.cheekLineMm, 12.0f);   // the photo decides the upper edge
+    auto mapWeight = [](float c) {
+        c = std::clamp(c, 0.0f, 0.95f);
+        return std::clamp(-std::log(1.0f - c) / 0.9163f, 0.0f, 1.0f);
+    };
+    auto weightAt = [&](const glm::vec3& q, const glm::vec2& uv, int& zone) -> float {
+        const float wz = zoneWeightP(p, q, zone);
+        if (pc <= 0.0f || uv.x < 0.0f) return wz;
+        int zg = -1;
+        const float wg = zoneWeightP(pAll, q, zg);
+        if (zg < 0 || wg <= 0.001f) return (1.0f - pc) * wz;
+        const float wm = mapWeight(sampleCoverage(uv)) * zoneGate[zg] * std::min(1.0f, wg * 2.0f);
+        if (zone < 0) zone = zg;
+        return glm::mix(wz, wm, pc);
+    };
+    auto triUv = [&](size_t t, const glm::vec3& b) {
+        const auto& u = skinUv[t];
+        if (u[0].x < 0.0f || u[1].x < 0.0f || u[2].x < 0.0f) return glm::vec2(-1.0f);
+        return u[0] * b.x + u[1] * b.y + u[2] * b.z;
+    };
+    const glm::vec3 kCen(1.0f / 3.0f), kA(1, 0, 0), kB(0, 1, 0), kC(0, 0, 1);
+    if (pc > 0.0f) {   // diagnostics: how much of the skin the photo map reaches
+        size_t nUv = 0, nCov = 0;
+        glm::vec2 uvMin(1e9f), uvMax(-1e9f);
+        for (size_t t = 0; t < skin.size(); ++t) {
+            const glm::vec2 u = triUv(t, kCen);
+            if (u.x < 0.0f) continue;
+            ++nUv; uvMin = glm::min(uvMin, u); uvMax = glm::max(uvMax, u);
+            if (sampleCoverage(u) > 0.1f) ++nCov;
+        }
+        std::fprintf(stderr, "[beard] photo coverage map %dx%d mean %.3f: %zu skin tris, %zu with UVs (u %.2f..%.2f v %.2f..%.2f), %zu covered\n",
+                     covW_, covH_, covMean_, skin.size(), nUv, uvMin.x, uvMax.x, uvMin.y, uvMax.y, nCov);
+    }
+
     // ---- candidate triangles
     std::vector<uint32_t> keep;
     std::vector<float> keepArea;
@@ -279,7 +350,8 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         const glm::vec3 &A = R[skin[t].v0], &B = R[skin[t].v1], &C = R[skin[t].v2];
         const glm::vec3 cen = (A + B + C) / 3.0f;
         int z;
-        const float wc = std::max({zoneWeight(cen, z), zoneWeight(A, z), zoneWeight(B, z), zoneWeight(C, z)});
+        const float wc = std::max({weightAt(cen, triUv(t, kCen), z), weightAt(A, triUv(t, kA), z),
+                                   weightAt(B, triUv(t, kB), z), weightAt(C, triUv(t, kC), z)});
         if (wc <= 0.001f) continue;
         const glm::vec3 cr = glm::cross(B - A, C - A);
         const float area = 0.5f * glm::length(cr);
@@ -287,7 +359,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         windAcc += double(glm::dot(cr, cen - headC));
         keep.push_back(uint32_t(t));
         keepArea.push_back(area);
-        sumW += double(area) * double(zoneWeight(cen, z));
+        sumW += double(area) * double(weightAt(cen, triUv(t, kCen), z));
     }
     if (keep.empty()) return;
     windSign_ = windAcc >= 0.0 ? 1.0f : -1.0f;
@@ -323,7 +395,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
             const glm::vec3 bary(1.0f - sr, sr * (1.0f - r2), sr * r2);
             const glm::vec3 q = A * bary.x + B * bary.y + C * bary.z;
             int zone;
-            float w = zoneWeight(q, zone);
+            float w = weightAt(q, triUv(keep[k], bary), zone);
             if (w <= 0.0f) continue;
             w *= 0.72f + 0.28f * vnoise(q * 120.0f);   // patchy natural growth (~8 mm cells)
             if (rnd() >= w) continue;
@@ -471,6 +543,8 @@ void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const 
     sh_.setFloat("uAmbient", lights.ambient);
     sh_.setVec3("uTintColor", glm::vec3(0.0f));
     sh_.setFloat("uTintMix", 0.0f);
+    sh_.setInt("uToneMapLegacy", lights.toneMapLegacy);
+    sh_.setInt("uMultiply", 0);
 
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
@@ -489,17 +563,24 @@ void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const 
     };
     const glm::vec3 sigma = fbh::melaninSigma(p.eumelanin, p.pheomelanin);
     const float L = p.lengthMm;
-    // 1) skin shadow: short hair below and at the skin darkens it (the blue-grey "five o'clock shadow"); wide, faint
-    //    strokes of the dark hairs, fading out for longer beards whose hair covers the skin itself
-    const float shadowAmt = std::clamp(p.shadow, 0.0f, 1.0f) * (1.0f - smooth(6.0f, 20.0f, L)) * smooth(0.5f, 7.0f, p.eumelanin);
+    // 1) under-hair darkening: hair below the pixel scale (stubble, and the inner layers of a beard) absorbs light the
+    //    individual strokes cannot show. Drawn multiplicatively (dst *= mix(1, T, a)): overlapping strokes multiply, so
+    //    the darkening follows Beer-Lambert in the local hair density, and T is the pigment's own transmittance over a
+    //    ~0.6 fibre path (display encoded), so dark hair darkens toward brown-black, never toward a fixed grey.
+    //    Long hair covers the skin with resolved strokes, so the pass keeps a floor there instead of fading out.
+    const float shadowAmt = std::clamp(p.shadow, 0.0f, 1.0f) * glm::mix(1.0f, 0.55f, smooth(8.0f, 25.0f, L)) *
+                            smooth(0.5f, 5.0f, p.eumelanin + p.pheomelanin);
     if (shadowAmt > 0.01f && nDark_ > 0) {
+        const glm::vec3 T = glm::pow(glm::exp(-sigma * 0.6f), glm::vec3(1.0f / 2.2f));
+        glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+        sh_.setInt("uMultiply", 1);
         sh_.setFloat("uWidthMul", 6.0f);
-        sh_.setFloat("uAlphaMul", 0.6f * shadowAmt);
-        sh_.setFloat("uAlphaMax", 0.5f * shadowAmt);
-        sh_.setFloat("uTintMix", 1.0f);
-        sh_.setVec3("uTintColor", glm::vec3(0.20f, 0.18f, 0.19f));
+        sh_.setFloat("uAlphaMul", 0.45f * shadowAmt);
+        sh_.setFloat("uAlphaMax", 0.4f * shadowAmt);
+        sh_.setVec3("uTintColor", T);
         range(0, nDark_, sigma);
-        sh_.setFloat("uTintMix", 0.0f);
+        sh_.setInt("uMultiply", 0);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
     }
     // 2) the hairs: stubble is mostly thinner than a pixel, so its coverage is boosted
     sh_.setFloat("uWidthMul", fastLod ? 1.4f : 1.0f);

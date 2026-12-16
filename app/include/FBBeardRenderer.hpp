@@ -38,6 +38,7 @@ struct FBBeardParams {
     float pheomelanin = 0.5f;    // [0, 6]
     float gray = 0.0f;           // [0, 1] share of white hairs
     float shadow = 0.5f;         // [0, 1] skin shadow under short hair (hair below the skin shows through)
+    float photoCoverage = 0.0f;  // [0, 1] 0 = zone model only, 1 = follicle density from the photo's coverage map
 };
 
 struct BeardField {
@@ -67,7 +68,8 @@ inline const std::vector<BeardField>& beardFields() {
         {"eumelanin", 0.5f, 12.0f, "Darkness (eumelanin)", "", &FBBeardParams::eumelanin},
         {"pheomelanin", 0.0f, 6.0f, "Warmth (pheomelanin)", "", &FBBeardParams::pheomelanin},
         {"gray", 0.0f, 1.0f, "Grey", "", &FBBeardParams::gray},
-        {"shadow", 0.0f, 1.0f, "Skin shadow", "", &FBBeardParams::shadow}};
+        {"shadow", 0.0f, 1.0f, "Skin shadow", "", &FBBeardParams::shadow},
+        {"photoCoverage", 0.0f, 1.0f, "Photo coverage", "", &FBBeardParams::photoCoverage}};
     return f;
 }
 
@@ -96,6 +98,13 @@ public:
 
     bool loaded() const { return loaded_; }
     int hairCount() const { return int(hairs_.size()); }
+
+    // Facial-hair coverage measured on the subject's photo, in the head's UV space (8-bit, row 0 = v 1, as the
+    // photo pipeline writes beard_coverage.png). Apparent coverage c becomes follicle density through Beer-Lambert
+    // (n ~ -ln(1 - c)). Empty pixels clear the map. Takes effect at the next sync (the map is part of the signature).
+    void setCoverageMap(std::vector<uint8_t> px, int w, int h);
+    bool hasCoverageMap() const { return covW_ > 0; }
+    float coverageMean() const { return covMean_; }
 
     // measured beard landmarks (head space, metres) of the last build, for diagnostics
     struct Landmarks {
@@ -137,6 +146,11 @@ private:
     GLsizei indexCount_ = 0;
     bool loaded_ = false;
     uint64_t builtSig_ = 0;
+    std::vector<uint8_t> cov_;
+    int covW_ = 0, covH_ = 0;
+    uint64_t covVersion_ = 0;
+    float covMean_ = 0.0f;
+    float sampleCoverage(const glm::vec2& uv) const;
     bool wasEnabled_ = false;
 };
 
