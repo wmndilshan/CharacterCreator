@@ -574,7 +574,7 @@
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
-    constexpr const char* kPreviewRendererVer = "p20.preview.4";
+    constexpr const char* kPreviewRendererVer = "p20.preview.5";
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
     auto headSig = [&]() {
@@ -582,6 +582,9 @@
         h = fb::hashStr(h, (gFBH && gFBH->subject()) ? gFBH->subject()->id : std::string());
         h = fb::hashPod(h, meshData.restPositions.size());
         for (size_t i = 0; i < meshData.restPositions.size(); i += 97) h = fb::hashPod(h, meshData.restPositions[i]);
+        // the skin and eye atlases decide whose face the preview shows as much as the mesh does
+        h = fb::hashStr(h, gResearch.skinAtlasOverride);
+        h = fb::hashStr(h, gResearch.eyeAtlasOverride);
         return h;
     };
     auto identitySig = [&](uint64_t h) {
@@ -669,7 +672,7 @@
         return {worldOf(lmLocal({27, 30, 51})), 0.44f, hy - 20.0f, 3.0f, 24.0f, false};
     };
     std::vector<fb::PreviewJob> hairJobs;
-    struct HairBatch { bool active = false; std::string style; std::string origStyle; } hairBatch;
+    struct HairBatch { bool active = false; std::string style; fbh::StyleSpec origSpec; bool origManual = false; } hairBatch;
     auto renderPreview = [&](const fb::PreviewJob& job) {
         if (!pvFbo) {
             glGenFramebuffers(1, &pvFbo);
@@ -852,7 +855,8 @@
         if (!hairJobs.empty()) {
             if (!hairBatch.active) {
                 hairBatch.active = true;
-                hairBatch.origStyle = gFBH ? gFBH->spec.name : "";
+                // the user's groom exactly as it is (a custom spec or a manual guide groom, not just a preset name)
+                if (gFBH) { hairBatch.origSpec = gFBH->spec; hairBatch.origManual = gFBH->manualMode(); }
             }
             const fb::PreviewJob hj = hairJobs.front();
             hairJobs.erase(hairJobs.begin());
@@ -865,8 +869,9 @@
             }
             renderPreview(hj);
             if (hairJobs.empty()) {
-                if (gFBH && !hairBatch.origStyle.empty() && gFBH->spec.name != hairBatch.origStyle) {
-                    gFBH->applyPreset(hairBatch.origStyle);
+                if (gFBH && !hairBatch.style.empty()) {   // a preview style was grown: put the user's groom back
+                    gFBH->spec = hairBatch.origSpec;
+                    if (hairBatch.origManual) gFBH->enterManualMode();   // applyPreset left manual mode; manualDoc is untouched
                     gFBH->regenerateBlocking();
                 }
                 hairBatch.active = false;
@@ -1302,7 +1307,10 @@
                     gDisplayMode = ccUi.displayMode;
                     if (gBody) gBody->clay = (ccUi.displayMode == 1 || ccUi.displayMode == 3);
                 }
+                previewSvc.setOwner(headSig());   // cards never show a picture of another head (PreviewService.hpp)
                 ccCtx.preview = [&](const std::string& slot, bool* stale, int prio, bool queue) -> unsigned {
+                    // hairstyle slots are never queued here: each one regrows a groom on this thread (seconds); they
+                    // render on "Render style previews" (renderHairPreviews)
                     return previewSvc.get(slot, previewKey(slot), stale, prio, queue && slot.rfind("hair/", 0) != 0);
                 };
                 ccCtx.renderHairPreviews = [&](const std::vector<std::string>& styles) {

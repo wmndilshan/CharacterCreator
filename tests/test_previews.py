@@ -30,7 +30,9 @@ def check(name, ok, detail=None):
 
 def index():
     try:
-        return json.load(open(os.path.join(CACHE, "index.json")))["slots"]
+        # v2 index: slot -> {"key", "owner"} (owner = the character the image shows); v1: slot -> key
+        slots = json.load(open(os.path.join(CACHE, "index.json")))["slots"]
+        return {s: (v["key"] if isinstance(v, dict) else v) for s, v in slots.items()}
     except Exception:
         return {}
 

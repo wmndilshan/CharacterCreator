@@ -2347,7 +2347,15 @@ int main(int argc, char** argv) {
         const bool isGirl = (sub && sub->identity == "girl") || (cfg.objPath.find("girl") != std::string::npos);
         const bool isN110 = (sub && sub->headPath.find("phase_n110_production_assembly") != std::string::npos) ||
                             (cfg.objPath.find("phase_n110_production_assembly") != std::string::npos);
+        // presets 0/1 are the photo bakes of the registered subjects. An unregistered head (the default neutral studio
+        // head, an imported mesh) keeps its own MTL skin: it used to receive Face5's photo atlas, which put a real
+        // subject's face on the generic head and on every preview rendered from it.
+        const bool registered = sub && sub->id.rfind("unregistered-", 0) != 0;
         std::string fname;
+        if ((presetIdx == 0 || presetIdx == 1) && !registered && !isN110) {
+            gResearch.skinAtlasOverride.clear();
+            return;
+        }
         if (presetIdx == 0) {
             if (isN110) fname = "skin_n110_production.png";
             else if (isGirl) fname = "skin_girl_p13.png";

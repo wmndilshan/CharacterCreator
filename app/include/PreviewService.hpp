@@ -7,8 +7,10 @@
 // the newest image for the slot together with whether it is stale (its key differs from the requested one); stale or
 // missing slots are queued (one job per slot, newest key wins, bounded queue). The renderer (main.cpp) pops jobs with
 // next() on the GL thread, renders the controlled preview scene into its own FBO, and hands the pixels to store().
-// Images persist in <cacheDir>/<key>.png with an index (slot -> key); the GPU side is an LRU of textures with a byte
+// Images persist in <cacheDir>/<key>.png with an index (slot -> key, owner); the GPU side is an LRU of textures with a byte
 // budget, and the disk side is evicted by age when it exceeds its budget.
+// Owner: the character (head + skin) an image shows. setOwner() names the current character; an outdated image is only
+// shown while its replacement renders when it shows the same character, never another head from an earlier session.
 #include <GL/glew.h>
 #include <cstdint>
 #include <deque>
@@ -30,6 +32,8 @@ struct PreviewJob {
 class PreviewService {
 public:
     void setCacheDir(const std::string& dir);
+    void setOwner(uint64_t owner) { owner_ = owner; }   // the character on screen (see above)
+    uint64_t owner() const { return owner_; }
     // texture for the slot (0 = none yet); *stale = the shown image was made for another key; queues work when needed
     GLuint get(const std::string& slot, uint64_t key, bool* stale = nullptr, int priority = 0, bool queue = true);
     bool has(const std::string& slot, uint64_t key) const;
@@ -50,18 +54,20 @@ public:
     std::string pathFor(uint64_t key) const;
 
 private:
-    struct Tex { GLuint tex = 0; uint64_t key = 0; size_t bytes = 0; std::list<std::string>::iterator lru; };
+    struct Tex { GLuint tex = 0; uint64_t key = 0, owner = 0; size_t bytes = 0; std::list<std::string>::iterator lru; };
     std::string dir_;
     std::unordered_map<std::string, Tex> tex_;            // slot -> resident texture (newest image of the slot)
     std::list<std::string> lru_;                         // front = most recent
     std::unordered_map<std::string, uint64_t> index_;     // slot -> key of the newest image on disk
+    std::unordered_map<std::string, uint64_t> indexOwner_; // slot -> owner of that image (0 = unknown: never shown stale)
+    uint64_t owner_ = 0;
     std::deque<PreviewJob> queue_;
     std::map<std::string, uint64_t> queuedKey_;          // slot -> queued key
     std::map<std::string, uint64_t> failed_;             // slot -> key that failed (not retried until the key changes)
     size_t gpuBytes_ = 0;
     int rendered_ = 0, diskHits_ = 0;
-    bool loadDisk(const std::string& slot, uint64_t key);
-    void upload(const std::string& slot, uint64_t key, const unsigned char* rgbaTopDown, int w, int h);
+    bool loadDisk(const std::string& slot, uint64_t key, uint64_t owner);
+    void upload(const std::string& slot, uint64_t key, uint64_t owner, const unsigned char* rgbaTopDown, int w, int h);
     void touch(const std::string& slot);
     void evictGpu();
     void evictDisk();

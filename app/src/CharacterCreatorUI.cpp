@@ -2202,6 +2202,12 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                         for (const auto& h : kHairCatalog) ids.push_back(h.id);
                         ctx.renderHairPreviews(ids);
                     }
+                    if (!ctx.previewHairBatch) {   // cards without a picture of this character show a plain tile
+                        bool any = false, st = false;
+                        for (const auto& h : kHairCatalog)
+                            if ((ui.hairCategory == 0 || h.category == ui.hairCategory) && !previewTexOf(ctx, std::string("hair/") + h.id + "/primary", false, &st)) { any = true; break; }
+                        if (any) ImGui::TextColored(kColTextDisabled, "Style pictures of this character appear after rendering");
+                    }
                 }
                 for (size_t i = 0; i < kHairCatalog.size(); ++i) {
                     const auto& h = kHairCatalog[i];
@@ -2210,10 +2216,10 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     nextSlot();
                     gDragCardPayload = std::string("builtin:hair:") + h.id;
                     gDragCardHint = std::string("Apply to Character (") + h.label + ")";
-                    GLuint tex = gThumbCache.loadRel(ui.thumbsDir, std::string("hair/") + h.id + ".png");
+                    // no stock thumbnail: those were rendered on a scanned subject, not on this character
                     bool sel = ctx.studio && (ctx.studio->spec.name == h.id);
                     const std::string hs = std::string("hair/") + h.id + "/";
-                    if (previewCard(ctx, 200 + int(i), hs + "primary", tex, h.label, "Rendered on this character (front / side / rear below)", sel, cardW,
+                    if (previewCard(ctx, 200 + int(i), hs + "primary", 0, h.label, "Rendered on this character (front / side / rear below)", sel, cardW,
                                     false, {hs + "front", hs + "side", hs + "rear"})) {
                         ui.compareOriginal = false;
                         if (ctx.studio && ctx.studio->applyPreset(h.id)) {
@@ -2904,9 +2910,8 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                             if (es.category != ui.exprCategory) continue;
                             if (colPos % cols != 0) ImGui::SameLine(0.0f, 5.0f);
                             colPos++;
-                            GLuint tex = gThumbCache.loadRel(ui.thumbsDir, es.thumb);
-                            bool sel = (ui.activeExprStyle == i);
-                            if (previewCard(ctx, 800 + i, std::string("expr/") + es.label, tex, es.label, "This character, actual rig deformation", sel, cw, true)) {
+                            bool sel = (ui.activeExprStyle == i);   // rendered on this character; no stock thumbnail of a scanned subject
+                            if (previewCard(ctx, 800 + i, std::string("expr/") + es.label, 0, es.label, "This character, actual rig deformation", sel, cw, true)) {
                                 applyExprStyle(i, *ctx.expr);
                                 ui.activeExprStyle = i;
                                 ui.activeViseme = -1;
