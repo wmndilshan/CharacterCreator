@@ -97,6 +97,7 @@ export const TOOL_GROUPS: Record<string, string> = {
   render: "camera orbit, lighting presets, render quality, turntable",
   project: "load project, export glTF (licence-gated), validate exports",
   photo: "build the head from the user's own local photos (front + optional profiles), build progress",
+  appearance: "photo-measured appearance: skin colour vs the photo and display calibration, facial hair from the photo (coverage, colour, length), hairline / hair silhouette inspection and fitting, region-based hairstyle edits",
   vision: "vision-model inspection of captures, reference-image generation",
 };
 const CORE = new Set(["studio.catalog", "studio.state", "studio.wait_idle", "studio.undo", "studio.redo", "studio.performance", "render.capture",
@@ -106,6 +107,7 @@ export function groupOf(name: string): string {
   if (CORE.has(name)) return "core";
   const pre = name.split(".")[0];
   if (name.startsWith("face.fit.")) return "photo";   // reconstruction evidence travels with photo.build_character
+  if (pre === "skin" || pre === "beard" || pre === "appearance" || name === "hair.inspect_hairline" || name === "hair.fit_silhouette") return "appearance";
   if (pre === "face" || pre === "character") return "character";
   if (pre === "motion") return "body";
   if (pre === "image") return "vision";
@@ -128,6 +130,7 @@ export function routeGroups(text: string): string[] {
   if (has("render", "portrait", "view", "camera", "light", "turntable", "front", "three-quarter", "3/4")) g.add("render");
   if (has("export", "load", "glb", "gltf")) g.add("project");
   if (has("photo", "picture", "selfie", "likeness", "look like me", "from my image", "reconstruct")) g.add("photo");
+  if (has("skin tone", "skin colour", "skin color", "complexion", "beard", "stubble", "moustache", "mustache", "facial hair", "hairline", "taper", "fade", "silhouette", "likeness", "resembl")) g.add("appearance");
   if (!g.size) for (const k of Object.keys(TOOL_GROUPS)) if (k !== "vision") g.add(k);
   return [...g];
 }
