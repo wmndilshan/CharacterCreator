@@ -152,6 +152,13 @@
             for (const auto& bf : fb::browFields()) fe[bf.name] = gResearch.browParams.*(bf.ptr);
             st["features"] = fe;
         }
+        {   // facial hair
+            const auto& bp = gResearch.beardParams;
+            nlohmann::json bj = {{"enabled", bp.enabled}, {"preset", fb::FBBeardRenderer::presetName(bp.preset)},
+                                 {"hairs", gResearch.beardRenderer ? gResearch.beardRenderer->hairCount() : 0}};
+            for (const auto& f : fb::beardFields()) bj[f.name] = bp.*(f.ptr);
+            st["beard"] = bj;
+        }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
                       {"hemoglobinWarmth", sg.hemoglobinWarmth}};
@@ -574,7 +581,7 @@
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
-    constexpr const char* kPreviewRendererVer = "p20.preview.4";
+    constexpr const char* kPreviewRendererVer = "p20.preview.6";   // 6: perceptual melanin absorption (fbhair/Melanin.hpp)
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
     auto headSig = [&]() {
@@ -582,6 +589,9 @@
         h = fb::hashStr(h, (gFBH && gFBH->subject()) ? gFBH->subject()->id : std::string());
         h = fb::hashPod(h, meshData.restPositions.size());
         for (size_t i = 0; i < meshData.restPositions.size(); i += 97) h = fb::hashPod(h, meshData.restPositions[i]);
+        // the skin and eye atlases decide whose face the preview shows as much as the mesh does
+        h = fb::hashStr(h, gResearch.skinAtlasOverride);
+        h = fb::hashStr(h, gResearch.eyeAtlasOverride);
         return h;
     };
     auto identitySig = [&](uint64_t h) {
@@ -669,7 +679,7 @@
         return {worldOf(lmLocal({27, 30, 51})), 0.44f, hy - 20.0f, 3.0f, 24.0f, false};
     };
     std::vector<fb::PreviewJob> hairJobs;
-    struct HairBatch { bool active = false; std::string style; std::string origStyle; } hairBatch;
+    struct HairBatch { bool active = false; std::string style; fbh::StyleSpec origSpec; bool origManual = false; } hairBatch;
     auto renderPreview = [&](const fb::PreviewJob& job) {
         if (!pvFbo) {
             glGenFramebuffers(1, &pvFbo);
@@ -852,7 +862,8 @@
         if (!hairJobs.empty()) {
             if (!hairBatch.active) {
                 hairBatch.active = true;
-                hairBatch.origStyle = gFBH ? gFBH->spec.name : "";
+                // the user's groom exactly as it is (a custom spec or a manual guide groom, not just a preset name)
+                if (gFBH) { hairBatch.origSpec = gFBH->spec; hairBatch.origManual = gFBH->manualMode(); }
             }
             const fb::PreviewJob hj = hairJobs.front();
             hairJobs.erase(hairJobs.begin());
@@ -865,8 +876,9 @@
             }
             renderPreview(hj);
             if (hairJobs.empty()) {
-                if (gFBH && !hairBatch.origStyle.empty() && gFBH->spec.name != hairBatch.origStyle) {
-                    gFBH->applyPreset(hairBatch.origStyle);
+                if (gFBH && !hairBatch.style.empty()) {   // a preview style was grown: put the user's groom back
+                    gFBH->spec = hairBatch.origSpec;
+                    if (hairBatch.origManual) gFBH->enterManualMode();   // applyPreset left manual mode; manualDoc is untouched
                     gFBH->regenerateBlocking();
                 }
                 hairBatch.active = false;
@@ -1302,7 +1314,10 @@
                     gDisplayMode = ccUi.displayMode;
                     if (gBody) gBody->clay = (ccUi.displayMode == 1 || ccUi.displayMode == 3);
                 }
+                previewSvc.setOwner(headSig());   // cards never show a picture of another head (PreviewService.hpp)
                 ccCtx.preview = [&](const std::string& slot, bool* stale, int prio, bool queue) -> unsigned {
+                    // hairstyle slots are never queued here: each one regrows a groom on this thread (seconds); they
+                    // render on "Render style previews" (renderHairPreviews)
                     return previewSvc.get(slot, previewKey(slot), stale, prio, queue && slot.rfind("hair/", 0) != 0);
                 };
                 ccCtx.renderHairPreviews = [&](const std::vector<std::string>& styles) {
@@ -1329,6 +1344,7 @@
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
                 ccCtx.brow = &gResearch.browParams;
+                ccCtx.beard = &gResearch.beardParams;
                 ccCtx.browRenderer = &browRenderer;
                 ccCtx.skinBuilder = &skinBuilder;
                 ccCtx.eyeBuilder = &eyeBuilder;
@@ -1507,6 +1523,11 @@
                             {"tintColor", {br.tintColor.r, br.tintColor.g, br.tintColor.b}},
                             {"tintMix", br.tintMix}
                         }},
+                        {"beard", [&] {
+                            nlohmann::json bj = {{"enabled", gResearch.beardParams.enabled}, {"preset", gResearch.beardParams.preset}};
+                            for (const auto& f : fb::beardFields()) bj[f.name] = gResearch.beardParams.*(f.ptr);
+                            return bj;
+                        }()},
                         {"sculpt", {
                             {"headWidthMm", sc.headWidthMm}, {"craniumHeightMm", sc.craniumHeightMm},
                             {"templeWidthMm", sc.templeWidthMm}, {"cheekboneProminenceMm", sc.cheekboneProminenceMm},
@@ -1673,6 +1694,16 @@
                             br.tintColor = glm::vec3(bj["tintColor"][0], bj["tintColor"][1], bj["tintColor"][2]);
                         br.tintMix = bj.value("tintMix", br.tintMix);
                     }
+                    {   // facial hair; a project without one is clean shaven
+                        auto& bp = gResearch.beardParams;
+                        bp = fb::FBBeardParams{};
+                        if (app.contains("beard")) {
+                            const auto& bj = app["beard"];
+                            bp.enabled = bj.value("enabled", false);
+                            bp.preset = bj.value("preset", 0);
+                            for (const auto& f : fb::beardFields()) bp.*(f.ptr) = bj.value(f.name, bp.*(f.ptr));
+                        }
+                    }
                     {   // Face Mesh editor layer; a project without one clears any sculpt of the current session
                         auto& sc = exprParams.sculpt;
                         sc.meshIdx.clear();
@@ -1826,7 +1857,7 @@
                     if (photoWorker.running) return;
                     if (photoWorker.worker.joinable()) photoWorker.worker.join();
                     photoWorker.running = true;
-                    photoWorker.completed = false;
+                    photoWorker.completed = false; photoWorker.finished = false;
                     photoWorker.detectOnly = false;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
@@ -1841,7 +1872,7 @@
                         bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
-                        photoWorker.completed = true;
+                        photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
                         if (!ok) photoWorker.errMsg = "No face detected or photo build failed";
@@ -1855,7 +1886,7 @@
                     if (photoWorker.running) return;
                     if (photoWorker.worker.joinable()) photoWorker.worker.join();
                     photoWorker.running = true;
-                    photoWorker.completed = false;
+                    photoWorker.completed = false; photoWorker.finished = false;
                     photoWorker.detectOnly = true;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
@@ -1867,7 +1898,7 @@
                         bool ok = runPhotoBuilderSync(fPath, "", "", "auto", outD, "", true, metaOut);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
-                        photoWorker.completed = true;
+                        photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
                         if (!ok) photoWorker.errMsg = "Could not detect face landmarks";
@@ -2022,6 +2053,8 @@
                 if (ccCtx.dirtyBrows) {
                     browRenderer.rebuildAndUpload(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.browParams);
                 }
+                // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
+                beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false);
             } else {
             ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(360, static_cast<float>(fbh - 24)), ImGuiCond_FirstUseEver);
@@ -2703,6 +2736,7 @@
     fb::destroyCharacterCreatorUI();
     if (gResearch.ccBackdropVao) { glDeleteVertexArrays(1, &gResearch.ccBackdropVao); gResearch.ccBackdropVao = 0; }
     browRenderer.destroy();
+    beardRenderer.destroy();
     if (gFBH) { gFBH->destroy(); gFBH = nullptr; } // GL objects must die before the context
     overlay.destroy();
     ImGui_ImplOpenGL3_Shutdown();

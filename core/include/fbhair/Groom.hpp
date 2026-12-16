@@ -15,6 +15,7 @@
 
 #include "HeadModel.hpp"
 #include "StyleSpec.hpp"
+#include "Melanin.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -136,10 +137,7 @@ inline glm::vec3 safeNorm(const glm::vec3& v, const glm::vec3& fb = glm::vec3(0,
     return l > 1e-8f ? v / l : fb;
 }
 
-// Melanin absorption (d'Eon et al. 2011 / Chiang et al. 2016), per unit fibre diameter.
-inline glm::vec3 melaninSigma(float eu, float pheo) {
-    return eu * glm::vec3(0.419f, 0.697f, 1.37f) + pheo * glm::vec3(0.187f, 0.4f, 1.05f);
-}
+// melaninSigma(eu, pheo): Melanin.hpp (shared with the beard, brows and the colour swatches)
 
 inline std::vector<glm::vec3> resampleByArc(const std::vector<glm::vec3>& in, int n) {
     std::vector<glm::vec3> out;
@@ -310,7 +308,8 @@ public:
             for (auto& r : extra) if (isBang(r) && u01(rng) < 1.0f - 0.72f * S.bangsWispy) { fol.push_back(r); added++; }
             (void)added;
         }
-        int nVellus = std::getenv("FBH_NO_VELLUS") ? 0 : int(fol.size() * 0.02f); // (env: diagnostic)
+        // baby hairs: on short cuts (a few cm or less) they read as a line of squiggles along the hairline, so fewer of them
+        int nVellus = std::getenv("FBH_NO_VELLUS") ? 0 : int(float(fol.size()) * 0.02f * vellusShortness()); // (env: diagnostic)
         auto vel = H.sampleScalp(nVellus * 3, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, -0.002f, rng);
         std::vector<ScalpPoint> vellus;
         for (auto& v : vel) if (v.scalpDist < 0.006f && (int)vellus.size() < nVellus) vellus.push_back(v);
@@ -1231,7 +1230,8 @@ private:
         glm::vec3 v;
         float top = glm::smoothstep(H.C.y + 0.01f, H.C.y + 0.10f, p.y);
         if (grp == 1) { // bangs: forward and down from the fringe origin; with a side part they sweep away from it
-            float sweep = (S.part == PartType::Side) ? -glm::sign(S.partOffset) * 0.75f : 0.0f;
+            float sweep = std::abs(S.bangsSweep) > 0.01f ? glm::clamp(S.bangsSweep, -1.0f, 1.0f) * 1.1f
+                        : ((S.part == PartType::Side) ? -glm::sign(S.partOffset) * 0.75f : 0.0f);
             v = glm::vec3(0, 0, 1) * 0.6f + down * 0.9f + glm::vec3((p.x - H.C.x) * 1.5f + sweep, 0, 0);
         } else if (grp >= 2) {
             v = safeNorm(tieCenter_[grp - 2] - p);
@@ -1409,9 +1409,11 @@ private:
                 // Softly arched brow-grazing fringe with longer temple-framing outer corners (matches test/face5/style-1.jpg!)
                 float halfFw = std::max(0.030f, 0.072f * S.bangsWidth);
                 float latFrac = glm::clamp(std::abs(f.p.x - H.C.x) / halfFw, 0.0f, 1.25f);
-                float cornerDrop = (S.part == PartType::None) ? (0.013f * glm::smoothstep(0.68f, 1.08f, latFrac) - 0.0025f * (1.0f - latFrac * latFrac)) : 0.0f;
+                float cornerDrop = (S.part == PartType::None && std::abs(S.bangsSweep) < 0.01f) ? (0.013f * glm::smoothstep(0.68f, 1.08f, latFrac) - 0.0025f * (1.0f - latFrac * latFrac)) : 0.0f;
                 float microSec = 0.0035f * (vnoise(glm::vec3((f.p.x - H.C.x) * 140.0f, f.scalpDist * 80.0f, 3.7f)) - 0.5f) * 2.0f;
-                float fringeY = frontHairlineY_ - S.bangsLengthCm * 0.0045f - cornerDrop + microSec
+                // a side-swept fringe is cut on a slant: longer on the side it falls to
+                float slant = glm::clamp(S.bangsSweep, -1.0f, 1.0f) * 0.32f * (f.p.x - H.C.x);
+                float fringeY = frontHairlineY_ - S.bangsLengthCm * 0.0045f - cornerDrop + microSec - slant
                               + (hash11(key ^ 0x41u) - 0.5f) * (0.0035f + 0.0055f * S.bangsWispy);
                 if (p.y < fringeY && s > 0.01f) break;
             }
@@ -2614,11 +2616,17 @@ private:
     }
 
     // Baby hairs: short, fine, combed along the hairline flow (never down onto the face or across the ear pinna).
+    // 1 for hair longer than ~11 cm at the top and sides, down to 0.15 for a buzz cut: scales the count, length and
+    // waywardness of the hairline baby hairs (long, wayward ones looked like a curly fringe on a 1 cm crop)
+    float vellusShortness() const {
+        return std::clamp((std::min(S.lengthTopCm, S.lengthSideCm) - 1.0f) / 10.0f, 0.15f, 1.0f);
+    }
     void growVellus(const ScalpPoint& f, uint32_t key, std::vector<glm::vec3>& out, std::vector<float>& t) const {
-        float L = 0.003f + 0.007f * hash11(key ^ 1u);
+        const float k = vellusShortness();
+        float L = (0.003f + 0.007f * hash11(key ^ 1u)) * (0.4f + 0.6f * k);
         glm::vec3 fl = flowDir(f.p, f.n, 0);
         glm::vec3 inward = safeNorm(projT(H.C + glm::vec3(0, 0.08f, -0.04f) - f.p, f.n), fl);
-        glm::vec3 dir = safeNorm(fl * 0.5f + inward * 0.6f + f.n * 0.25f + vnoise3(f.p * 200.0f) * 0.5f);
+        glm::vec3 dir = safeNorm(fl * (0.5f + 0.8f * (1.0f - k)) + inward * 0.6f * k + f.n * 0.25f + vnoise3(f.p * 200.0f) * (0.15f + 0.35f * k));
         int n = 5;
         glm::vec3 p = f.p + f.n * 0.0005f;
         out.clear(); t.clear();
@@ -2636,7 +2644,7 @@ private:
             }
             out.push_back(p);
             t.push_back(0.0f);
-            dir = safeNorm(dir + vnoise3(p * 400.0f + glm::vec3(float(key % 97))) * 0.35f);
+            dir = safeNorm(dir + vnoise3(p * 400.0f + glm::vec3(float(key % 97))) * (0.1f + 0.25f * k));
             p += dir * (L / float(n - 1));
         }
     }

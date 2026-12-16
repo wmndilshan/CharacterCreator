@@ -89,6 +89,7 @@ def main():
         res["new"] = {k: s[k] for k in ("lengthTopCm", "lengthSideCm", "lengthBackCm")} | {"ties": len(s["ties"]), "strands": h["strands"]}
         check("New groom starts from a short even crop with no gathers", s["lengthBackCm"] < 8 and not s["ties"] and h["strands"] > 0, res["new"])
         b.call("studio.capture_screenshot", name="builder_new_groom")
+        click("Advanced shaping")   # the handle editor and the free gathers live in the collapsed advanced section
 
         back0 = s["lengthBackCm"]
         ok = drag("hairhandle:Back length", 0, 70)

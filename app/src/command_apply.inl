@@ -25,8 +25,8 @@ static float* morphPtr(fb::HeadSculptParams& s, fb::NoseParams& n, const std::st
 struct HairField { const char* name; float lo, hi; bool geometry; };
 static const std::vector<HairField>& hairFields() {
     static const std::vector<HairField> f = {
-        {"lengthTopCm", 4, 65, true}, {"lengthSideCm", 3, 65, true}, {"lengthBackCm", 4, 65, true}, {"layering", 0, 1, true},
-        {"bangsLengthCm", 0, 22, true}, {"bangsWidth", 0.2f, 1, true}, {"bangsWispy", 0, 1, true}, {"hairlineOffsetMm", -12, 12, true},
+        {"lengthTopCm", 0.5f, 65, true}, {"lengthSideCm", 0.5f, 65, true}, {"lengthBackCm", 0.5f, 65, true}, {"layering", 0, 1, true},
+        {"bangsLengthCm", 0, 22, true}, {"bangsWidth", 0.2f, 1, true}, {"bangsWispy", 0, 1, true}, {"bangsSweep", -1, 1, true}, {"hairlineOffsetMm", -12, 12, true},
         {"rootLift", 0, 1, true}, {"bulk", 0, 1, true}, {"curlPattern", 0.5f, 4.15f, true}, {"curlIrregularity", 0, 1, true},
         {"clumping", 0, 1, true}, {"flyaways", 0, 0.8f, true}, {"frizz", 0, 0.6f, true},
         {"eumelanin", 0.2f, 12, false}, {"pheomelanin", 0, 3, false}, {"tipLighten", 0, 0.6f, false}, {"pigmentVariation", 0, 0.5f, false},
@@ -49,7 +49,10 @@ static const std::vector<std::pair<std::string, std::string>>& hairStyles() {
         {"bob_bangs", "French Bob"}, {"ponytail_low", "Low Ponytail"}, {"wavy_shoulder", "Wavy Lob"}, {"long_curly", "Long Curls"},
         {"long_straight_layered", "Layered Long"}, {"half_up_waves", "Half-Up Waves"}, {"ponytail_high", "High Ponytail"},
         {"chignon_bun", "Classic Chignon"}, {"french_braid", "French Braid"}, {"double_dutch_braids", "Twin Braids"},
-        {"twin_pigtails", "Twin Tails"}, {"pixie_short", "Tapered Pixie"}, {"short_afro", "Natural Afro"}};
+        {"twin_pigtails", "Twin Tails"}, {"pixie_short", "Tapered Pixie"}, {"short_afro", "Natural Afro"},
+        {"buzz_cut", "Buzz Cut"}, {"crew_cut", "Crew Cut"}, {"side_part", "Side Part"}, {"slick_back", "Slick Back"},
+        {"textured_crop", "Textured Crop"}, {"undercut", "Undercut"}, {"curly_top", "Curly Top"},
+        {"medium_flow", "Mid-Length Flow"}, {"man_bun", "Man Bun"}};
     return h;
 }
 static const std::vector<std::string>& lightNames() {

@@ -30,7 +30,9 @@ def check(name, ok, detail=None):
 
 def index():
     try:
-        return json.load(open(os.path.join(CACHE, "index.json")))["slots"]
+        # v2 index: slot -> {"key", "owner"} (owner = the character the image shows); v1: slot -> key
+        slots = json.load(open(os.path.join(CACHE, "index.json")))["slots"]
+        return {s: (v["key"] if isinstance(v, dict) else v) for s, v in slots.items()}
     except Exception:
         return {}
 
@@ -160,8 +162,8 @@ def main():
         style1 = b.call("studio.get_state")["state"]["hair"]["spec"]["name"]
         hair_p = sorted(s for s in index() if s.startswith("hair/") and s.endswith("/primary"))
         hd = [mad(img(hair_p[i]), img(hair_p[j])) for i in range(len(hair_p)) for j in range(i + 1, len(hair_p))]
-        check("13 hairstyles rendered (primary + front/side/rear) on this character, pairwise distinct",
-              len(hair_p) >= 13 and min(hd) > 0.5 and sum(1 for s in index() if s.startswith("hair/")) >= 52, {"n": len(hair_p), "min_pair_mad": min(hd) if hd else None, "batch_s": t})
+        check("22 hairstyles rendered (primary + front/side/rear) on this character, pairwise distinct",
+              len(hair_p) >= 22 and min(hd) > 0.5 and sum(1 for s in index() if s.startswith("hair/")) >= 88, {"n": len(hair_p), "min_pair_mad": min(hd) if hd else None, "batch_s": t})
         check("hair preview batch restores the user's hairstyle", style0 == style1, [style0, style1])
         sheet(hair_p, "hair_previews.png", 7)
         sheet([s for s in sorted(index()) if s.startswith("hair/ponytail_low/") or s.startswith("hair/") and "bun" in s][:8], "hair_views.png", 4)

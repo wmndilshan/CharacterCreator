@@ -680,12 +680,18 @@
                     {"mesh_regions", meshRegions}, {"brow_fields", [&]() {
                         nlohmann::json bf = nlohmann::json::array();
                         for (const auto& x : fb::browFields()) bf.push_back({{"name", x.name}, {"lo", x.lo}, {"hi", x.hi}, {"unit", x.unit}});
-                        return bf; }()}, {"morph_presets", [&]() {
+                        return bf; }()}, {"beard_fields", [&]() {
+                        nlohmann::json bf = nlohmann::json::array();
+                        for (const auto& x : fb::beardFields()) bf.push_back({{"name", x.name}, {"lo", x.lo}, {"hi", x.hi}, {"unit", x.unit}});
+                        return bf; }()}, {"beard_presets", [&]() {
+                        nlohmann::json bp = nlohmann::json::array();
+                        for (int i = 0; i < fb::FBBeardRenderer::presetCount(); ++i) bp.push_back(fb::FBBeardRenderer::presetName(i));
+                        return bp; }()}, {"morph_presets", [&]() {
                         nlohmann::json mp = nlohmann::json::array();
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -865,6 +871,38 @@
                         }
                         ctx.dirtyBrows = true;
                         res["applied"] = applied;
+                    } else if (op == "face.beard") {   // facial hair: preset, on/off and fields (same table as the Hair panel)
+                        if (!ctx.beard) { bad("UNAVAILABLE", "facial hair unavailable"); return; }
+                        fb::FBBeardParams nb = *ctx.beard;
+                        if (v.contains("preset")) {
+                            const int pi = v["preset"].is_number_integer() ? v["preset"].get<int>()
+                                         : fb::FBBeardRenderer::presetIndex(v["preset"].is_string() ? v["preset"].get<std::string>() : std::string());
+                            if (pi < 0 || pi >= fb::FBBeardRenderer::presetCount()) {
+                                std::string names;
+                                for (int i = 0; i < fb::FBBeardRenderer::presetCount(); ++i) names += std::string(i ? ", " : "") + fb::FBBeardRenderer::presetName(i);
+                                bad("UNKNOWN_PRESET", "beard presets: " + names); return;
+                            }
+                            fb::FBBeardRenderer::applyPreset(pi, nb);
+                        }
+                        if (v.contains("enabled")) nb.enabled = v["enabled"].get<bool>();
+                        nlohmann::json applied = nlohmann::json::object();
+                        if (v.contains("values")) {
+                            if (!v["values"].is_object()) { bad("INVALID_PARAMS", "values must be {field: number}"); return; }
+                            for (const auto& [k, val] : v["values"].items()) {
+                                const fb::BeardField* bf = nullptr;
+                                for (const auto& x : fb::beardFields()) if (k == x.name) bf = &x;
+                                if (!bf || !val.is_number()) { bad("UNKNOWN_FIELD", "'" + k + "' is not a beard field (cmd.catalog beard_fields)"); return; }
+                                const float x = val.get<float>();
+                                if (x < bf->lo - 1e-4f || x > bf->hi + 1e-4f) { bad("OUT_OF_RANGE", k + " range is [" + std::to_string(bf->lo) + ", " + std::to_string(bf->hi) + "]"); return; }
+                                applied[k] = {{"before", nb.*(bf->ptr)}, {"after", x}};
+                                nb.*(bf->ptr) = x;
+                            }
+                            if (!v.contains("enabled") && !v.contains("preset")) nb.enabled = true;   // setting fields shows the beard
+                        }
+                        *ctx.beard = nb;
+                        res["applied"] = applied;
+                        res["enabled"] = nb.enabled;
+                        res["preset"] = fb::FBBeardRenderer::presetName(nb.preset);
                     } else if (op == "face.morph_preset") {   // the morph browser's shape presets (same function as the cards)
                         if (!ctx.expr || !ctx.nose) { bad("UNAVAILABLE", "no head"); return; }
                         const int fi = fb::featureMorphIndex(v.value("name", std::string()));
@@ -2098,7 +2136,7 @@
             // ------------------------------------------------------------ photo -> character pipeline (typed)
             } else if (m == "photo.status") {
                 std::lock_guard<std::mutex> plk(photoWorker.mtx);
-                ok({{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.completed)}, {"ok", bool(photoWorker.ok)},
+                ok({{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
                     {"error", photoWorker.errMsg}, {"meta", photoWorker.metaPath}, {"head", gHeadObjPath}}, "read");
             } else if (m == "photo.build") {
                 // 1-4 local photos of one person -> FLAME head + photo skin + scan micro-detail (memory-capped steps).

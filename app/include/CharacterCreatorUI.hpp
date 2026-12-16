@@ -7,6 +7,7 @@
 #include "Timeline.hpp"
 #include "Camera.hpp"
 #include "FBBrowRenderer.hpp"
+#include "FBBeardRenderer.hpp"
 #include "FBHairStudio.hpp"
 #include "StudioParams.hpp"
 #include "StudioParts.hpp"
@@ -291,6 +292,7 @@ struct CharacterCreatorContext {
     EyeBuilderState* eyeBuilder = nullptr;
     PartAssetLibrary* partLibrary = nullptr;
     FBBrowParams* brow = nullptr;
+    FBBeardParams* beard = nullptr;       // facial hair (FBBeardRenderer)
     FBBrowRenderer* browRenderer = nullptr;
     BodySystem* body = nullptr;
     GarmentEngine* garments = nullptr;   // in-app garment engine
