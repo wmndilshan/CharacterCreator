@@ -1,6 +1,7 @@
 #include <memory>
 #include "FBHairRenderer.hpp"
 #include "GpuProfiler.hpp"
+#include "cc/rendering/RenderFeatures.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
 
@@ -975,6 +976,18 @@ float FBHairRenderer::effectiveLodFraction(bool activeUseLines) const {
 void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const glm::vec2& viewport,
                           const glm::mat4& headModel, const FBHairLights& L) {
     if (!loaded_) return;
+    {   // display mapping (cc_lighting.glsl ccToneMap): every hair program carries uToneMapLegacy. Uniform values persist
+        // per program, so one set per frame covers every pass below (and a shader hot-reload is picked up next frame).
+        const int legacy = cc::rendering::features().colour.toneMap == 0 ? 1 : 0;
+        for (Shader* sh : {strandSh_.get(), strandLineSh_.get(), strandLineTfSh_.get(), lockSh_.get(), scalpSh_.get(),
+                           volSh_.get(), shellSh_.get(), volCompSh_.get(), cardSh_.get()}) {
+            if (!sh || !sh->id()) continue;
+            const GLint loc = glGetUniformLocation(sh->id(), "uToneMapLegacy");
+            if (loc < 0) continue;
+            glUseProgram(sh->id());
+            glUniform1i(loc, legacy);
+        }
+    }
     auto t0 = std::chrono::high_resolution_clock::now();
     static const int lockEnv = std::getenv("FBH_LOCKS") ? std::atoi(std::getenv("FBH_LOCKS")) : -1;
     static const bool noStrandEnv = std::getenv("FBH_NO_STRANDS") != nullptr;

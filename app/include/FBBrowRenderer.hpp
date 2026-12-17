@@ -37,6 +37,7 @@ struct FBBrowLights {
     glm::vec3 fillDir{-0.5f, 0.2f, 0.7f}, fillColor{0.35f};
     glm::vec3 rimDir{0.0f, 0.5f, -0.8f}, rimColor{0.35f};
     float ambient = 0.3f;
+    int toneMapLegacy = 0;   // 1: legacy per-channel ACES (render.colour tone_map legacy)
 };
 
 class FBBrowRenderer {

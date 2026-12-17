@@ -85,7 +85,7 @@ def verdict(rc, log):
             return ("PASS" if rc == 0 else "FAIL"), l
         if l.startswith("FAIL") or l.endswith(": FAILED") or "FAILED (" in l:
             return "FAIL", l
-        if l.endswith(": OK"):
+        if l.endswith(": OK") or l.endswith(": all checks passed"):   # native tests' verdict lines (groom_expr_test)
             return ("PASS" if rc == 0 else "FAIL"), l
     return "ERROR", (lines[-1] if lines else "") + f" [exit {rc}, no verdict line]"
 

@@ -72,6 +72,13 @@ struct StyleSpec {
     float rootLift = 0.35f;        // root volume (0 flat .. 1 lifted)
     float bulk = 0.35f;            // outward volume of the hanging mass
     float stiffnessCm = 5.0f;      // bending length: how far a strand keeps its root direction
+
+    // Regions (defaults reproduce the previous uniform groom exactly)
+    float taper = 0.0f;            // 0 none .. 1 sides and back shorten to clipper length toward the taper line
+    float taperHeightDeg = 10.0f;  // head elevation (deg, head centre) where the taper reaches full length
+    float sideVolume = 1.0f;       // outward volume of the sides / back relative to bulk + root lift (0 flat .. 2)
+    float crownVolume = 1.0f;      // outward volume of the top / crown relative to bulk + root lift (0 flat .. 2)
+    float shortCurlDamping = 0.0f; // 0 .. 1: curls shorter than ~1.5 periods lie flat instead of standing off the scalp
     bool tuckBehindEars = false;
 
     // Texture
@@ -146,6 +153,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TieRegion, {{TieRegion::All, "all"}, {TieRegion::To
 #define FBH_STYLE_FIELDS(X) X(name) X(density) X(hairlineOffsetMm) X(napeOffsetMm) X(lengthTopCm) X(lengthSideCm) \
     X(lengthBackCm) X(lengthJitter) X(cutEnabled) X(cutHeightCm) X(cutFrontDropCm) X(layering) X(bangsLengthCm) \
     X(bangsWidth) X(bangsWispy) X(bangsSweep) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
+    X(taper) X(taperHeightDeg) X(sideVolume) X(crownVolume) X(shortCurlDamping) \
     X(curlPattern) X(curlRadiusScale) X(curlIrregularity) X(curlOnset) X(clumping) X(clumpSizeMm) X(frizz) X(flyaways) \
     X(eumelanin) X(pheomelanin) X(pigmentVariation) X(highlightFraction) X(highlightEumelanin) \
     X(highlightPheomelanin) X(tipLighten) X(gray)

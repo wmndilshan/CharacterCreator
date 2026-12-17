@@ -75,7 +75,7 @@ async function apply(ctx: ToolContext, op: string, args: Record<string, unknown>
 }
 const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short beard", "Full beard", "Goatee", "Moustache", "Chin strap", "Circle beard", "Mutton chops"] as const;
 const BEARD_FIELDS = ["lengthMm", "density", "moustache", "chin", "cheeks", "sideburns", "neck", "cheekLineMm", "neckLineMm", "jawBandMm", "edgeSoftness",
-  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow"] as const;
+  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage"] as const;
 const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
   "face.browAsym", "face.blink", "face.blinkL", "face.blinkR", "face.jaw", "face.jawShift", "face.jawFwd"];
 
@@ -498,6 +498,17 @@ const hairTools: ToolDef[] = [
       await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
       const st = await ctx.studio.state();
       return ok(`hair ${a.style} generated (${st.hair.strands} strands, groom ${st.hair.spec.name})`, ctx, "command", { data: { groom: st.hair.spec.name, strands: st.hair.strands } });
+    }),
+  }),
+  defineTool({
+    name: "hair.set_bald", risk: "edit", scopes: ["Hair"],
+    description: "Show the head bald (hair hidden, the groom kept) or bring the hair back. Use for bald or shaved subjects. " +
+      "Verified by the studio state's hair.visible flag.",
+    schema: z.object({ bald: z.boolean().default(true) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.set_bald", { bald: a.bald });
+      await ctx.studio.waitFor("/hair/visible", "eq", !a.bald, 5000);
+      return ok(a.bald ? "hair hidden (bald)" : "hair shown", ctx, "command", { data: { before: r.before, after: r.after } });
     }),
   }),
   defineTool({
@@ -1202,7 +1213,7 @@ const partTools: ToolDef[] = [
 export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.build_character", risk: "destructive", scopes: ["Character"],
-    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~2-4 min, runs in the background); then call photo.status once, it waits for the build.",
+    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~3-6 min with side photos: they are parsed and fitted too; runs in the background); then call photo.status once, it waits for the build.",
     schema: z.object({
       front: z.string().describe("path to the front photo (.jpg/.png)"),
       left: z.string().optional(), right: z.string().optional(),
@@ -1217,8 +1228,8 @@ export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.status", risk: "read", scopes: ["*"],
     description: "Progress of a photo -> character build: busy / completed / ok / error and the adopted head. Waits for a running " +
-      "build to finish (up to wait_s, default 240 s) before answering, so one call is enough: do not poll it in a loop.",
-    schema: z.object({ wait_s: z.number().min(0).max(300).default(240).describe("seconds to wait for a running build to finish (0 = answer now)") }),
+      "build to finish (up to wait_s, default 420 s) before answering, so one call is enough: do not poll it in a loop.",
+    schema: z.object({ wait_s: z.number().min(0).max(600).default(420).describe("seconds to wait for a running build to finish (0 = answer now)") }),
     run: (a, ctx) => guard(ctx, async () => {
       // one blocking call instead of a model round-trip per poll (a polling agent spent its whole call budget on a 4 min build)
       if (a.wait_s > 0) {
@@ -1227,6 +1238,79 @@ export const photoTools: ToolDef[] = [
       const r = await ctx.studio.call("photo.status");
       const msg = r.busy ? "photo build running" : r.completed ? (r.ok ? "photo build finished; head adopted" : `photo build failed: ${r.error}`) : "no photo build this session";
       return ok(msg, ctx, "read", { data: r });
+    }),
+  }),
+  // face.fit.*: the reconstruction's own evidence. A build runs with photo.build_character / photo.status (the fit
+  // itself, its gates and the keep-the-better-result rule live in pipeline/photo_to_character.py); these read the
+  // fitter's report and score a build with the independent evaluator (tools/identity_eval.py), locally.
+  defineTool({
+    name: "face.fit.inspect", risk: "read", scopes: ["*"],
+    description: "The last photo build's fitting report: landmark RMS, the multi-view (profile) fit residuals, the cranium " +
+      "silhouette stage (before/after error, accepted or rejected by its gate) and whether the side photos were used.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const st = await ctx.studio.call("photo.status");
+      if (!st.meta || !fs.existsSync(st.meta)) throw new BridgeError("NO_BUILD", "no finished photo build this session (photo.build_character first)");
+      const m = JSON.parse(fs.readFileSync(st.meta, "utf8"));
+      const dir = path.dirname(st.meta);
+      const mv = m.multiview ?? {};
+      const data = {
+        build_dir: dir, ok: m.ok, lmk_rms_px: m.lmk_rms_px, iod_px: m.iod_px, focal_px: m.focal_px,
+        side_views_used: Array.isArray(mv.views) ? mv.views.length : 0,
+        side_residual_px: mv.views ? { before: mv.side_residual_rms_before_px, after: mv.side_residual_rms_after_px } : null,
+        cranium: mv.cranium ?? null, auto_aligned: fs.existsSync(path.join(dir, "align", "alignment.json")),
+      };
+      const cr = data.cranium?.accepted === undefined ? "cranium stage not run" : data.cranium.accepted ? "cranium fit accepted" : "cranium fit rejected by its gate";
+      return ok(`fit: landmark RMS ${Number(m.lmk_rms_px).toFixed(1)} px, ${data.side_views_used} side view(s), ${cr}`, ctx, "read", { data });
+    }),
+  }),
+  defineTool({
+    name: "face.fit.validate", risk: "read", scopes: ["*"],
+    description: "Score a photo build with the independent evaluator: re-detected front landmarks per region, face-outline and " +
+      "width error, profile contour and cranium outline per side photo (normalised by eye span / face height). Default: the last build.",
+    schema: z.object({ build_dir: z.string().optional().describe("a photo build folder (default: the last build)") }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let dir = a.build_dir;
+      if (!dir) {
+        const st = await ctx.studio.call("photo.status");
+        if (!st.meta) throw new BridgeError("NO_BUILD", "no photo build this session");
+        dir = path.dirname(st.meta);
+      } else if (!insideRoots(dir, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${dir} is outside the approved roots`);
+      const align = path.join(dir, "align");
+      if (!fs.existsSync(path.join(align, "alignment.json"))) throw new BridgeError("NO_OBSERVATIONS", "the build has no side-view observations (built from the front photo only)");
+      const root = path.resolve(moduleDir(import.meta.url), "../../../..");
+      const out = path.join(dir, "eval.json");
+      const p = spawnSync(projectPython(root), [path.join(root, "tools/identity_eval.py"), dir, align, "--json", out], { encoding: "utf8", timeout: 300000 });
+      if (p.status !== 0 || !fs.existsSync(out)) return { ok: false, summary: "evaluation failed", error: { code: "EVAL_FAILED", message: untrusted("evaluator", (p.stderr || "").slice(-1500), 1500) }, evidence: { path: "external", calls: [] } };
+      const rep = JSON.parse(fs.readFileSync(out, "utf8"));
+      return { ok: true, summary: "build scored (lower is better; overlays in <build>/eval/)", data: { summary: rep.summary, report: out }, evidence: { path: "external", calls: [] } };
+    }),
+  }),
+  defineTool({
+    name: "face.fit.compare", risk: "read", scopes: ["*"],
+    description: "Compare two scored builds (face.fit.validate first): per-metric change and which build is better. Lower errors are better; " +
+      "a build is only called better if no metric got clearly worse.",
+    schema: z.object({ before_dir: z.string(), after_dir: z.string() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      for (const d of [a.before_dir, a.after_dir]) if (!insideRoots(d, ctx.approvedRoots)) throw new BridgeError("PATH_NOT_ALLOWED", `${d} is outside the approved roots`);
+      const load = (d: string) => {
+        const f = path.join(d, "eval.json");
+        if (!fs.existsSync(f)) throw new BridgeError("NOT_SCORED", `${d} has no eval.json (run face.fit.validate on it)`);
+        return JSON.parse(fs.readFileSync(f, "utf8")).summary as Record<string, number | null>;
+      };
+      const b = load(a.before_dir), c = load(a.after_dir);
+      const rows: Record<string, { before: number; after: number; change: number }> = {};
+      let better = 0, worse = 0;
+      for (const k of Object.keys(b)) {
+        const x = b[k], y = c[k];
+        if (typeof x !== "number" || typeof y !== "number" || k.endsWith("bias_px")) continue;
+        const ex = k.endsWith("pct") ? Math.abs(x) : x, ey = k.endsWith("pct") ? Math.abs(y) : y;
+        rows[k] = { before: x, after: y, change: ey - ex };
+        if (ey < ex * 0.95 - 1e-4) better++;
+        else if (ey > ex * 1.10 + 1e-3) worse++;
+      }
+      const verdict = worse === 0 && better > 0 ? "after is better" : better === 0 && worse > 0 ? "before is better" : worse === 0 ? "no clear change" : "mixed: review the overlays";
+      return ok(`${verdict} (${better} metrics improved, ${worse} worse)`, ctx, "read", { data: { verdict, metrics: rows } });
     }),
   }),
 ];
@@ -1456,5 +1540,215 @@ export const groomTools: ToolDef[] = [
   }),
 ];
 
-export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...groomTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
+// ------------------------------------------------------------------------------------------------ appearance
+// Photo-measured appearance (docs/appearance/*): the photo build writes the facial-hair layer, the hair measurements and
+// the source photos into its character_meta.json; these tools read that evidence, edit the real renderer state through
+// typed ops (hair.set_region, face.beard, render.colour) and score renders with the same measurement code as the photos
+// (pipeline/hair_analysis.py, pipeline/facial_hair.py, tools/appearance_eval.py), locally.
+const REPO_ROOT = () => path.resolve(moduleDir(import.meta.url), "../../../..");
+async function photoMeta(ctx: ToolContext): Promise<{ meta: any; file: string }> {
+  const st = await ctx.studio.call("photo.status");
+  if (!st.meta || !fs.existsSync(st.meta)) throw new BridgeError("NO_BUILD", "no finished photo build this session (photo.build_character first)");
+  return { meta: JSON.parse(fs.readFileSync(st.meta, "utf8")), file: st.meta };
+}
+function runPy(script: string, args: string[], timeoutMs = 300000): any {
+  const root = REPO_ROOT();
+  const p = spawnSync(projectPython(root), [path.join(root, script), ...args], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 << 20 });
+  if (p.status !== 0) throw new BridgeError("ANALYSIS_FAILED", untrusted("analysis", (p.stderr || "").slice(-1200), 1200));
+  const out = p.stdout.trim();
+  const j = out.lastIndexOf("\n{") >= 0 ? out.slice(out.lastIndexOf("\n{") + 1) : out.slice(out.indexOf("{"));
+  return JSON.parse(j);
+}
+async function captureAt(ctx: ToolContext, name: string, yaw: number, target: number[]): Promise<string> {
+  await ctx.studio.call("cmd.camera", { yaw, pitch: 0, dist: 0.7, fov: 34, target });
+  await new Promise((r) => setTimeout(r, 2500));
+  const r = await ctx.studio.call("studio.capture_viewport", { name });
+  return r.file as string;
+}
+const REGION_SCHEMA = z.object({
+  top: z.object({ length_cm: z.number().min(0.5).max(65).optional(), volume: z.number().min(0).max(2).optional() }).optional(),
+  sides: z.object({ length_cm: z.number().min(0.5).max(65).optional(), volume: z.number().min(0).max(2).optional(),
+    taper: z.number().min(0).max(1).optional(), taper_height_deg: z.number().min(-30).max(40).optional() }).optional(),
+  back: z.object({ length_cm: z.number().min(0.5).max(65).optional() }).optional(),
+  curl: z.object({ pattern: z.number().min(0.5).max(4.15).optional(), radius_scale: z.number().min(0.3).max(2.5).optional(),
+    short_damping: z.number().min(0).max(1).optional(), coherence: z.number().min(0).max(1).optional() }).optional(),
+  part: z.object({ type: z.enum(["none", "center", "side"]), offset: z.number().min(-1).max(1).optional() }).optional(),
+  hairline_mm: z.number().min(-12).max(12).optional(),
+  density: z.number().min(0.2).max(2).optional(),
+  root_lift: z.number().min(0).max(1).optional(),
+});
+async function setRegion(ctx: ToolContext, args: Record<string, unknown>) {
+  const r = await apply(ctx, "hair.set_region", args);
+  if (r.regenerating) await ctx.studio.waitFor("/hair/busy", "eq", false, 150000);
+  return r;
+}
+const appearanceTools: ToolDef[] = [
+  defineTool({
+    name: "hair.set_region", risk: "edit", scopes: ["Hair"],
+    description: "Region-based hairstyle edit: top {length_cm, volume 0..2}, sides {length_cm, volume 0..2, taper 0..1 (sides/back run down to " +
+      "clipper length below the taper line), taper_height_deg -30..40}, back {length_cm}, curl {pattern 1 straight..4 coily, radius_scale, " +
+      "short_damping 0..1 (short curls lie flat), coherence 0..1 (curl clumping)}, part {type none|center|side, offset}, hairline_mm -12..12 " +
+      "(+ raises the front hairline), density, root_lift. Example short tapered sides with a curly top: top {length_cm 7, volume 1.2}, " +
+      "sides {length_cm 2, volume 0.4, taper 0.7}, curl {pattern 3.2, short_damping 0.8}. Waits for the groom to regenerate.",
+    schema: REGION_SCHEMA,
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await setRegion(ctx, a as Record<string, unknown>);
+      return ok(`hair regions set (${Object.keys(r.applied ?? {}).join(", ")})`, ctx, "command", { data: { applied: r.applied } });
+    }),
+  }),
+  defineTool({
+    name: "hair.inspect_hairline", risk: "read", scopes: ["Hair"],
+    description: "The photo's measured hairline and hair silhouette (forehead height, temple recession, crown height, widths, back/top " +
+      "extent from the side photos, bald or not; IOD units) next to the groom's current region fields. No camera change.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const { meta } = await photoMeta(ctx);
+      const spec = (await ctx.studio.state()).hair?.spec ?? {};
+      const keys = ["hairlineOffsetMm", "lengthTopCm", "lengthSideCm", "lengthBackCm", "taper", "taperHeightDeg", "sideVolume", "crownVolume",
+        "curlPattern", "shortCurlDamping", "rootLift", "bulk"];
+      const groom = Object.fromEntries(keys.map((k) => [k, spec[k]]));
+      const hp = meta.hair_photo ?? {};
+      const f = hp.front ?? {};
+      const msg = f.bald ? "photo: bald" : f.hairline_h !== undefined ? `photo: forehead ${Number(f.hairline_h).toFixed(2)} IOD, crown ${Number(f.top_h).toFixed(2)} IOD` : "photo hair not measured";
+      return ok(msg, ctx, "read", { data: { photo: hp, groom } });
+    }),
+  }),
+  defineTool({
+    name: "hair.fit_silhouette", risk: "edit", scopes: ["Hair"],
+    description: "Fit the hairstyle's regions to the photo by analysis by synthesis: renders the front and side at a fixed camera, measures the " +
+      "hair exactly as on the photos and searches a bounded set of top/side/back lengths, taper, crown/side volume and the hairline offset. " +
+      "Keeps the best candidate only if it beats the starting groom; reports every candidate (rejected ones included). Never moves the face, " +
+      "skin or camera fit. A bald photo sets the head bald instead.",
+    schema: z.object({ max_candidates: z.number().int().min(2).max(30).default(14) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const { meta, file } = await photoMeta(ctx);
+      const hp = meta.hair_photo ?? {};
+      if (hp.front?.bald) {
+        await apply(ctx, "hair.set_bald", { bald: true });
+        return ok("photo is bald: hair hidden", ctx, "command", { data: { photo: hp } });
+      }
+      if (!hp.front || hp.front.hairline_h === undefined) throw new BridgeError("NO_HAIR_EVIDENCE", "the build has no measured photo hair (front photo without parsable hair)");
+      await apply(ctx, "hair.set_bald", { bald: false });
+      const cam0 = (await ctx.studio.state()).camera;
+      const T = (await ctx.studio.call("cmd.camera", { view: "face" })).camera.target as number[];
+      const target = [T[0], T[1] + 0.02, T[2]];
+      const spec0 = (await ctx.studio.state()).hair?.spec ?? {};
+      const cur: Record<string, number> = { lengthTopCm: spec0.lengthTopCm, lengthSideCm: spec0.lengthSideCm, lengthBackCm: spec0.lengthBackCm,
+        taper: spec0.taper ?? 0, crownVolume: spec0.crownVolume ?? 1, sideVolume: spec0.sideVolume ?? 1, hairlineOffsetMm: spec0.hairlineOffsetMm ?? 0 };
+      const toRegion = (p: Record<string, number>) => ({ top: { length_cm: p.lengthTopCm, volume: p.crownVolume },
+        sides: { length_cm: p.lengthSideCm, volume: p.sideVolume, taper: p.taper }, back: { length_cm: p.lengthBackCm }, hairline_mm: p.hairlineOffsetMm });
+      let n = 0;
+      const history: any[] = [];
+      const evalP = async (p: Record<string, number>) => {
+        await setRegion(ctx, toRegion(p));
+        const fr = await captureAt(ctx, `hairfit_${n}_front`, 0, target);
+        const sd = await captureAt(ctx, `hairfit_${n}_side`, 90, target);
+        n++;
+        const rep = runPy("tools/appearance/hair_score.py", ["--photo-metrics", file, "--render-front", fr, "--render-side", sd]);
+        const sc = rep.score?.total ?? 99;
+        history.push({ params: { ...p }, score: sc, terms: rep.score?.terms });
+        return sc;
+      };
+      const best0 = await evalP(cur);
+      let best = best0, bestP = { ...cur };
+      const steps: [string, number[], number, number][] = [
+        ["lengthTopCm", [0.7, 1.4], 0.5, 65], ["crownVolume", [-0.3, 0.3], 0, 2], ["lengthSideCm", [0.6, 1.5], 0.5, 65],
+        ["taper", [0.35, -0.35], 0, 1], ["sideVolume", [-0.3, 0.3], 0, 2], ["hairlineOffsetMm", [-3, 3], -12, 12], ["lengthBackCm", [0.7, 1.4], 0.5, 65]];
+      for (const [k, deltas, lo, hi] of steps) {
+        for (const d of deltas) {
+          if (n >= a.max_candidates) break;
+          const p = { ...bestP };
+          p[k] = Math.min(hi, Math.max(lo, k.startsWith("length") ? p[k] * d : p[k] + d));
+          if (Math.abs(p[k] - bestP[k]) < 1e-3) continue;
+          const sc = await evalP(p);
+          if (sc < best - 0.01) { best = sc; bestP = p; break; }
+        }
+      }
+      await setRegion(ctx, toRegion(bestP));
+      if (cam0) await ctx.studio.call("cmd.camera", { yaw: cam0.yaw, pitch: cam0.pitch, dist: cam0.dist });
+      const accepted = best < best0 - 0.01;
+      for (const h of history) h.status = h.score === best && accepted ? "best" : "rejected";
+      return ok(accepted ? `hair fit: error ${best0.toFixed(3)} -> ${best.toFixed(3)} over ${n} renders` : `hair fit: no candidate beat the start (${best0.toFixed(3)}); groom kept`,
+        ctx, "command", { data: { start: best0, best, accepted, params: bestP, history } });
+    }),
+  }),
+  defineTool({
+    name: "beard.inspect", risk: "read", scopes: ["Character", "Hair"],
+    description: "Facial hair measured on the photo (detected or not, coverage per region: moustache, chin, jaw, cheeks; colour as melanin; " +
+      "estimated length and grey share) next to the rendered beard's parameters, including whether the photo coverage map drives it.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const { meta } = await photoMeta(ctx);
+      const b = (await ctx.studio.state()).beard ?? {};
+      const fh = meta.facial_hair ?? {};
+      const msg = fh.detected ? `photo: facial hair, peak coverage ${fh.peak_region_coverage}, ~${fh.length_mm_est} mm, grey ${fh.gray_est}` : "photo: no facial hair";
+      return ok(msg, ctx, "read", { data: { photo: fh, beard: b } });
+    }),
+  }),
+  defineTool({
+    name: "beard.from_photo", risk: "edit", scopes: ["Character", "Hair"],
+    description: "Re-apply the photo's facial hair: the coverage map drives follicle density (photoCoverage 1), and colour, length and grey " +
+      "share come from the photo estimates. Use after manual beard edits to return to the measured beard, or to clear it when the photo has none.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const { meta } = await photoMeta(ctx);
+      const fh = meta.facial_hair ?? {};
+      if (!fh.detected) {
+        await apply(ctx, "face.beard", { enabled: false });
+        return ok("photo has no facial hair: clean shaven", ctx, "command", { data: { photo: fh } });
+      }
+      const values: Record<string, number> = { photoCoverage: 1, moustache: 1, chin: 1, cheeks: 1, sideburns: 1, neck: 1, jawBandMm: 0, cheekLineMm: 12 };
+      const put = (k: string, v: unknown, lo: number, hi: number) => { if (typeof v === "number") values[k] = Math.min(hi, Math.max(lo, v)); };
+      put("lengthMm", fh.length_mm_est, 0.5, 30); put("eumelanin", fh.eumelanin_est, 0.5, 12); put("pheomelanin", fh.pheomelanin_est, 0, 4);
+      put("gray", fh.gray_est, 0, 1); put("density", fh.density_est, 0.2, 2); put("shadow", fh.shadow_est, 0, 1);
+      const r = await apply(ctx, "face.beard", { enabled: true, values });
+      return ok(`beard from photo: ${values.lengthMm ?? "?"} mm, grey ${values.gray ?? 0}`, ctx, "command", { data: { applied: r.applied } });
+    }),
+  }),
+  defineTool({
+    name: "skin.inspect_colour", risk: "read", scopes: ["Character"],
+    description: "Skin colour of the render vs the front photo on the same four regions (cheeks, forehead, nose): CIELAB lightness, chroma " +
+      "ratio, hue shift and CIEDE2000. Frames a front portrait for the measurement and restores the camera.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const { meta } = await photoMeta(ctx);
+      const front = meta.source_photos?.front;
+      if (!front || !fs.existsSync(front)) throw new BridgeError("NO_PHOTO", "the build does not record its front photo");
+      const cam0 = (await ctx.studio.state()).camera;
+      const T = (await ctx.studio.call("cmd.camera", { view: "face" })).camera.target as number[];
+      await ctx.studio.call("cmd.camera", { yaw: 0, pitch: 0, dist: 0.55, fov: 30, target: [T[0], T[1] + 0.02, T[2]] });
+      await new Promise((r) => setTimeout(r, 2500));
+      const cap = (await ctx.studio.call("studio.capture_viewport", { name: "skin_inspect" })).file as string;
+      if (cam0) await ctx.studio.call("cmd.camera", { yaw: cam0.yaw, pitch: cam0.pitch, dist: cam0.dist });
+      const rep = runPy("tools/appearance_eval.py", ["skin", front, cap]);
+      const m = rep.mean ?? rep.summary ?? {};
+      return ok(`skin vs photo: dE00 ${Number(m.dE00).toFixed(1)}, dL ${Number(m.dL).toFixed(1)}, chroma x${Number(m.C_ratio).toFixed(2)}`, ctx, "read", { data: rep });
+    }),
+  }),
+  defineTool({
+    name: "skin.set_display_mapping", risk: "edit", scopes: ["Character"],
+    description: "Display mapping of every character shader: 'calibrated' (default; hue-preserving tone map, skin keeps its hue and chroma) " +
+      "or 'legacy' (per-channel ACES: skin turns yellower and desaturated). For comparisons; the calibrated mapping is the measured fix.",
+    schema: z.object({ tone_map: z.enum(["calibrated", "legacy"]) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "render.colour", { tone_map: a.tone_map });
+      return ok(`display mapping ${a.tone_map}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "appearance.inspect", risk: "read", scopes: ["*"],
+    description: "Every photo-measured appearance layer of the current photo build in one report: facial hair, hair measurements, skin " +
+      "provenance map (observed / inferred under hair / unobserved), the beard and hair state and the display mapping.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const { meta, file } = await photoMeta(ctx);
+      const st = await ctx.studio.state();
+      const feat = await apply(ctx, "render.features", {});
+      return ok("appearance layers", ctx, "read", { data: { meta: file, facial_hair: meta.facial_hair, hair_photo: meta.hair_photo,
+        beard: st.beard, hair_spec: st.hair?.spec, hair_visible: st.hair?.visible, display: { tone_map: feat.tone_map, head_shader: feat.head_shader } } });
+    }),
+  }),
+];
+
+export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...appearanceTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...groomTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
 export const toolByName = (n: string) => ALL_TOOLS.find((t) => t.name === n);

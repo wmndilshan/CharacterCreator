@@ -278,6 +278,8 @@ def photos(obs_dir):
         H, W = lab.shape
         mp = (p.get("mediapipe") or {}).get("landmarks_px")
         e = {"image": view + ".png", "parsing": view + "_parsing.png", "size": [W, H]}
+        if p.get("parse_box"):   # [x0, y0, side]: outside it the parsing is empty, not background
+            e["parse_box"] = [int(v) for v in p["parse_box"]]
         pts, method = {}, ""
         kind = "front" if view == "front" else ("back" if view == "back" else "profile")
         if kind == "profile":

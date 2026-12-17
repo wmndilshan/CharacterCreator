@@ -287,10 +287,24 @@ struct StudioSnapshot {
     float specTop = 30.0f, specSide = 30.0f, specBack = 32.0f, specLift = 0.35f, specCurl = 1.0f;
     float specClump = 0.55f, specFrizz = 0.15f, specBangs = 0.0f, specPartOff = 0.0f;
     std::string bodyJson, timelineJson;   // body shape/pose/outfit/accessories and keyframes are undoable too
+    // the whole hair StyleSpec (region fields, taper, volumes, curl, ties ...): the named fields above predate the
+    // region model and do not cover it, so undo restores the spec from this JSON when it is present
+    std::string specJson;
+    bool hasBeard = false;
+    FBBeardParams beard;                  // facial hair is undoable (density, length, zones, photo coverage ...)
 };
+
+static bool beardEqual(const FBBeardParams& a, const FBBeardParams& b) {
+    if (a.enabled != b.enabled || a.preset != b.preset) return false;
+    for (const auto& f : beardFields())
+        if (std::abs(a.*(f.ptr) - b.*(f.ptr)) > 1e-4f) return false;
+    return true;
+}
 
 static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
     if (a.bodyJson != b.bodyJson || a.timelineJson != b.timelineJson) return false;
+    if (a.specJson != b.specJson) return false;
+    if (a.hasBeard != b.hasBeard || (a.hasBeard && !beardEqual(a.beard, b.beard))) return false;
     auto feq = [](float x, float y) { return (std::isnan(x) && std::isnan(y)) || std::abs(x - y) <= 1e-4f; };
     auto veq = [&](const glm::vec3& u, const glm::vec3& v) { return feq(u.x, v.x) && feq(u.y, v.y) && feq(u.z, v.z); };
     const auto& na = a.nose; const auto& nb = b.nose;
@@ -434,7 +448,9 @@ static StudioSnapshot captureSnapshot(const CharacterCreatorContext& ctx) {
         s.specFrizz = sp.frizz;
         s.specBangs = sp.bangsLengthCm;
         s.specPartOff = sp.partOffset;
+        s.specJson = nlohmann::json(sp).dump();
     }
+    if (ctx.beard) { s.hasBeard = true; s.beard = *ctx.beard; }
     return s;
 }
 
@@ -495,10 +511,22 @@ static void applySnapshot(const StudioSnapshot& s, CharacterCreatorContext& ctx,
         sp.frizz = s.specFrizz;
         sp.bangsLengthCm = s.specBangs;
         sp.partOffset = s.specPartOff;
+        if (!s.specJson.empty()) {
+            // full spec (region fields included). Colour-only differences do not regenerate the groom.
+            nlohmann::json cur = sp, tgt = nlohmann::json::parse(s.specJson, nullptr, false);
+            if (!tgt.is_discarded()) {
+                for (const char* k : {"eumelanin", "pheomelanin", "tipLighten", "pigmentVariation", "gray"}) { cur.erase(k); }
+                nlohmann::json tgtShape = tgt;
+                for (const char* k : {"eumelanin", "pheomelanin", "tipLighten", "pigmentVariation", "gray"}) { tgtShape.erase(k); }
+                if (cur != tgtShape) groomChanged = true;
+                tgt.get_to(sp);
+            }
+        }
         if (groomChanged) {
             ctx.studio->requestRegenerate();
         }
     }
+    if (s.hasBeard && ctx.beard) *ctx.beard = s.beard;   // the beard renderer resyncs on a parameter change
     ctx.dirtyGeometry = true;
     ctx.dirtyBrows = true;
 }

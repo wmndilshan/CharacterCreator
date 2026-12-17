@@ -33,6 +33,9 @@ struct SkinSettings {
 
 struct ColourSettings {
     bool exactSrgb = true;       // exact sRGB OETF in every character shader (false = each shader's legacy curve)
+    // 1 = calibrated: the ACES curve applied to a hue-preserving norm of the colour (skin keeps its chroma and hue);
+    // 0 = legacy per-channel ACES (the red channel of skin sits in the curve's shoulder: chroma loss, hue shift to yellow)
+    int toneMap = 1;
 };
 
 struct RenderFeatures {

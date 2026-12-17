@@ -275,7 +275,7 @@ void main() {
     float cav = foldAO * contactAO * silCav;
 
     vec3 ambient = mix(vec3(0.17, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * cav * mix(1.0, 2.2, effMetal);
-    vec3 color = ACESFilm(ambient + Lo * cav);
+    vec3 color = ccToneMap(ambient + Lo * cav);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
     FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : s1 * (1.135 - 0.135 * s1), 1.0);
 }

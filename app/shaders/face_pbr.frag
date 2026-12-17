@@ -14,7 +14,7 @@ out vec4 FragColor;
 // Camera & Render Mode
 uniform vec3 uCamPos;
 uniform float uResearchScale; // N1.4: value mapped to the top of the heat ramp (mode 14: mm, mode 15: 1.0)
-uniform int uRenderMode; // 0=Full,1=Clay,2=Wire,3=Normals,4=Subunits,5=Depth,6=FlatNeutral,7=RawTexUnlit,8=DiffuseOnly,9=SpecOnly,10=NoNormalMap,11=NoAO,12=NoSSS,13=UVCoords
+uniform int uRenderMode; // 0=Full,1=Clay,2=Wire,3=Normals,4=Subunits,5=Depth,6=FlatNeutral,7=RawTexUnlit,8=DiffuseOnly,9=SpecOnly,10=NoNormalMap,11=NoAO,12=NoSSS,13=UVCoords,30=GradedAlbedoUnlit,31=IrradianceOnWhite(x0.5),32=PreTonemapHDR
 
 // Material Properties (Linear RGB)
 uniform sampler2D uAlbedoTex;
@@ -321,7 +321,7 @@ void main() {
     float specScale = uSpecularStrength;
     float thinTransMask = 0.0;
 
-    bool isPbrFamily = (uRenderMode == 0 || (uRenderMode >= 7 && uRenderMode <= 12));
+    bool isPbrFamily = (uRenderMode == 0 || (uRenderMode >= 7 && uRenderMode <= 12) || (uRenderMode >= 30 && uRenderMode <= 32));
     if (uRenderMode == 1 || uRenderMode == 6) {
         // Mode 1: Neutral Clay; Mode 6: Pure Flat Neutral (no texture, no normal map, no AO, no SSS)
         albedo = (uRenderMode == 6) ? vec3(0.36, 0.36, 0.36) : vec3(0.32, 0.30, 0.29);
@@ -705,6 +705,10 @@ void main() {
     if (isPbrFamily && uMaterialId == 2) {
         vestDirect = (vTexCoord.y > 0.5) ? mix(0.72, 0.02, smoothstep(0.0, 0.46, vTexCoord.x)) : 0.30;
     }
+    if (uRenderMode == 30) {   // colour calibration: the albedo the lighting receives, after grading, no lighting
+        FragColor = vec4(ccLinearToSrgb(clamp(albedo, 0.0, 1.0)), 1.0);
+        return;
+    }
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
     gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
     gSkinCurvMm = skinCurvMm;
@@ -731,9 +735,24 @@ void main() {
     }
 
     vec3 color = ambient + Lo * (ao * hairSkinAO);
+    if (uRenderMode == 31 && isPbrFamily) {
+        // colour calibration: diffuse irradiance on a white Lambertian (same lights, shadow, AO, no specular), x0.5
+        gLightShadowRGB = vec3(keyVis);
+        vec3 E = evalLight(uKeyDir, uKeyColor, N, V, vec3(1.0), roughness, 0.0, wrapSSS, 0.0) * hairKeyShadow;
+        gLightShadowRGB = vec3(1.0);
+        E += evalLight(uFillDir, uFillColor, N, V, vec3(1.0), roughness, 0.0, wrapSSS, 0.0);
+        E += evalLight(uRimDir, uRimColor, N, V, vec3(1.0), roughness, 0.0, wrapSSS, 0.0);
+        E = E * (ao * hairSkinAO) + mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * uAmbientStrength * (ao * hairSkinAO);
+        FragColor = vec4(ccLinearToSrgb(clamp(E * 0.5, 0.0, 1.0)), 1.0);
+        return;
+    }
+    if (uRenderMode == 32) {   // colour calibration: scene-referred colour before tone mapping (clamped, exact sRGB)
+        FragColor = vec4(ccLinearToSrgb(clamp(color, 0.0, 1.0)), 1.0);
+        return;
+    }
 
     // Tone mapping & sRGB gamma encoding
-    color = ACESFilm(color);
+    color = ccToneMap(color);
     color = (uOutputSrgb != 0) ? ccLinearToSrgb(color) : pow(color, vec3(1.0 / 2.2));
 
     float outAlpha = 1.0;

@@ -65,7 +65,10 @@ def main():
         cv2.imwrite(str(out / f"{view}.png"), img)
         L, bs = detect(img)
         H, W = img.shape[:2]
-        if L is not None:
+        if view != "front":   # profiles / back: parse the whole frame, a face-sized box cuts the skull off
+            c = np.array([W / 2, H / 2])
+            s = int(max(H, W))
+        elif L is not None:
             c = L.mean(0)
             ext = max(np.ptp(L[:, 0]), np.ptp(L[:, 1]))
             s = int(ext * 2.2)

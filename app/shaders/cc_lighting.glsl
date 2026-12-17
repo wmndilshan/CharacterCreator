@@ -22,6 +22,29 @@ uniform sampler2D uSkinLut;
 uniform float uSkinLutMaxCurv;     // 1/mm at the LUT's top row
 uniform float uPenumbraScatter;
 uniform int uOutputSrgb;           // 1 = exact sRGB OETF in every character shader; 0 = each shader's legacy curve
+uniform int uToneMap;              // 1 = calibrated hue-preserving ACES (default), 0 = legacy per-channel ACES
+
+// Narkowicz ACES fit, per channel (legacy)
+vec3 ccAcesChannel(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+// Display mapping. Legacy: the curve per channel; skin's red channel sits in the shoulder while green and blue sit
+// on the steep part, so red is compressed against them: rendered skin loses chroma (x0.6-0.75) and its hue turns
+// yellow (+8..+18 deg), measured on seven subjects (docs/appearance/SKIN_COLOUR_CALIBRATION.md).
+// Calibrated: the same curve on the largest channel, all three channels scaled by the same factor: hue and channel
+// ratios are kept, greys are mapped exactly as before (max = every channel), and only the top of the curve blends
+// toward the per-channel result so over-exposed highlights still run to white.
+vec3 ccToneMap(vec3 x) {
+    x = max(x, vec3(0.0));
+    vec3 pc = ccAcesChannel(x);
+    if (uToneMap == 0) return pc;
+    float m = max(max(x.r, x.g), x.b);
+    if (m < 1e-6) return pc;
+    float tm = ccAcesChannel(vec3(m)).r;
+    vec3 hp = x * (tm / m);
+    return mix(hp, pc, smoothstep(0.82, 1.0, tm));
+}
 
 // exact IEC 61966-2-1 sRGB encoding of tone-mapped linear colour. The legacy curves (pow 1/2.2 in face_pbr, a sqrt
 // polynomial in body/garment, a sqrt mix in the eye) disagree by up to 3/255 in deep shadow, which showed at the

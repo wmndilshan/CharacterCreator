@@ -102,6 +102,18 @@ vec3 ACESFilm(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+// same display mapping as cc_lighting.glsl ccToneMap (bound by cc::rendering::bindLightingUniforms)
+uniform int uToneMap;
+vec3 ccToneMapFast(vec3 x) {
+    x = max(x, vec3(0.0));
+    vec3 pc = ACESFilm(x);
+    if (uToneMap == 0) return pc;
+    float m = max(max(x.r, x.g), x.b);
+    if (m < 1e-6) return pc;
+    float tm = ACESFilm(vec3(m)).r;
+    return mix(x * (tm / m), pc, smoothstep(0.82, 1.0, tm));
+}
+
 #ifdef FBH_DEBUG_FLAT
 uniform int uDebugFlat;
 #endif
@@ -487,7 +499,7 @@ void main() {
 
     float hemi = 0.5 * N.y + 0.5;
     vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (ao * hairSkinAO);
-    vec3 color = ACESFilm(ambient + Lo * (ao * hairSkinAO));
+    vec3 color = ccToneMapFast(ambient + Lo * (ao * hairSkinAO));
 
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
     FragColor = vec4(s1 * (1.135 - 0.135 * s1), outAlpha);

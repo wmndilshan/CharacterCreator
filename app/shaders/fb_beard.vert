@@ -25,6 +25,8 @@ uniform float uAmbient;
 uniform vec3 uSigma;
 uniform vec3 uTintColor;
 uniform float uTintMix;
+uniform int uMultiply;     // 1: skin-occlusion pass; the colour is the transmittance through the hair layer
+uniform int uToneMapLegacy;   // 0 (default): hue-preserving display mapping (cc_lighting.glsl ccToneMap), 1: legacy per channel
 
 out vec4 vColAlpha;
 out float vCross;
@@ -35,8 +37,16 @@ vec3 fastExpNeg3(vec3 z) {
     return t;
 }
 
-vec3 ACESFilm(vec3 x) {
+vec3 ACESChannel(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+vec3 ACESFilm(vec3 x) {
+    x = max(x, vec3(0.0));
+    vec3 pc = ACESChannel(x);
+    float m = max(max(x.r, x.g), x.b);
+    if (uToneMapLegacy == 1 || m < 1e-6) return pc;
+    float tm = ACESChannel(vec3(m)).r;
+    return mix(x * (tm / m), pc, smoothstep(0.82, 1.0, tm));
 }
 
 void main() {
@@ -89,4 +99,5 @@ void main() {
     vec3 s1 = sqrt(ACESFilm(max(lin, vec3(0.0))));
     vec3 srgb = s1 * (1.135 - 0.135 * s1);
     vColAlpha = vec4(srgb, aOut);
+    if (uMultiply == 1) vColAlpha = vec4(uTintColor, aOut);
 }

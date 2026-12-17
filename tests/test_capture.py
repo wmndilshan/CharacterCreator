@@ -106,6 +106,17 @@ def main():
         check("captures during playback record distinct timeline times, all valid", len(set(round(t, 3) for t in times)) >= 5 and all(valid_png(c["file"], c["width"], c["height"]) for c in caps), times)
         # during hair generation
         b.call("studio.click_control", selector={"label": "Hair", "panel": "FBWorkspaces"})
+        # the style grid scrolls: 'Long Curls' starts below the fold in the "All" tab (and lower still while the "Render
+        # style previews" button shows). Filter to the long styles as a user would, then scroll if it is still clipped.
+        b.call("studio.click_control", selector={"label": "Long", "panel": "FBContentDock", "role": "tab"})
+        b.call("studio.wait_for_idle", timeout_ms=60000)
+        for _ in range(12):
+            c = b.call("studio.find_control", selector={"label": "Long Curls", "panel": "FBContentDock"})["control"]
+            if not c["clipped"]:
+                break
+            x0, y0, x1, y1 = c["rect"]
+            b.call("studio.scroll", x=(x0 + x1) / 2, y=max(220.0, y0 - 60.0), notches=-2)
+            time.sleep(0.3)
         b.call("studio.click_control", selector={"label": "Long Curls", "panel": "FBContentDock"})
         hc = [b.call("studio.capture_viewport", name=f"hairgen{i}") for i in range(4)]
         b.call("studio.wait_for_condition", pointer="/hair/busy", op="eq", value=False, timeout_ms=120000)

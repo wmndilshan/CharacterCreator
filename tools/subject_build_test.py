@@ -114,6 +114,14 @@ def main():
         exp = spec.get("expect", {})
         if not exp.get("hair_hidden"):
             check("hair grown (strands > 0)", (hair.get("strands") or 0) > 0, hair.get("strands"))
+        else:
+            check("hair hidden (bald)", hair.get("visible") is False, hair.get("visible"))
+        try:   # the fitter's own report (stages, gates, side views used)
+            meta = json.load(open(b.call("photo.status")["meta"], encoding="utf-8"))
+            rep["fit"] = {"lmk_rms_px": meta.get("lmk_rms_px"), "face_outline": meta.get("face_outline"),
+                          "multiview": meta.get("multiview")}
+        except Exception as e:
+            rep["fit"] = {"error": str(e)}
         if "beard" in exp:
             check("beard " + ("on" if exp["beard"] else "off"), bool(S.get("beard", {}).get("enabled")) == exp["beard"], rep["state"]["beard"])
 
@@ -126,8 +134,13 @@ def main():
         from PIL import Image
         shots = {}
         for name, yaw in (("front", 0.0), ("right_profile", 90.0), ("left_profile", -90.0), ("back", 180.0)):
-            b.call("cmd.camera", yaw=yaw, pitch=0.0, dist=0.7, target=tgt, fov=34.0)
-            time.sleep(6)
+            # a late adopt / regenerate step can still snap the camera back to the face view: verify before capturing
+            for _ in range(4):
+                b.call("cmd.camera", yaw=yaw, pitch=0.0, dist=0.7, target=tgt, fov=34.0)
+                time.sleep(6)
+                cy = b.call("studio.get_state")["state"].get("camera", {}).get("yaw", yaw)
+                if abs(((cy - yaw) + 180.0) % 360.0 - 180.0) < 2.0:
+                    break
             f = b.call("studio.capture_viewport", name=name)["file"]
             shutil.copy(f, os.path.join(out, name + ".png"))
             shots[name] = Image.open(f).convert("RGB")

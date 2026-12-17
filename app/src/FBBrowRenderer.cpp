@@ -324,6 +324,7 @@ void FBBrowRenderer::draw(const glm::mat4& model, const glm::mat4& view, const g
     sh_.setVec3("uRimDir", glm::normalize(lights.rimDir));
     sh_.setVec3("uRimColor", lights.rimColor);
     sh_.setFloat("uAmbient", lights.ambient);
+    sh_.setInt("uToneMapLegacy", lights.toneMapLegacy);
 
     // Melanin absorption per unit diameter + optional manual tint blend
     glm::vec3 sigma = fbh::melaninSigma(params.eumelanin, params.pheomelanin);
