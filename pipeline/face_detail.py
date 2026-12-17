@@ -108,15 +108,20 @@ def write_photo_relief(out_dir, highpass_rgb, confidence, texel_mm, slope_gain=0
     out.mkdir(parents=True, exist_ok=True)
     normal = photometric_relief_normal(highpass_rgb, confidence, texel_mm, slope_gain)
     conf = _weight(confidence, "confidence", normal.shape[:2])
-    _png(out / "photo_relief_normal.png", np.rint((normal * 0.5 + 0.5) * 255.0).astype(np.uint8))
-    _png(out / "photo_relief_confidence.png", np.rint(conf * 255.0).astype(np.uint8))
-    tilt = np.degrees(np.arccos(np.clip(normal[..., 2], -1.0, 1.0)))
+    normal_u8 = np.rint((normal * 0.5 + 0.5) * 255.0).astype(np.uint8)
+    conf_u8 = np.rint(conf * 255.0).astype(np.uint8)
+    _png(out / "photo_relief_normal.png", normal_u8)
+    _png(out / "photo_relief_confidence.png", conf_u8)
+    stored_normal = normal_u8.astype(np.float32) / 127.5 - 1.0
+    stored_conf = conf_u8.astype(np.float32) / 255.0
+    tilt = np.degrees(np.arccos(np.clip(stored_normal[..., 2], -1.0, 1.0)))
+    observed = stored_conf > 0.25
     report = {
         "schema": "cc_photo_relief_v1", "kind": "photometric normal-only evidence",
         "metric_displacement_recovered": False, "slope_gain": float(slope_gain),
         "texel_mm": [float(x) for x in texel_mm],
         "max_tilt_deg": float(tilt.max(initial=0.0)),
-        "mean_tilt_deg_observed": float(tilt[conf > 0.25].mean()) if np.any(conf > 0.25) else 0.0,
+        "mean_tilt_deg_observed": float(tilt[observed].mean()) if np.any(observed) else 0.0,
         "normal_png": "photo_relief_normal.png", "confidence_png": "photo_relief_confidence.png",
     }
     (out / "photo_relief.json").write_text(json.dumps(report, indent=2) + "\n")

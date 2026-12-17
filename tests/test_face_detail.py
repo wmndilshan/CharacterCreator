@@ -78,6 +78,12 @@ def main():
         relief = fd.write_photo_relief(root / "photo", hp, conf, (0.5, 0.5), 0.02)
         assert relief["metric_displacement_recovered"] is False
         assert np.asarray(Image.open(root / "photo/photo_relief_normal.png")).shape == (n, n, 3)
+        stored_n = np.asarray(Image.open(root / "photo/photo_relief_normal.png"), dtype=np.float32) / 127.5 - 1.0
+        stored_c = np.asarray(Image.open(root / "photo/photo_relief_confidence.png"), dtype=np.float32) / 255.0
+        stored_tilt = np.degrees(np.arccos(np.clip(stored_n[..., 2], -1.0, 1.0)))
+        observed = stored_c > 0.25
+        assert abs(relief["max_tilt_deg"] - float(stored_tilt.max())) < 1e-6
+        assert abs(relief["mean_tilt_deg_observed"] - float(stored_tilt[observed].mean())) < 1e-6
         manifest = fd.write_detail_bundle(root / "detail", identity, expression, conf, cov, (0.1, 0.1),
                                          {"kind": "synthetic known field"}, mtl)
         assert manifest["schema"] == fd.SCHEMA
