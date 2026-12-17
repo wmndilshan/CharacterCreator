@@ -124,6 +124,25 @@ def apply_transfer(delta_5023: np.ndarray, op) -> np.ndarray:
     return out
 
 
+def photo_flame_rig_entry(V_neutral_5023: np.ndarray, V_posed_5023: np.ndarray, op) -> dict:
+    """Exact expression-only FLAME deformation in the editable studio mesh's coordinate system."""
+    neutral = np.asarray(V_neutral_5023, dtype=np.float64)
+    posed = np.asarray(V_posed_5023, dtype=np.float64)
+    if neutral.shape != posed.shape or neutral.ndim != 2 or neutral.shape[1] != 3:
+        raise ValueError("FLAME neutral and posed meshes must have matching (N, 3) shapes")
+    if int(op["n_flame"]) != len(neutral) or not np.isfinite(neutral).all() or not np.isfinite(posed).all():
+        raise ValueError("Invalid FLAME meshes or transfer topology")
+    delta = apply_transfer(posed - neutral, op)
+    if not np.isfinite(delta).all() or np.linalg.norm(delta, axis=1).max(initial=0.0) > 0.10:
+        raise ValueError("Transferred photo expression is non-finite or exceeds 100 mm")
+    return {
+        "schema": "cc_photo_flame_expression_v1",
+        "space": "studio_head_metres",
+        "source": "existing FLAME expression PCA fit; transferred with studio_transfer.npz",
+        "vertex_delta": delta.tolist(),
+    }
+
+
 def parse_skin_triangles(obj_path: Path):
     """Parse all Material_Skin triangles (including subdivided nose/face vertices) for crisp UV baking."""
     uvs = []
@@ -1603,6 +1622,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     rig = json.load(open(NEUTRAL_RIG))
     rig["eye_rig"]["left"]["center"] = [float(v) for v in V_obj[op["eye_l_v"]].mean(axis=0)]
     rig["eye_rig"]["right"]["center"] = [float(v) for v in V_obj[op["eye_r_v"]].mean(axis=0)]
+    rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op)
     with open(rig_json, "w") as f:
         json.dump(rig, f)
 

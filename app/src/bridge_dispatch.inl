@@ -657,6 +657,7 @@
                 for (const auto& f : apply19::hairFields()) hf.push_back({{"name", f.name}, {"min", f.lo}, {"max", f.hi}, {"regenerates", f.geometry}});
                 for (const auto& f : apply19::morphFields()) mf.push_back({{"name", f.name}, {"group", f.group}, {"min", f.lo}, {"max", f.hi}});
                 for (const auto& e : fb::kExprStyleLibrary) ex.push_back(e.label);
+                if (controller.hasPhotoFlameExpression()) ex.push_back("photo_flame");
                 nlohmann::json body = nlohmann::json::object();
                 if (gBody) {
                     nlohmann::json meas = nlohmann::json::array(), clips = nlohmann::json::array(), acc = nlohmann::json::array();
@@ -817,6 +818,12 @@
                         int idx = -1;
                         for (size_t i = 0; i < fb::kExprStyleLibrary.size(); ++i) if (apply19::lc(fb::kExprStyleLibrary[i].label) == apply19::lc(name)) idx = int(i);
                         if (apply19::lc(name) == "neutral") { if (act.applyExpressionPreset) act.applyExpressionPreset(fb::ExpressionPreset::Neutral); res["after"] = "Neutral"; }
+                        else if (apply19::lc(name) == "photo_flame") {
+                            if (!controller.hasPhotoFlameExpression()) { bad("UNAVAILABLE", "this head has no fitted FLAME photo expression"); return; }
+                            if (act.applyExpressionPreset) act.applyExpressionPreset(fb::ExpressionPreset::PhotoMatchFLAME);
+                            ctx.expr->photoFlameWeight = float(std::clamp(num("intensity", 1.0), 0.0, 1.0));
+                            res["after"] = "Photo FLAME fit";
+                        }
                         else if (idx < 0) { bad("UNKNOWN_EXPRESSION", "unknown expression '" + name + "' (cmd.catalog expressions)"); return; }
                         else {
                             const float w = float(std::clamp(num("intensity", 1.0), 0.0, 1.0));
@@ -866,11 +873,12 @@
                         const bool photoExpr = v.value("photo_expression", true);
                         const fb::ExpressionParams savedExprLm = exprParams;
                         if (photoExpr) {
-                            controller.applyPreset(fb::ExpressionPreset::PhotoMatchN15, exprParams);
+                            const auto fitPreset = controller.hasPhotoFlameExpression() ? fb::ExpressionPreset::PhotoMatchFLAME : fb::ExpressionPreset::PhotoMatchN15;
+                            controller.applyPreset(fitPreset, exprParams);
                             double dms = 0.0, ums = 0.0;
                             evaluateAndUpload(dms, ums);
                         }
-                        res["expression"] = photoExpr ? "photo fit (PhotoMatchN15)" : "current";
+                        res["expression"] = photoExpr ? (controller.hasPhotoFlameExpression() ? "photo fit (FLAME)" : "photo fit (PhotoMatchN15)") : "current";
                         const float aspect = camera.photoAspect();
                         const glm::mat4 vp = camera.projectionMatrix(aspect) * camera.viewMatrix();
                         static const char* kGroup[8] = {"", "Jaw contour", "Brows", "Nose bridge", "Nostrils / nose base", "Eyes", "Outer lips", "Inner lips"};

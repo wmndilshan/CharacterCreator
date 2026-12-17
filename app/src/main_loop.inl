@@ -1482,7 +1482,7 @@
                             {"jawAngleDeg", exprParams.jawAngleDeg}, {"eyeYawDeg", exprParams.eyeYawDeg},
                             {"eyePitchDeg", exprParams.eyePitchDeg}, {"eyelidBlink", exprParams.eyelidBlink},
                             {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
-                            {"squintWeight", exprParams.squintWeight},
+                            {"squintWeight", exprParams.squintWeight}, {"photoFlameWeight", exprParams.photoFlameWeight},
                             {"au", {exprParams.au[0], exprParams.au[1], exprParams.au[2], exprParams.au[3], exprParams.au[4], exprParams.au[5]}}
                         }},
                         {"skin", {
@@ -1807,6 +1807,7 @@
                         exprParams.browRaise = ex.value("browRaise", exprParams.browRaise);
                         exprParams.browAsym = ex.value("browAsym", exprParams.browAsym);
                         exprParams.squintWeight = ex.value("squintWeight", exprParams.squintWeight);
+                        exprParams.photoFlameWeight = std::clamp(ex.value("photoFlameWeight", exprParams.photoFlameWeight), 0.0f, 1.0f);
                         if (ex.contains("au") && ex["au"].is_array() && ex["au"].size() == 6) {
                             for (int k = 0; k < 6; ++k) exprParams.au[k] = ex["au"][k].get<float>();
                         }
@@ -2445,7 +2446,10 @@
                     if (!controller.hasAUComponents()) ImGui::TextDisabled("Rig has no AU components");
                     if (ImGui::Button("Neutral##n16")) { controller.applyPreset(fb::ExpressionPreset::Neutral, exprParams); ch = true; }
                     ImGui::SameLine();
-                    if (ImGui::Button("Photo match")) { controller.applyPreset(fb::ExpressionPreset::PhotoMatchN15, exprParams); ch = true; }
+                    if (ImGui::Button(controller.hasPhotoFlameExpression() ? "Photo match (FLAME)" : "Photo match")) {
+                        controller.applyPreset(controller.hasPhotoFlameExpression() ? fb::ExpressionPreset::PhotoMatchFLAME : fb::ExpressionPreset::PhotoMatchN15, exprParams);
+                        ch = true;
+                    }
                     ImGui::SameLine();
                     if (ImGui::Button("N1.4 fit (old rig)")) { controller.applyPreset(fb::ExpressionPreset::PhotoMatchN14, exprParams); ch = true; }
                     ch |= ImGui::Checkbox("N1.6 C^1 Safety Envelope", &exprParams.useSafetyEnvelope);

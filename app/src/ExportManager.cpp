@@ -168,7 +168,7 @@ ExportReport ExportManager::exportCurrentAssembly(
         {"eye_yaw_deg", exprParams.eyeYawDeg},
         {"eye_pitch_deg", exprParams.eyePitchDeg},
         {"eyelid_blink", exprParams.eyelidBlink},
-        {"identity_blend", exprParams.identityBlend},
+        {"identity_blend", exprParams.identityBlend}, {"photo_flame_weight", exprParams.photoFlameWeight},
         {"au_AU12_L", exprParams.au[0]}, {"au_AU12_R", exprParams.au[1]}, {"au_AU6_L", exprParams.au[2]},
         {"au_AU6_R", exprParams.au[3]}, {"au_AU10", exprParams.au[4]}, {"au_AU25", exprParams.au[5]},
         {"smile_macro", exprParams.useSmileMacro}, {"smile_intensity", exprParams.smileIntensity},
