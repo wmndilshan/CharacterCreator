@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cc_paths import ROOT as P13, FACE_LANDMARKER as MP_MODEL, FLAME_DIR, asset, flame_model   # noqa: E402
+from face_detail import install_normal_map, mesh_texel_size_mm, write_photo_relief  # noqa: E402
 LMK_EMB = FLAME_DIR / "landmark_embedding.npy"
 FLAME_MASKS = FLAME_DIR / "FLAME_masks.pkl"
 TRANSFER_NPZ = asset("parametric/studio_transfer.npz")
@@ -586,6 +587,12 @@ def project_frontal_uv_skin(
     final_rgb = final_rgb + 0.9 * hp_uv * (hp_gain * damp)[:, :, None] * blend_2048
     if DEBUG_STAGES:
         cv2.imwrite(str(out_skin_path.parent / "stage_hp_detail.png"), np.clip(128 + 2.0 * hp_uv[..., ::-1], 0, 255).astype(np.uint8))
+    relief_gain = float(os.environ.get("CC_PHOTO_RELIEF_GAIN", "0"))
+    if relief_gain > 0.0:
+        relief_conf = np.clip(hp_gain * damp * blend_2048[..., 0], 0.0, 1.0)
+        texel_mm = mesh_texel_size_mm(V_posed, tris_v, uvs, tris_vt, (bh, bw))
+        write_photo_relief(out_skin_path.parent, hp_uv, relief_conf, texel_mm, relief_gain)
+        install_normal_map(out_skin_path.parent / "head.mtl", "photo_relief_normal.png")
     out_skin_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(np.clip(np.round(final_rgb), 0, 255).astype(np.uint8)).save(out_skin_path)
     # provenance: R = skin observed in the photo, G = skin inferred under facial hair, B = not observed (base skin)
@@ -1667,6 +1674,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "face_outline": outline_report,
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
+        "expression_evaluation": {
+            "neutral": "head.obj and Neutral preset; no photo expression displacement",
+            "photo_matched": "PhotoMatchFLAME preset / face.expression name=photo_flame; expression-only rig vertex_delta",
+        },
+        "photo_detail": json.loads((out_dir / "photo_relief.json").read_text()) if (out_dir / "photo_relief.json").exists() else {"enabled": False},
         "facial_hair": fh_meta,
         "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path)) if v},
         "hair_photo": photo_hair_metrics(bgr, lms, front_parse, left_path, right_path),

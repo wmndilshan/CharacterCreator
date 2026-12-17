@@ -21,7 +21,7 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | Stage | What happens | Code |
 |---|---|---|
 | 1. Landmarks | MediaPipe 478 points → iBUG 68; optional hand-corrected points from the Photo workspace (`--landmarks-json`) | `photo_to_character.py`, `photo_points.py` |
-| 2. FLAME fit | shape + expression + camera fitted to the front view | `photo_to_character.py` |
+| 2. FLAME fit | shape + expression + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth | `photo_to_character.py` (`build_side_targets`) |
 | 3. Skin bake | photo projected into the FLAME UVs; eyes, mouth and brows excluded; frequency-separated delighting; multi-scale fill; atlas-resolution detail | `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
@@ -30,7 +30,29 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 
 Outputs in `--out`: `head.obj`, `head.mtl`, `rig.json`, `skin.png`, `skin_normal.png`, `skin_rough.png`,
 `skin_spec.png`, `eye.png` and `character_meta.json`. The metadata records the fit, the camera, the appearance hints and
-what each optional stage did.
+what each optional stage did. `rig.json` also contains `photo_flame_expression`; select `PhotoMatchFLAME` in the editor,
+or use `face.expression name=photo_flame intensity=1`, to evaluate the photographed expression without changing the
+neutral identity.
+
+## Optional photo relief
+
+`CC_PHOTO_RELIEF_GAIN=0` is the default and preserves the existing build. A positive value up to 0.25 additionally writes
+`photo_relief_normal.png`, `photo_relief_confidence.png` and `photo_relief.json`, and installs the normal map only on
+`Material_Skin`. The map is derived from observed high-pass photo luminance, attenuated by the existing visibility and
+region masks. It is a conservative shading cue, not metric displacement or proof of identity recovery. A bounded starting
+value for experimentation is 0.02; inspect the confidence map and camera-matched renders before accepting it.
+
+For caller-supplied measured UV height fields, `pipeline/face_detail.py` writes and verifies a separate layered bundle:
+
+```bash
+.venv/bin/python pipeline/face_detail.py measured_detail.npz artifacts/measured_detail \
+    --texel-mm 0.10 0.10 --install-mtl path/to/head.mtl
+.venv/bin/python pipeline/face_detail.py artifacts/measured_detail --verify
+```
+
+The NPZ supplies `identity_mm`, optional `expression_mm`, `confidence` and `coverage`. Identity and expression remain
+separate in millimetres; neutral composition always uses expression weight zero. The bundle includes normal and signed
+uint16 displacement PNGs plus a SHA-256 manifest. Native dynamic displacement/tessellation is not currently evaluated.
 
 ## Memory safety
 
