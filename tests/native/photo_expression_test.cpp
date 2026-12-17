@@ -70,7 +70,7 @@ int main() {
     CHECK(invalid.loadRigData(rigPath.string(), mesh, error));
     CHECK(!invalid.hasPhotoFlameExpression());
     invalid.applyPreset(fb::ExpressionPreset::PhotoMatchFLAME, expr);
-    controller.evaluate(mesh, nose, expr);
+    invalid.evaluate(mesh, nose, expr);
     CHECK(expr.photoFlameWeight == 0.0f);
 
     fs::remove_all(root);
