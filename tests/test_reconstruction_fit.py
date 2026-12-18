@@ -143,8 +143,37 @@ def test_stats():
     check("eval: normalised stats keep n", ie.scaled(s, 2.0)["n"] == 5 and ie.scaled(s, 2.0)["max"] == 50)
 
 
+def test_identity_model_experiment():
+    import identity_model_experiment as ime
+    points = np.array([[0.0, 0.0, 0.0], [0.01, 0.02, 0.0], [-0.02, 0.01, 0.0]])
+    camera = {"R": np.eye(3).tolist(), "sc": 4000.0, "f_px": 560.0, "tx": 100.0, "ty": 120.0}
+    current = ime.current_project(points, camera)
+    deca_camera = np.array([camera["sc"] / 112.0,
+                            camera["tx"] / camera["sc"] - 112.0 / camera["sc"],
+                            112.0 / camera["sc"] - camera["ty"] / camera["sc"]])
+    deca = ime.deca_project(points, deca_camera, 224, 224)
+    check("identity experiment: DECA and current cameras agree at zero depth", np.allclose(current, deca, atol=1e-10),
+          float(np.abs(current - deca).max()))
+    expected = np.array([[100.0, 120.0], [140.0, 40.0], [20.0, 80.0]])
+    check("identity experiment: image origin and Y direction", np.allclose(current, expected, atol=1e-10), current.tolist())
+    nearer = ime.current_project(np.array([[0.01, 0.0, 0.01]]), camera)[0]
+    check("identity experiment: nearer geometry has larger perspective scale", nearer[0] > 140.0, nearer.tolist())
+
+    observed = np.zeros((68, 2), np.float64)
+    observed[36] = [-30.0, 0.0]
+    observed[45] = [30.0, 0.0]
+    predicted = observed.copy()
+    predicted[0] = [3.0, 4.0]
+    metrics = ime.landmark_metrics(predicted, observed)
+    check("identity experiment: known 3-4-5 landmark error", abs(metrics["jaw"]["max_px"] - 5.0) < 1e-12
+          and abs(metrics["jaw"]["mean_px"] - 5.0 / 17.0) < 1e-12
+          and abs(metrics["all_68"]["rms_px"] - np.sqrt(25.0 / 68.0)) < 1e-12
+          and abs(metrics["all_68"]["rms_percent_interocular"] - 100.0 * np.sqrt(25.0 / 68.0) / 60.0) < 1e-12,
+          metrics["all_68"])
+
+
 if __name__ == "__main__":
-    test_rays(); test_face_edges(); test_cranium(); test_stats()
+    test_rays(); test_face_edges(); test_cranium(); test_stats(); test_identity_model_experiment()
     bad = [c for c in checks if not c["pass"]]
     print(f"{len(checks) - len(bad)}/{len(checks)} checks passed")
     sys.exit(1 if bad else 0)
