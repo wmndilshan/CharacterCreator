@@ -135,8 +135,10 @@
         }
         nlohmann::json fx = nlohmann::json::array();
         for (float v : exprParams.facs) fx.push_back(v);
-        st["expr"] = {{"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight}, {"browRaise", exprParams.browRaise},
-                      {"browAsym", exprParams.browAsym}, {"blink", exprParams.eyelidBlink}, {"jaw", exprParams.jawAngleDeg},
+        st["expr"] = {{"preset", int(exprParams.preset)}, {"photoFlameWeight", exprParams.photoFlameWeight},
+                      {"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight}, {"browRaise", exprParams.browRaise},
+                      {"browAsym", exprParams.browAsym}, {"blink", exprParams.eyelidBlink}, {"blinkL", exprParams.eyelidBlinkL},
+                      {"blinkR", exprParams.eyelidBlinkR}, {"jaw", exprParams.jawAngleDeg},
                       {"eyeYaw", exprParams.eyeYawDeg}, {"eyePitch", exprParams.eyePitchDeg}, {"speech", exprParams.speechWeight},
                       {"purse", exprParams.lipPurseWeight}, {"facs", fx}};
         const auto& sc = exprParams.sculpt;
@@ -161,7 +163,8 @@
         }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
-                      {"hemoglobinWarmth", sg.hemoglobinWarmth}};
+                      {"hemoglobinWarmth", sg.hemoglobinWarmth}, {"atlasPreset", sg.skinAtlasPreset},
+                      {"atlasOverride", gResearch.skinAtlasOverride}};
         if (gFBH) {
             nlohmann::json hs = gFBH->spec;
             st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
@@ -1481,6 +1484,7 @@
                             {"lipPurseWeight", exprParams.lipPurseWeight}, {"speechWeight", exprParams.speechWeight},
                             {"jawAngleDeg", exprParams.jawAngleDeg}, {"eyeYawDeg", exprParams.eyeYawDeg},
                             {"eyePitchDeg", exprParams.eyePitchDeg}, {"eyelidBlink", exprParams.eyelidBlink},
+                            {"eyelidBlinkL", exprParams.eyelidBlinkL}, {"eyelidBlinkR", exprParams.eyelidBlinkR},
                             {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
                             {"squintWeight", exprParams.squintWeight}, {"photoFlameWeight", exprParams.photoFlameWeight},
                             {"au", {exprParams.au[0], exprParams.au[1], exprParams.au[2], exprParams.au[3], exprParams.au[4], exprParams.au[5]}}
@@ -1572,7 +1576,8 @@
                     {   // facial expression state (FACS, smile, brows, blink, gaze, jaw, visemes)
                         nlohmann::json fx = nlohmann::json::array();
                         for (float v : exprParams.facs) fx.push_back(v);
-                        app["expr_state"] = {{"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight},
+                        app["expr_state"] = {{"preset", int(exprParams.preset)}, {"photoFlameWeight", exprParams.photoFlameWeight},
+                                             {"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight},
                                              {"purse", exprParams.lipPurseWeight}, {"speech", exprParams.speechWeight},
                                              {"jaw", exprParams.jawAngleDeg}, {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
                                              {"squint", exprParams.squintWeight}, {"blink", exprParams.eyelidBlink}, {"blinkL", exprParams.eyelidBlinkL},
@@ -1603,6 +1608,11 @@
                         gFBH->status = "Reload refused: " + e;
                         return;
                     }
+                    auto restorePreset = [](const nlohmann::json& j, fb::ExpressionPreset fallback) {
+                        const int p = j.value("preset", int(fallback));
+                        return p >= int(fb::ExpressionPreset::Neutral) && p <= int(fb::ExpressionPreset::PhotoMatchFLAME)
+                             ? static_cast<fb::ExpressionPreset>(p) : fallback;
+                    };
                     applyLightingPreset(app.value("light_preset", light.presetIdx), light);
                     if (gBody && app.contains("body")) gBody->fromJson(app["body"].dump());
                     if (gGarmentEngine && app.contains("garment_document")) {
@@ -1615,6 +1625,8 @@
                     if (app.contains("timeline")) timeline.fromJson(app["timeline"].dump());
                     if (app.contains("expr_state")) {
                         const auto& e = app["expr_state"];
+                        exprParams.preset = restorePreset(e, exprParams.preset);
+                        exprParams.photoFlameWeight = std::clamp(e.value("photoFlameWeight", exprParams.photoFlameWeight), 0.0f, 1.0f);
                         exprParams.smileWeight = e.value("smile", 0.0f); exprParams.openSmileWeight = e.value("openSmile", 0.0f);
                         exprParams.lipPurseWeight = e.value("purse", 0.0f); exprParams.speechWeight = e.value("speech", 0.0f);
                         exprParams.jawAngleDeg = e.value("jaw", 0.0f); exprParams.browRaise = e.value("browRaise", 0.0f);
@@ -1795,7 +1807,7 @@
                     }
                     if (app.contains("expr")) {
                         const auto& ex = app["expr"];
-                        exprParams.preset = static_cast<fb::ExpressionPreset>(ex.value("preset", int(exprParams.preset)));
+                        exprParams.preset = restorePreset(ex, exprParams.preset);
                         exprParams.smileWeight = ex.value("smileWeight", exprParams.smileWeight);
                         exprParams.openSmileWeight = ex.value("openSmileWeight", exprParams.openSmileWeight);
                         exprParams.lipPurseWeight = ex.value("lipPurseWeight", exprParams.lipPurseWeight);
@@ -1804,6 +1816,8 @@
                         exprParams.eyeYawDeg = ex.value("eyeYawDeg", exprParams.eyeYawDeg);
                         exprParams.eyePitchDeg = ex.value("eyePitchDeg", exprParams.eyePitchDeg);
                         exprParams.eyelidBlink = ex.value("eyelidBlink", exprParams.eyelidBlink);
+                        exprParams.eyelidBlinkL = ex.value("eyelidBlinkL", exprParams.eyelidBlinkL);
+                        exprParams.eyelidBlinkR = ex.value("eyelidBlinkR", exprParams.eyelidBlinkR);
                         exprParams.browRaise = ex.value("browRaise", exprParams.browRaise);
                         exprParams.browAsym = ex.value("browAsym", exprParams.browAsym);
                         exprParams.squintWeight = ex.value("squintWeight", exprParams.squintWeight);

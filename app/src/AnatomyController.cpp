@@ -231,6 +231,8 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
     loadDelta("photo_flame", photoFlameDelta_);
     hasPhotoFlame_ = false;
     photoFlameBlink_ = 0.0f;
+    photoFlameBlinkL_ = 0.0f;
+    photoFlameBlinkR_ = 0.0f;
     photoFlameYawDeg_ = 0.0f;
     photoFlamePitchDeg_ = 0.0f;
     if (j.contains("photo_flame_expression") && j["photo_flame_expression"].is_object()) {
@@ -258,6 +260,11 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
             }
         }
         photoFlameBlink_ = std::clamp(pe.value("blink", 0.0f), 0.0f, 1.0f);
+        if (pe.contains("blink_left") || pe.contains("blink_right")) {
+            photoFlameBlink_ = 0.0f;
+            photoFlameBlinkL_ = std::clamp(pe.value("blink_left", 0.0f), 0.0f, 1.0f);
+            photoFlameBlinkR_ = std::clamp(pe.value("blink_right", 0.0f), 0.0f, 1.0f);
+        }
         photoFlameYawDeg_ = std::clamp(pe.value("gaze_yaw_deg", 0.0f), -26.0f, 26.0f);
         photoFlamePitchDeg_ = std::clamp(pe.value("gaze_pitch_deg", 0.0f), -16.0f, 16.0f);
     }
@@ -668,8 +675,11 @@ void AnatomyController::applyPreset(ExpressionPreset preset, ExpressionParams& p
     params.browRaise = 0.0f;
     params.browAsym = 0.0f;
     params.squintWeight = 0.0f;
+    params.eyelidBlink = 0.0f;
     params.eyelidBlinkL = 0.0f;
     params.eyelidBlinkR = 0.0f;
+    params.eyeYawDeg = 0.0f;
+    params.eyePitchDeg = 0.0f;
     params.jawShiftX = 0.0f;
     params.jawForward = 0.0f;
     params.photoFlameWeight = 0.0f;
@@ -821,6 +831,8 @@ void AnatomyController::applyPreset(ExpressionPreset preset, ExpressionParams& p
             if (hasPhotoFlame_) {
                 params.photoFlameWeight = 1.0f;
                 params.eyelidBlink = photoFlameBlink_;
+                params.eyelidBlinkL = photoFlameBlinkL_;
+                params.eyelidBlinkR = photoFlameBlinkR_;
                 params.eyeYawDeg = photoFlameYawDeg_;
                 params.eyePitchDeg = photoFlamePitchDeg_;
             } else {

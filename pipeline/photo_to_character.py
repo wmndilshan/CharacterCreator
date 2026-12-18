@@ -125,7 +125,34 @@ def apply_transfer(delta_5023: np.ndarray, op) -> np.ndarray:
     return out
 
 
-def photo_flame_rig_entry(V_neutral_5023: np.ndarray, V_posed_5023: np.ndarray, op) -> dict:
+def photo_eye_controls(blendshapes: dict) -> dict:
+    """Map MediaPipe's expression-only eye observations to the native eye rig."""
+    import math
+
+    def value(name: str) -> float:
+        result = float(blendshapes.get(name, 0.0))
+        if not math.isfinite(result):
+            raise ValueError(f"Non-finite MediaPipe blendshape: {name}")
+        return min(1.0, max(0.0, result))
+
+    blink_l = value("eyeBlinkLeft")
+    blink_r = value("eyeBlinkRight")
+    yaw_l = value("eyeLookOutLeft") - value("eyeLookInLeft")
+    yaw_r = value("eyeLookInRight") - value("eyeLookOutRight")
+    pitch_l = value("eyeLookUpLeft") - value("eyeLookDownLeft")
+    pitch_r = value("eyeLookUpRight") - value("eyeLookDownRight")
+    return {
+        "blink": 0.5 * (blink_l + blink_r),
+        "blink_left": blink_l,
+        "blink_right": blink_r,
+        "gaze_yaw_deg": 24.0 * 0.5 * (yaw_l + yaw_r),
+        "gaze_pitch_deg": 14.0 * 0.5 * (pitch_l + pitch_r),
+        "eye_observation_source": "MediaPipe Face Landmarker blendshapes; expression only",
+    }
+
+
+def photo_flame_rig_entry(V_neutral_5023: np.ndarray, V_posed_5023: np.ndarray, op,
+                          blendshapes: dict | None = None) -> dict:
     """Exact expression-only FLAME deformation in the editable studio mesh's coordinate system."""
     neutral = np.asarray(V_neutral_5023, dtype=np.float64)
     posed = np.asarray(V_posed_5023, dtype=np.float64)
@@ -136,12 +163,15 @@ def photo_flame_rig_entry(V_neutral_5023: np.ndarray, V_posed_5023: np.ndarray, 
     delta = apply_transfer(posed - neutral, op)
     if not np.isfinite(delta).all() or np.linalg.norm(delta, axis=1).max(initial=0.0) > 0.10:
         raise ValueError("Transferred photo expression is non-finite or exceeds 100 mm")
-    return {
+    entry = {
         "schema": "cc_photo_flame_expression_v1",
         "space": "studio_head_metres",
         "source": "existing FLAME expression PCA fit; transferred with studio_transfer.npz",
         "vertex_delta": delta.tolist(),
     }
+    if blendshapes is not None:
+        entry.update(photo_eye_controls(blendshapes))
+    return entry
 
 
 def parse_skin_triangles(obj_path: Path):
@@ -1629,7 +1659,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     rig = json.load(open(NEUTRAL_RIG))
     rig["eye_rig"]["left"]["center"] = [float(v) for v in V_obj[op["eye_l_v"]].mean(axis=0)]
     rig["eye_rig"]["right"]["center"] = [float(v) for v in V_obj[op["eye_r_v"]].mean(axis=0)]
-    rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op)
+    rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
     with open(rig_json, "w") as f:
         json.dump(rig, f)
 

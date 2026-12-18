@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
-from photo_to_character import photo_flame_rig_entry  # noqa: E402
+from photo_to_character import photo_eye_controls, photo_flame_rig_entry  # noqa: E402
 
 
 def transfer_fixture():
@@ -37,6 +37,28 @@ def main():
     assert np.allclose(delta[3], expression[1])
     assert np.allclose(delta[4], expression[2])
     assert np.allclose(photo_flame_rig_entry(neutral, neutral, op)["vertex_delta"], 0.0)
+
+    observed = photo_eye_controls({
+        "eyeBlinkLeft": 0.2, "eyeBlinkRight": 0.4,
+        "eyeLookOutLeft": 0.8, "eyeLookInLeft": 0.2,
+        "eyeLookInRight": 0.6, "eyeLookOutRight": 0.4,
+        "eyeLookUpLeft": 0.7, "eyeLookDownLeft": 0.1,
+        "eyeLookUpRight": 0.5, "eyeLookDownRight": 0.3,
+    })
+    assert np.isclose(observed["blink"], 0.3)
+    assert observed["blink_left"] == 0.2 and observed["blink_right"] == 0.4
+    assert np.isclose(observed["gaze_yaw_deg"], 9.6)
+    assert np.isclose(observed["gaze_pitch_deg"], 5.6)
+    entry = photo_flame_rig_entry(neutral, neutral + expression, op, {
+        "eyeBlinkLeft": 0.2, "eyeBlinkRight": 0.4})
+    assert entry["blink_left"] == 0.2 and entry["blink_right"] == 0.4
+    assert np.allclose(np.asarray(entry["vertex_delta"])[:3], expression)
+    try:
+        photo_eye_controls({"eyeBlinkLeft": float("nan")})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("non-finite eye observation accepted")
 
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "rig.json"

@@ -351,6 +351,7 @@ inline void applyExprStyle(int idx, ExpressionParams& ex) {
     if (idx < 0 || idx >= int(kExprStyleLibrary.size())) return;
     const auto& d = kExprStyleLibrary[size_t(idx)];
     ex.preset = ExpressionPreset::Custom;
+    ex.photoFlameWeight = 0.0f;
     ex.smileWeight = d.smileW;
     ex.openSmileWeight = d.openSmileW;
     ex.lipPurseWeight = d.lipPurseW;

@@ -1929,6 +1929,7 @@ int main(int argc, char** argv) {
         else if (cfg.exprPresetName == "photo14") ep = fb::ExpressionPreset::PhotoMatchN14;
         else if (cfg.exprPresetName == "photo15") ep = fb::ExpressionPreset::PhotoMatchN15;
         else if (cfg.exprPresetName == "photo19") ep = fb::ExpressionPreset::PhotoMatchN19;
+        else if (cfg.exprPresetName == "photo_flame") ep = fb::ExpressionPreset::PhotoMatchFLAME;
         else if (cfg.exprPresetName == "surprise") ep = fb::ExpressionPreset::Surprise;
         else if (cfg.exprPresetName == "furrow") ep = fb::ExpressionPreset::BrowFurrow;
         else if (cfg.exprPresetName == "squint") ep = fb::ExpressionPreset::Squint;

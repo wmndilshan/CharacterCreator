@@ -212,6 +212,7 @@
         why = nlohmann::json::array();
         if (replayPc < replay.size() || !replayDrag.empty() || !replayTyping.empty() || replayReleasePending) why.push_back("ui_events_pending");
         if (gFBH && gFBH->busy()) why.push_back("hair_generating");
+        if (dirtyGeometry) why.push_back("geometry_evaluation_pending");
         if (!bridgeCtxQueue.empty()) why.push_back("commands_pending");
         return why.empty();
     };

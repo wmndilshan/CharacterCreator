@@ -14,12 +14,14 @@ static bool nearVec(const glm::vec3& a, const glm::vec3& b, float eps = 1e-6f) {
     return glm::length(a - b) < eps;
 }
 
-static void writeRig(const fs::path& path, bool oversized = false) {
+static void writeRig(const fs::path& path, bool oversized = false, bool asymmetric = false) {
     std::ofstream out(path);
     const float amount = oversized ? 0.101f : 0.004f;
     out << R"({"eye_rig": {},"photo_flame_expression": {
-        "schema":"cc_photo_flame_expression_v1","space":"studio_head_metres",
-        "blink":0.25,"gaze_yaw_deg":4.0,"gaze_pitch_deg":-3.0,
+        "schema":"cc_photo_flame_expression_v1","space":"studio_head_metres",)";
+    if (asymmetric) out << R"("blink":0.3,"blink_left":0.2,"blink_right":0.4,)";
+    else out << R"("blink":0.25,)";
+    out << R"("gaze_yaw_deg":4.0,"gaze_pitch_deg":-3.0,
         "vertex_delta":[[0.001,0.002,0.003],[)" << amount << R"(,0.0,0.0]]}})";
 }
 
@@ -60,6 +62,25 @@ int main() {
     expr.photoFlameWeight = 0.5f;
     controller.evaluate(mesh, nose, expr);
     CHECK(nearVec(mesh.currentPositions[1], {0.012f, 0.02f, 0.03f}));
+
+    writeRig(rigPath, false, true);
+    fb::AnatomyController asymmetric;
+    CHECK(asymmetric.loadRigData(rigPath.string(), mesh, error));
+    asymmetric.applyPreset(fb::ExpressionPreset::PhotoMatchFLAME, expr);
+    CHECK(std::abs(expr.eyelidBlink) < 1e-6f);
+    CHECK(std::abs(expr.eyelidBlinkL - 0.2f) < 1e-6f);
+    CHECK(std::abs(expr.eyelidBlinkR - 0.4f) < 1e-6f);
+    expr.eyelidBlink = 0.75f;
+    asymmetric.applyPreset(fb::ExpressionPreset::Neutral, expr);
+    CHECK(std::abs(expr.eyelidBlink) < 1e-6f);
+    CHECK(std::abs(expr.eyelidBlinkL) < 1e-6f);
+    CHECK(std::abs(expr.eyelidBlinkR) < 1e-6f);
+    CHECK(std::abs(expr.eyeYawDeg) < 1e-6f);
+    CHECK(std::abs(expr.eyePitchDeg) < 1e-6f);
+    asymmetric.evaluate(mesh, nose, expr);
+    CHECK(nearVec(mesh.currentPositions[0], mesh.restPositions[0]));
+    CHECK(nearVec(mesh.currentPositions[1], mesh.restPositions[1]));
+
     controller.applyPreset(fb::ExpressionPreset::ClosedSmile, expr);
     controller.evaluate(mesh, nose, expr);
     CHECK(nearVec(mesh.currentPositions[0], mesh.restPositions[0]));
