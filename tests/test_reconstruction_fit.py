@@ -172,7 +172,24 @@ def test_identity_model_experiment():
           metrics["all_68"])
 
 
+def test_unparsed_brows():
+    from photo_to_character import BROW_RIBBONS, appearance_hints
+    image = np.full((120, 200, 3), 180, np.uint8)
+    points = np.zeros((478, 3))
+    for x, ids in zip((25, 125), BROW_RIBBONS):
+        points[ids[:5], :2] = [(x + 10 * i, 50) for i in range(5)]
+        points[ids[5:], :2] = [(x + 40 - 10 * i, 59) for i in range(5)]
+    check("no brow overrides on flat skin", not appearance_hints(None, {}, image, None, 100, points))
+    image[52:58] = 80
+    hints = appearance_hints(None, {}, image, None, 100, points)
+    check("unparsed brow thickness uses dark pixels only", hints.get("brow_thickness_over_iod") == 0.06, hints)
+    check("unparsed brow density follows contrast", 1.35 < hints.get("brow_density", 0) <= 1.9, hints)
+    parsed = np.ones(image.shape[:2], np.uint8)
+    check("explicit parsing takes precedence", not appearance_hints(ROOT, {}, image, parsed, 100, points))
+
+
 if __name__ == "__main__":
+    test_unparsed_brows()
     test_rays(); test_face_edges(); test_cranium(); test_stats(); test_identity_model_experiment()
     bad = [c for c in checks if not c["pass"]]
     print(f"{len(checks) - len(bad)}/{len(checks)} checks passed")

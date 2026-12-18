@@ -35,6 +35,9 @@ NEUTRAL_OBJ = asset("heads/neutral_studio_head.obj")
 NEUTRAL_RIG = asset("heads/neutral_studio_rig.json")
 SKIN_NEUTRAL = asset("skin/skin_neutral_base.png")
 
+BROW_RIBBONS = ([70, 63, 105, 66, 107, 55, 65, 52, 53, 46],
+                [300, 293, 334, 296, 336, 285, 295, 282, 283, 276])
+
 # MediaPipe 478 -> iBUG 68 (same vetted mapping as phase_f51/src/f51_flame.py)
 MP_TO_IBUG68 = [
     162, 234, 93, 58, 172, 136, 149, 148, 152, 377, 378, 365, 397, 288, 323, 454, 389,
@@ -323,11 +326,9 @@ def project_frontal_uv_skin(
     mouth_hard = cv2.dilate(mouth_hard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(iod0 * 0.03)) | 1,) * 2))
     hard |= mouth_hard
     # 3) Eyebrow ribbons (dilated slightly so 3D brow hairs sit on clean skin, not double dark brows!)
-    brow_L = np.round(lms_px[[70, 63, 105, 66, 107, 55, 65, 52, 53, 46], :2]).astype(np.int32)
-    brow_R = np.round(lms_px[[300, 293, 334, 296, 336, 285, 295, 282, 283, 276], :2]).astype(np.int32)
     brow_mask = np.zeros((H_img, W_img), dtype=np.uint8)
-    cv2.fillPoly(brow_mask, [brow_L], 255)
-    cv2.fillPoly(brow_mask, [brow_R], 255)
+    for ids in BROW_RIBBONS:
+        cv2.fillPoly(brow_mask, [np.round(lms_px[ids, :2]).astype(np.int32)], 255)
     iod = float(np.linalg.norm(lms_px[33, :2] - lms_px[263, :2]))
     k_dil = max(3, int(round(iod * 0.055)) | 1)
     brow_mask = cv2.dilate(brow_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil)))
@@ -763,12 +764,36 @@ def uv_region_mask(uvs, tris_v, tris_vt, names, size) -> np.ndarray:
     return m
 
 
-def appearance_hints(alignment_dir, al_views: dict, front_bgr: np.ndarray, front_parse, iod_px: float) -> dict:
-    """Hair colour / highlights from every parsed hair pixel of every view, a hairstyle hint from the back and side
-    silhouettes, and brow thickness / fullness from the parsed front brows (Phase 20 likeness)."""
+def landmark_brow_mask(bgr, lms, iod_px):
+    """Estimate only skin (1) and brows (2, 3) for unparsed photos, never for UV exclusion."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    labels = np.zeros_like(gray)
+    for label, ids in enumerate(BROW_RIBBONS, 2):
+        polygon = np.round(lms[ids, :2]).astype(np.int32)
+        # Sample the same strip just above the brow for a local skin reference.
+        ribbon = np.zeros_like(gray)
+        offset = np.array([0, round(0.12 * iod_px)], np.int32)
+        cv2.fillPoly(ribbon, [polygon - offset], 1)
+        skin = gray[ribbon != 0]
+        labels[ribbon != 0] = 1
+        ribbon.fill(0)
+        cv2.fillPoly(ribbon, [polygon], 1)
+        band = gray[ribbon != 0]
+        if min(skin.size, band.size) < 20:
+            return None
+        light = np.median(skin)
+        dark = np.percentile(band, 20)
+        if light - dark < 0.1 * 255:
+            return None  # avoid interpreting flat skin or weak shadows as hair
+        labels[(ribbon != 0) & (gray < (light + dark) / 2)] = label
+    return labels
+
+
+def appearance_hints(alignment_dir, al_views: dict, front_bgr: np.ndarray, front_parse, iod_px: float, lms=None) -> dict:
+    """Hair hints from parsed views and brow fullness from parsing or frontal landmarks."""
     out = {}
     if alignment_dir is None:
-        return out
+        al_views = {}
     hair_px, views = [], {}
     for name, v in al_views.items():
         try:
@@ -830,6 +855,8 @@ def appearance_hints(alignment_dir, al_views: dict, front_bgr: np.ndarray, front
                                                          "median_width_below_over_head": float(np.median(below) / head_w) if below else 0.0})
     if votes and all(v == votes[0] for v in votes):
         out["hair_style_hint"] = votes[0]
+    if front_parse is None and lms is not None:
+        front_parse = landmark_brow_mask(front_bgr, lms, iod_px)
     # brows: vertical thickness of the parsed brows relative to the eye span; fullness from their contrast to skin
     if front_parse is not None and front_parse.shape[:2] == front_bgr.shape[:2]:
         th = []
@@ -1713,7 +1740,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path)) if v},
         "hair_photo": photo_hair_metrics(bgr, lms, front_parse, left_path, right_path),
     }
-    hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px)
+    hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px, lms)
     meta.update(hints)
     with open(out_dir / "character_meta.json", "w") as f:
         json.dump(meta, f, indent=2)
