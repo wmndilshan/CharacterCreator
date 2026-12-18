@@ -117,10 +117,26 @@ def main():
         idle()
         info = ap("face.mesh.info")
         ids = list(range(0, int(info["vertices"]), max(1, int(info["vertices"]) // 600)))
+        closure = observed.get("lip_closure", [])
+        lip_ids = [row[0] for row in closure]
+        if lip_ids:
+            ids = sorted(set(ids + lip_ids))
         neutral = points(ids)
         initial = state()
         check("reconstructed public head starts in Neutral", initial["expr"]["preset"] == 0
               and initial["expr"]["photoFlameWeight"] == 0.0, initial["expr"])
+
+        if lip_ids:
+            ap("face.expression", name="photo_flame", intensity=1.0)
+            full_lips = points(lip_ids)
+            expected_lips = {
+                f"v{i}": [base + 1000 * (raw + offset) for base, raw, offset in
+                          zip(neutral[f"v{i}"], observed["vertex_delta"][i], correction)]
+                for i, *correction in closure
+            }
+            check("full PhotoMatch applies lip closure exactly once",
+                  drift(expected_lips, full_lips) <= 0.001, drift(expected_lips, full_lips))
+            ap("face.expression", name="Neutral")
 
         ap("face.expression", name="photo_flame", intensity=0.73)
         photo = points(ids)
@@ -206,6 +222,12 @@ def main():
         report["capture_reloaded_photo"] = capture("photo_reloaded")
 
         ap("face.expression", name="Neutral")
+        if lip_ids:
+            ap("face.expression", name="photo_flame", intensity=1.0)
+            reloaded_lips = points(lip_ids)
+            check("copied rig retains full lip closure after reload",
+                  drift(full_lips, reloaded_lips) <= 0.001, drift(full_lips, reloaded_lips))
+            ap("face.expression", name="Neutral")
         neutral_saved = points(ids)
         neutral_project = out / "neutral_project"
         b.call("studio.save_project", dir=str(neutral_project), timeout_ms=120000)

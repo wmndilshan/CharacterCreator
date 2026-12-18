@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
-from photo_to_character import photo_eye_controls, photo_flame_rig_entry  # noqa: E402
+from photo_to_character import photo_eye_controls, photo_flame_rig_entry, photo_lip_correction, safe_lip_motion  # noqa: E402
 
 
 def transfer_fixture():
@@ -26,7 +26,62 @@ def transfer_fixture():
     }
 
 
+def test_photo_lips():
+    # A 40 mm mouth, three inner pairs, 1000 px/m. A closed observation
+    # disagrees with an otherwise valid 3 mm central PCA aperture.
+    lm = np.zeros((68, 3))
+    lm[[48, 54], 0] = [-.020, .020]
+    lm[[60, 64], 0] = [-.018, .018]
+    lm[[61, 62, 63, 67, 66, 65], 0] = [-.005, 0., .005] * 2
+    lm[[61, 62, 63], 1] = [.001, .0015, .001]
+    lm[[67, 66, 65], 1] = -lm[[61, 62, 63], 1]
+    lm[[51, 57], 1] = [.007, -.007]
+    obs = lm[:, :2] * [1000., -1000.]
+    obs[61:64, 1], obs[65:68, 1] = -.25, .25
+    weights = np.zeros(68)
+    weights[65:68] = 1.
+
+    def correction(points=obs, jaw=0., pose=lm):
+        return photo_lip_correction(pose, pose, points, weights, {"jawOpen": jaw}, np.eye(3))
+
+    delta = correction()
+    result = lm + delta
+    gaps = result[[61, 62, 63], 1] - result[[67, 66, 65], 1]
+    assert np.all(gaps > 0.) and gaps[1] < .001
+    assert not delta[[48, 54]].any() and not delta[:, [0, 2]].any()
+    assert not correction(jaw=.7).any()
+    assert not correction(lm[:, :2] * [1000., -1000.]).any()
+    for invalid in (np.nan, -20., 30.):
+        bad = obs.copy()
+        bad[62, 1] = invalid
+        assert not correction(bad).any()
+    occluded = obs.copy()
+    occluded[61:64] = occluded[62]
+    assert not correction(occluded).any()
+    unsafe = lm.copy()
+    unsafe[62, 1] += .006
+    assert not correction(pose=unsafe).any()
+    assert not correction(pose=lm * [1., -1., 1.]).any()
+
+
+def test_lip_surface_guard():
+    # Two non-adjacent lip patches separated by 2 mm.
+    vertices = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0],
+                         [1, 1, 2], [2, 1, 2], [1, 2, 2]], float) / 1000
+    faces = np.array([[0, 1, 2], [3, 4, 5]])
+    shift = np.zeros_like(vertices)
+    shift[3:, 2] = -.001
+    assert safe_lip_motion(vertices, shift, faces)
+    shift[3, 2] = -.003
+    assert not safe_lip_motion(vertices, shift, faces)
+    shift.fill(0.)
+    shift[1, 0] = -.005
+    assert not safe_lip_motion(vertices, shift, faces)
+
+
 def main():
+    test_photo_lips()
+    test_lip_surface_guard()
     op = transfer_fixture()
     neutral = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]])
     expression = np.array([[0.001, 0.002, 0.003], [0.004, 0.0, 0.0], [0.0, -0.002, 0.001]])

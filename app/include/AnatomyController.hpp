@@ -362,6 +362,8 @@ private:
     float photoClosedSmileN19_ = 0.0f, photoOpenSmileN19_ = 0.0f, photoJawN19_ = 0.0f, photoBlinkN19_ = 0.0f;
     bool hasPhotoFlame_ = false;
     RigDeltaField photoFlameDelta_;
+    struct LipOffset { size_t vertex; glm::vec3 delta; };
+    std::vector<LipOffset> photoLipOffsets_;
     float photoFlameBlink_ = 0.0f, photoFlameBlinkL_ = 0.0f, photoFlameBlinkR_ = 0.0f;
     float photoFlameYawDeg_ = 0.0f, photoFlamePitchDeg_ = 0.0f;
 

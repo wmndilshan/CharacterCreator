@@ -154,6 +154,107 @@ def photo_eye_controls(blendshapes: dict) -> dict:
     }
 
 
+def safe_lip_motion(posed, correction, faces):
+    """Reject flipped triangles and new crossings of non-adjacent lip surfaces."""
+    moving = np.any(correction != 0, axis=1)
+    ids = np.flatnonzero(moving[faces].any(axis=1))
+    if not len(ids):
+        return False
+    candidate = posed + correction
+
+    def normals(vertices):
+        a, b, c = vertices[faces[ids]].transpose(1, 0, 2)
+        return np.cross(b - a, c - a)
+
+    if np.any(np.sum(normals(posed) * normals(candidate), axis=1) <= 0):
+        return False
+
+    def crossings(vertices):
+        # Cull disjoint bounding boxes, then intersect edges against the
+        # opposite triangle in both directions (Möller-Trumbore).
+        tri = vertices[faces]
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
+        pairs = []
+        for i in ids:
+            js = np.flatnonzero(np.all((lo <= hi[i]) & (hi >= lo[i]), axis=1))
+            for j in js[~np.isin(faces[js], faces[i]).any(axis=1)]:
+                pairs.extend(((i, j), (j, i)))
+        if not pairs:
+            return set()
+        i, j = np.asarray(pairs).T
+        start = tri[i]
+        direction = np.roll(start, -1, axis=1) - start
+        a, b, c = np.split(tri[j], 3, axis=1)
+        h = np.cross(direction, c - a)
+        q = np.cross(start - a, b - a)
+        det = np.sum((b - a) * h, axis=2)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = np.sum((start - a) * h, axis=2) / det
+            v = np.sum(direction * q, axis=2) / det
+            t = np.sum((c - a) * q, axis=2) / det
+            hit = (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0) & (t < 1)
+        return {tuple(sorted(pair)) for pair, ok in zip(pairs, hit.any(axis=1)) if ok}
+
+    return crossings(candidate) <= crossings(posed)
+
+
+def photo_lip_correction(posed, landmarks, observed, jaw_weights, blendshapes, rotation):
+    """Return an expression-only displacement for a confidently closed frontal mouth.
+
+    The expression PCA can part the inner lips while fitting the outer lip
+    contour. Fit the missing closure along the mouth's local superior axis.
+    Coordinates are metres on the mesh and pixels in the photo.
+    """
+    zero = np.zeros_like(posed)
+    jaw = float((blendshapes or {}).get("jawOpen", np.nan))
+    if not 0 <= jaw < 0.08 or rotation[2, 2] < 0.95 or not np.isfinite(observed[48:68]).all():
+        return zero
+    upper, lower = [61, 62, 63], [67, 66, 65]
+    across = observed[54] - observed[48]
+    span = np.linalg.norm(across)
+    if span < 32 or across[0] < 0.9 * span:
+        return zero
+    down = np.array([-across[1], across[0]]) / span
+    aperture = (observed[lower] - observed[upper]) @ down / span
+    # Require ordered, paired inner landmarks and a visible outer lip band.
+    if (aperture.min() < -0.005 or aperture.max() > 0.03
+            or np.max(np.linalg.norm(observed[lower] - observed[upper], axis=1)) > 0.05 * span
+            or min((observed[62] - observed[51]) @ down, (observed[57] - observed[66]) @ down) < 0.04 * span
+            or not np.all(np.diff(observed[60:65] @ across) > 0)):
+        return zero
+
+    axis = landmarks[54] - landmarks[48]
+    width = np.linalg.norm(axis)
+    if not 0.025 < width < 0.075 or axis[0] < 0.9 * width:
+        return zero
+    axis = axis / width
+    up = np.cross([0., 0., 1.], axis)
+    up /= np.linalg.norm(up)
+    gap = (landmarks[upper] - landmarks[lower]) @ up
+    # Keep a small clearance for the lip surfaces behind the embedded rim.
+    target = width * np.maximum(aperture, 0.015)
+    excess = gap - target
+    if excess.min() <= 0 or not 0.0005 < excess[1] < 0.0035:
+        return zero
+
+    center = (landmarks[62] + landmarks[66]) / 2
+    # Compact support keeps the corners fixed. Limit the common amplitude
+    # by both flanking pairs to preserve asymmetry and avoid crossing them.
+    def taper(points):
+        local = points - center
+        x = local @ axis
+        radial = local - x[:, None] * axis
+        return np.maximum(0., 1 - (np.abs(x) / (0.22 * width)) ** 3) ** 2 * np.maximum(
+            0., 1 - np.sum(radial ** 2, axis=1) / (0.26 * width) ** 2) ** 2
+
+    weight = taper((landmarks[upper] + landmarks[lower]) / 2)
+    closure = np.min(excess / np.maximum(weight, 1e-6))
+    # The existing mandible skinning weights distinguish the two lip sheets
+    # even where their heights overlap. No rigid jaw or dental transform.
+    side = np.clip((np.asarray(jaw_weights) - 0.5) / 0.35, -1., 1.)
+    return (0.5 * closure * side * taper(posed))[:, None] * up
+
+
 def photo_flame_rig_entry(V_neutral_5023: np.ndarray, V_posed_5023: np.ndarray, op,
                           blendshapes: dict | None = None) -> dict:
     """Exact expression-only FLAME deformation in the editable studio mesh's coordinate system."""
@@ -1763,6 +1864,26 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     rig["eye_rig"]["left"]["center"] = [float(v) for v in V_obj[op["eye_l_v"]].mean(axis=0)]
     rig["eye_rig"]["right"]["center"] = [float(v) for v in V_obj[op["eye_r_v"]].mean(axis=0)]
     rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
+    # Correct only the PhotoMatch rig delta. Keep the fitted FLAME meshes,
+    # dental anchors, UV projection and editable rest pose unchanged.
+    if (landmarks_json is None and not fv_pts and np.all(obs2d[48:] > 0)
+            and np.all(obs2d[48:] < [W_img, H_img])):
+        entry = rig["photo_flame_expression"]
+        delta = np.asarray(entry["vertex_delta"])
+        posed = V_obj[:len(vt)] + delta[:len(vt)]
+        lm = np.einsum("lk,lkc->lc", lmk_b, posed[F[lmk_f]])
+        correction = photo_lip_correction(posed, lm, obs2d, rig["jaw_rotation_weights"][:len(vt)], bs, R_cam)
+        correction[np.setdiff1d(np.arange(len(vt)), masks["lips"])] = 0
+        moving = np.flatnonzero(correction.any(axis=1))
+        # Match AnatomyController's late smoothstep. A correction safe at full
+        # intensity can still intersect the opposite lip during interpolation.
+        if len(moving):
+            for t in np.linspace(0.1, 1.0, 10):
+                partial = V_obj[:len(vt)] + (0.8 + 0.2 * t) * delta[:len(vt)]
+                if not safe_lip_motion(partial, correction * (t * t * (3 - 2 * t)), F):
+                    break
+            else:
+                entry["lip_closure"] = [[int(i), *correction[i].tolist()] for i in moving]
     with open(rig_json, "w") as f:
         json.dump(rig, f)
 

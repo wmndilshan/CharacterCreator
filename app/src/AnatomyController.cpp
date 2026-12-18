@@ -230,6 +230,7 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
     loadDelta("speech_pose", speechDelta_);
     loadDelta("photo_flame", photoFlameDelta_);
     hasPhotoFlame_ = false;
+    photoLipOffsets_.clear();
     photoFlameBlink_ = 0.0f;
     photoFlameBlinkL_ = 0.0f;
     photoFlameBlinkR_ = 0.0f;
@@ -257,6 +258,26 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
             if (valid) {
                 photoFlameDelta_.deltaPositions = std::move(delta);
                 hasPhotoFlame_ = true;
+            }
+        }
+        // Optional sparse [vertex, dx, dy, dz] in metres, in ascending vertex order.
+        // Reject the entire correction if any entry is invalid.
+        const auto lips = pe.find("lip_closure");
+        if (hasPhotoFlame_ && lips != pe.end() && lips->is_array()) {
+            for (const auto& row : *lips) {
+                if (!row.is_array() || row.size() != 4 || !row[0].is_number_unsigned() ||
+                    !row[1].is_number() || !row[2].is_number() || !row[3].is_number()) {
+                    photoLipOffsets_.clear();
+                    break;
+                }
+                const auto index = row[0].get<uint64_t>();
+                const glm::vec3 offset(row[1].get<float>(), row[2].get<float>(), row[3].get<float>());
+                if (index >= nVerts || (!photoLipOffsets_.empty() && index <= photoLipOffsets_.back().vertex) ||
+                    !(glm::length(offset) <= 0.002f)) {
+                    photoLipOffsets_.clear();
+                    break;
+                }
+                photoLipOffsets_.push_back({static_cast<size_t>(index), offset});
             }
         }
         photoFlameBlink_ = std::clamp(pe.value("blink", 0.0f), 0.0f, 1.0f);
@@ -1729,6 +1750,14 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     if (hasPhotoFlame_ && photoFlameWeight > 0.0f && photoFlameDelta_.deltaPositions.size() == nVerts) {
         #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += photoFlameDelta_.deltaPositions[i] * photoFlameWeight;
+        // Early in the blend the lips may still be in contact. Use the same
+        // late ramp checked by the photo fitter, releasing it for jaw opening.
+        const float closure = glm::smoothstep(0.8f, 1.0f, photoFlameWeight)
+                            * (1.0f - glm::smoothstep(0.0f, 4.0f, expr.jawAngleDeg));
+        if (closure > 0.0f) {
+            for (const auto& lip : photoLipOffsets_)
+                if (lip.vertex < nVerts) meshData.currentPositions[lip.vertex] += lip.delta * closure;
+        }
     }
     // 1) Apply expression blendshape deltas (purely oral/midface; masked below forehead hairline)
     const float eyeMidYMask = 0.5f * (leftEyeC.y + rightEyeC.y);
