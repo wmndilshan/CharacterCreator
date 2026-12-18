@@ -1175,6 +1175,65 @@ def photo_hair_metrics(bgr, lms, front_parse, left_path, right_path) -> dict:
         return {"error": str(e)}
 
 
+def fit_cheek_width(posed, masks, observed, rotation, scale, focal, tx, ty, image_width):
+    """One symmetric lateral residual for frontal portraits without a parsed outline.
+
+    Compare visible extrema, not fixed jaw vertices. Only fit the shared part
+    of the two sides' errors. A translation or one occluded cheek cannot by
+    itself justify widening the head. All distances on the mesh are metres.
+    """
+    import fit_silhouette as fsil
+
+    unchanged = np.zeros(len(posed))
+    iod = np.linalg.norm(observed[45] - observed[36])
+    if iod < 60 or np.trace(rotation) < 1 + 2 * np.cos(np.deg2rad(10)):
+        return unchanged, {}
+    # iBUG rows 1..4 and their mirrors span the cheeks to the upper jaw.
+    rows = [1, 2, 3, 4, 15, 14, 13, 12]
+    points = observed[rows]
+    if points[:, 0].min() < 0.04 * iod or points[:, 0].max() > image_width - 0.04 * iod:
+        return unchanged, {}
+    targets = [{"side": side, "y": y} for side, y in zip("llllrrrr", points[:, 1])]
+    exclude = np.concatenate([masks[k] for k in ("left_ear", "right_ear", "neck", "left_eyeball", "right_eyeball")])
+    candidates = np.setdiff1d(np.arange(len(posed)), exclude)
+    signs = np.repeat([-1., 1.], 4)
+
+    def errors(vertices):
+        px, ps = project_persp(vertices @ rotation.T, scale, focal, tx, ty)
+        ids = fsil.face_edge_vertices(px, candidates, targets, 0.03 * iod)
+        if (ids < 0).any():
+            return None
+        return signs * (points[:, 0] - px[ids, 0]) / ps[ids]
+
+    before = errors(posed)
+    if before is None:
+        return unchanged, {}
+    left, right = np.median(before.reshape(2, 4), axis=1)
+    if left * right <= 0 or abs(left - right) > 0.005 or max(abs(left), abs(right)) > 0.010:
+        return unchanged, {}
+    shift = float(np.clip(np.median(before), -0.005, 0.005))
+    if abs(shift) < 0.001 or np.count_nonzero(before * shift > 0) < 6:
+        return unchanged, {}
+
+    # Smooth falloff to the central face, crown, neck and back of the skull.
+    # The 5 mm cap keeps the lateral map monotone even for inward correction.
+    def ramp(t):
+        t = np.clip(t, 0., 1.)
+        return t * t * (3 - 2 * t)
+
+    x, y, z = posed.T
+    lateral = ramp((np.abs(x) - 0.045) / 0.025)
+    band = ramp((y + 0.090) / 0.045) * ramp((0.070 - y) / 0.055)
+    dx = shift * np.sign(x) * lateral * band * ramp((z + 0.105) / 0.065) * ramp((0.045 - z) / 0.045)
+    candidate = posed.copy()
+    candidate[:, 0] += dx
+    after = errors(candidate)
+    if after is None or np.mean(abs(after)) >= np.mean(abs(before)):
+        return unchanged, {}
+    return dx, {"cheek_shift_mm": 1000 * shift, "edge_mae_mm_before": float(1000 * np.mean(abs(before))),
+                "edge_mae_mm_after": float(1000 * np.mean(abs(after)))}
+
+
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
                  gender: str, out_dir: Path, landmarks_json: Path | None = None,
                  alignment_dir: Path | None = None) -> dict:
@@ -1591,13 +1650,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         V_neutral_5023 = crane_deform[0].apply(V_neutral_5023, crane_deform[1])
     V_posed_5023 = V_neutral_5023 + E15 @ psi
 
-    # the subject's FLAME meshes (neutral identity and the photo pose) for the scan-base Headshot wrap (scan_wrap.py)
-    np.save(out_dir / "flame_neutral.npy", V_neutral_5023.astype(np.float32))
-    np.save(out_dir / "flame_posed.npy", V_posed_5023.astype(np.float32))
-    if DEBUG_STAGES:
-        write_flame_obj(out_dir / "stage_flame_neutral.obj", V_neutral_5023, F)
-    op = np.load(TRANSFER_NPZ)
     masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+    op = np.load(TRANSFER_NPZ)
     eyeball_set = set(masks["left_eyeball"].tolist()) | set(masks["right_eyeball"].tolist())
     verts_f5 = np.asarray(op["verts_f5"], dtype=np.float64)
 
@@ -1646,11 +1700,33 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     V_obj += delta_v
     V_obj_posed += delta_v
 
-    # Measure post-RBF landmark RMS using RBF evaluation at L_p_5023
+    # Leave parsed and multi-view fits under their existing silhouette gates.
+    if (FACE_OUTLINE_FIT and front_parse is None and not side_views_data and not left_path and not right_path
+            and not al_views and landmarks_json is None):
+        dx, report = fit_cheek_width(V_posed_5023, masks, obs2d, R_cam, sc, f_px, tx, ty, W_img)
+        if report:
+            # Transfer the same residual to the editable head after the central landmark warp.
+            # Keep the original photo projection for UV baking so the wider silhouette
+            # cannot sample background or sideburns as cheek skin and facial hair.
+            residual = np.zeros_like(V_posed_5023)
+            residual[:, 0] = dx
+            V_obj += apply_transfer(residual, op)
+            V_neutral_5023[:, 0] += dx
+            V_posed_5023[:, 0] += dx
+            outline_report.update(report)
+            L_p_5023 = np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]])
+
+    # Measure post-RBF landmark RMS including the independent silhouette correction
     L_warped = L_p_5023 + (K_ll @ W_rbf)
     X_after = (R_cam @ L_warped.T).T
     px_after, _ = project_persp(X_after, sc, f_px, tx, ty)
     rms_px = float(np.sqrt(np.mean(np.sum((px_after - obs2d) ** 2, axis=1))))
+
+    # the subject's FLAME meshes (neutral identity and the photo pose) for the scan-base Headshot wrap (scan_wrap.py)
+    np.save(out_dir / "flame_neutral.npy", V_neutral_5023.astype(np.float32))
+    np.save(out_dir / "flame_posed.npy", V_posed_5023.astype(np.float32))
+    if DEBUG_STAGES:
+        write_flame_obj(out_dir / "stage_flame_neutral.obj", V_neutral_5023, F)
 
     # Write reconstructed head.obj, head.mtl, rig.json, eye.png, skin.png
     head_obj = out_dir / "head.obj"

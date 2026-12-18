@@ -172,6 +172,27 @@ def test_identity_model_experiment():
           metrics["all_68"])
 
 
+def test_cheek_width():
+    from photo_to_character import fit_cheek_width, rodrigues
+    masks = {k: np.array([], int) for k in ("left_ear", "right_ear", "neck", "left_eyeball", "right_eyeball")}
+    # Two vertical strips 140 mm apart, projected at 1 px/mm, plus a central vertex.
+    v = np.array([[x, y, 0.] for x in (-.070, .070) for y in (0., -.01, -.02, -.03)] + [[.03, 0., 0.]])
+    obs = np.zeros((68, 2))
+    obs[[36, 45], 0] = [50, 150]
+    ids = [1, 2, 3, 4, 15, 14, 13, 12]
+    obs[ids, 1] = [100, 110, 120, 130] * 2
+
+    def fit(left, right, rotation=np.eye(3)):
+        obs[ids, 0] = [left] * 4 + [right] * 4
+        return fit_cheek_width(v, masks, obs, rotation, 1000., 600., 100., 100., 200)[0]
+
+    check("bilateral cheek residual pins central face", np.allclose(fit(26, 174), [-.004] * 4 + [.004] * 4 + [0.]))
+    check("inward cheek residual bounded", np.isclose(fit(38, 162).max(), .005))
+    check("camera translation cannot widen cheeks", not fit(34, 174).any())
+    check("unilateral outline mismatch rejected", not fit(30, 178).any())
+    check("oblique pose excluded", not fit(26, 174, rodrigues(np.array([0., .3, 0.]))).any())
+
+
 def test_unparsed_brows():
     from photo_to_character import BROW_RIBBONS, appearance_hints
     image = np.full((120, 200, 3), 180, np.uint8)
@@ -189,6 +210,7 @@ def test_unparsed_brows():
 
 
 if __name__ == "__main__":
+    test_cheek_width()
     test_unparsed_brows()
     test_rays(); test_face_edges(); test_cranium(); test_stats(); test_identity_model_experiment()
     bad = [c for c in checks if not c["pass"]]
