@@ -256,7 +256,9 @@ void main() {
     float baseWidthM = aSeed.y * (255.0 / 400.0 * 1e-3) * taper;
     float fringeThin = (aOffRest.w > 0.0 && P.z > 0.032 && u > 0.15) ? mix(1.0, 0.78, smoothstep(0.032, 0.068, P.z)) : 1.0;
     float lockTipTaper = mix(1.0, 0.48, smoothstep(0.60, 1.0, u));
-    float widthM = baseWidthM * fringeThin * lockTipTaper * (vellus ? uRawWidthScale : (isFineWisp ? mix(uRawWidthScale, uWidthScale, 0.24) : uWidthScale));
+    float targetScale = isFineWisp ? mix(uRawWidthScale, uWidthScale, 0.24) : uWidthScale;
+    float rootGather = mix(uRawWidthScale, targetScale, smoothstep(0.0, 0.24, u));
+    float widthM = baseWidthM * fringeThin * lockTipTaper * (vellus ? uRawWidthScale : rootGather);
     float wPx = widthM * pxPerM;
     bool wovenPt = fract(floor(shadeBits + 0.5) * 0.5) > 0.25;
     float coreW = wovenPt ? uCoreW * (1.0 - smoothstep(0.85, 0.97, u)) : 0.0;

@@ -168,7 +168,7 @@ inline glm::vec3 sampleCurve(const std::vector<glm::vec3>& c, float t) { // t in
 }
 
 // Douglas-Peucker simplification; returns kept indices (always keeps ends).
-inline void simplifyDP(const std::vector<glm::vec3>& p, float tol, std::vector<int>& keep, float maxSeg = 0.03f) {
+inline void simplifyDP(const std::vector<glm::vec3>& p, float tol, std::vector<int>& keep, float maxSeg = 0.022f) {
     keep.clear();
     if (p.size() <= 2) { for (size_t i = 0; i < p.size(); ++i) keep.push_back(int(i)); return; }
     std::vector<char> mark(p.size(), 0);
@@ -484,6 +484,12 @@ public:
 
         stageMark("assemble_guides");
         // ---------------- assemble guides
+        {
+            std::vector<int> activeGuides;
+            activeGuides.reserve(guideIdx.size());
+            for (int fi : guideIdx) if (fin[fi].size() >= 2) activeGuides.push_back(fi);
+            if (!activeGuides.empty()) guideIdx.swap(activeGuides);
+        }
         int M = out.M;
         std::vector<int> guideSlot(nF, -1);
         for (size_t gi = 0; gi < guideIdx.size(); ++gi) guideSlot[guideIdx[gi]] = int(gi);
@@ -546,7 +552,8 @@ public:
             }
             // the clump centre the strand is pulled toward is always a candidate
             if (clumpOf[i] >= 0 && guideSlot[clumpOf[i]] >= 0) cand[6] = guideSlot[clumpOf[i]];
-            float best = 1e9f; int bg = guideSlot[guideOf[i]];
+            float best = 1e9f; int bg = (guideOf[i] >= 0 && guideSlot[guideOf[i]] >= 0) ? guideSlot[guideOf[i]] : cand[0];
+            if (bg < 0) continue;
             const auto& P = fin[i];
             const auto& T = finBaseT[i];
             for (int c = 0; c < 7; ++c) {
@@ -1145,13 +1152,32 @@ private:
     // the scalp were projected out on the first simulation step, a 50-75 mm "settle pop" when physics started.
     // Render offsets are derived from the guide rest at upload, so skinning stays consistent.
     void restClear(std::vector<glm::vec3>& rs) const {
+        if (rs.size() < 2) return;
+        const std::vector<glm::vec3> rs0 = rs;
+        glm::vec3 carry(0.0f);
         for (size_t k = 1; k < rs.size(); ++k) {
+            const float seg0 = glm::length(rs0[k] - rs0[k - 1]);
+            rs[k] = rs0[k] + carry;
             for (int it = 0; it < 3; ++it) {
                 glm::vec3 g;
                 float sd = H.sdf(rs[k], g);
                 if (sd >= 0.003f) break;
                 rs[k] += g * (0.0032f - sd);
             }
+            const float maxStep = std::max(0.0035f, seg0 * 1.6f);
+            glm::vec3 d = rs[k] - rs[k - 1];
+            float dl = glm::length(d);
+            if (dl > maxStep) {
+                glm::vec3 q = rs[k - 1] + (d / dl) * maxStep;
+                for (int it = 0; it < 3; ++it) {
+                    glm::vec3 g;
+                    float sd = H.sdf(q, g);
+                    if (sd >= 0.003f) break;
+                    q += g * (0.0032f - sd);
+                }
+                if (glm::length(q - rs[k - 1]) < dl) rs[k] = q;
+            }
+            carry = rs[k] - rs0[k];
         }
     }
 
@@ -1263,11 +1289,14 @@ private:
             glm::vec3 crown = H.C + glm::vec3(0.0f, 0.075f, -0.055f);
             glm::vec3 fromCrown = safeNorm(p - crown);
             float rearCenterFill = (1.0f - partZone) * (1.0f - glm::smoothstep(0.0f, 0.045f, std::abs(p.x - H.C.x)));
-            float frontEdge = glm::smoothstep(H.C.z + 0.025f, H.C.z + 0.070f, p.z);
-            v = down * (1.0f + 0.45f * rearCenterFill) * (1.0f - 0.88f * frontEdge)
-              + glm::vec3(sx, 0, 0) * (0.35f + 1.45f * top) * (0.35f + 0.65f * nearPart) * partZone
+            const float rx = std::max(0.045f, float(H.anat.rx));
+            const float templeLat = glm::smoothstep(rx * 0.46f, rx * 0.72f, std::abs(p.x - H.C.x))
+                                  * (1.0f - glm::smoothstep(frontHairlineY_ - 0.020f, frontHairlineY_ + 0.006f, p.y));
+            float frontEdge = glm::smoothstep(H.C.z + 0.025f, H.C.z + 0.070f, p.z) * (1.0f - templeLat);
+            v = down * (1.0f + 0.45f * rearCenterFill) * (1.0f - 0.88f * frontEdge) * (1.0f - 0.35f * templeLat)
+              + glm::vec3(sx, 0, 0) * (0.35f + 1.45f * top) * (0.35f + 0.65f * nearPart) * partZone * (1.0f - 0.65f * templeLat)
               + fromCrown * (1.0f - partZone) * (0.28f + 0.85f * top) * (1.0f - 0.55f * rearCenterFill)
-              + back * 0.35f * top * partZone
+              + back * (0.35f * top * partZone + 0.95f * templeLat)
               + glm::vec3(sx * 0.55f, 0.42f, -1.15f) * frontEdge;
         }
         return safeNorm(projT(v, n), safeNorm(projT(down, n), glm::vec3(0, 0, -1)));
@@ -1342,13 +1371,18 @@ private:
             // over the forehead, swept (non-fringe) hair lies on the hairline and turns back along the temple
             // Smooth tangential brow & cheek deflection (replaces hard q.x teleport that created horizontal forehead-corner wings!)
             if (grp == 0 && p.z > H.C.z + 0.008f && p.y < frontHairlineY_ + 0.030f && p.y > H.chinY - 0.05f) {
-                float sx = (f.p.x >= H.C.x) ? 1.0f : -1.0f;
+                const float rx = std::max(0.045f, float(H.anat.rx));
+                float sx = (S.part == PartType::None)
+                         ? glm::clamp((p.x - H.C.x) / (rx * 0.35f), -1.0f, 1.0f)
+                         : ((f.p.x >= partX()) ? 1.0f : -1.0f);
+                float templeRoot = glm::smoothstep(rx * 0.46f, rx * 0.68f, std::abs(f.p.x - H.C.x))
+                                 * (1.0f - glm::smoothstep(frontHairlineY_ - 0.018f, frontHairlineY_ + 0.004f, f.p.y));
                 float antW = glm::smoothstep(H.C.z + 0.008f, H.C.z + 0.052f, p.z);
-                float medW = 1.0f - glm::smoothstep(0.042f, 0.076f, std::abs(p.x - H.C.x));
+                float medW = (1.0f - glm::smoothstep(0.042f, 0.076f, std::abs(p.x - H.C.x))) * (1.0f - 0.85f * templeRoot);
                 float steer = antW * medW;
                 if (steer > 1e-3f) {
                     shell = std::min(shell, glm::mix(shell, 0.0018f, steer));
-                    dir = safeNorm(dir + glm::vec3(sx * 0.62f, 0.10f, -0.72f) * (steer * 0.78f));
+                    dir = safeNorm(dir + glm::vec3(sx * 0.62f, 0.10f * (1.0f - templeRoot), -0.72f) * (steer * 0.78f));
                 }
             }
             if (sd0 < shell + 0.006f && !(S.flow == FlowMode::Radial && grp == 0))
@@ -2409,13 +2443,19 @@ private:
             out[k] = p;
         }
         if (grp == 0) {
+            const float hl = S.hairlineOffsetMm * 1e-3f, np = S.napeOffsetMm * 1e-3f;
+            const float foreHalfW = std::max(0.036f, float(H.anat.rx) * 0.58f);
             for (int k = 1; k < n; ++k) {
                 const glm::vec3& q = out[k];
-                if (q.z > H.C.z + 0.035f && q.y < frontHairlineY_ && q.y > H.chinY - 0.05f && std::abs(q.x - H.C.x) < 0.060f) {
-                    if (k < 3) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
-                    out.resize(k); baseT.resize(k); shadeOut.resize(k);
-                    n = k;
-                    break;
+                if (q.z > H.C.z + 0.042f && q.y < frontHairlineY_ && q.y > H.chinY - 0.05f && std::abs(q.x - H.C.x) < foreHalfW) {
+                    glm::vec3 gs;
+                    float sdSurf = H.sdf(q, gs);
+                    if (sdSurf < 0.014f && H.scalpDist(q - gs * sdSurf, gs, hl, np) < -0.014f) {
+                        if (k < 3) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
+                        out.resize(k); baseT.resize(k); shadeOut.resize(k);
+                        n = k;
+                        break;
+                    }
                 }
             }
         }
@@ -2488,7 +2528,8 @@ private:
             }
             // If a strand rooted right on the ear crease still crosses the outer ear silhouette, trim before the ear
             for (int k = 1; k < n; ++k) {
-                if (H.anat.segmentEntersOuterEarPinna(toV(out[k - 1]), toV(out[k]), true)) {
+                if (H.anat.segmentEntersOuterEarPinna(toV(out[k - 1]), toV(out[k]), true) ||
+                    glm::length(out[k] - out[k - 1]) > 0.022f) {
                     if (k < 2) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
                     out.resize(k); baseT.resize(k); shadeOut.resize(k); n = k;
                     break;
@@ -2533,7 +2574,8 @@ private:
         // the surface projection above can push a tip back over the helix: trim again after it
         if (exposeEars) {
             for (int k = 1; k < n; ++k) {
-                if (H.anat.segmentEntersOuterEarPinna(toV(out[k - 1]), toV(out[k]), true)) {
+                if (H.anat.segmentEntersOuterEarPinna(toV(out[k - 1]), toV(out[k]), true) ||
+                    glm::length(out[k] - out[k - 1]) > 0.022f) {
                     if (k < 2) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
                     out.resize(k); baseT.resize(k); shadeOut.resize(k);
                     break;
@@ -2819,7 +2861,7 @@ private:
             if (c.y < H.C.y - 0.155f) continue;
             if (glm::dot(fn, glm::normalize(c - H.C)) < 0.05f) continue;
             float sdC = H.scalpDist(c, fn, hl, np);
-            if (sdC < -0.015f) continue;
+            if (sdC < -0.026f) continue;
             float emC = H.earMaskDist(c, true);
             coarseTris.push_back({int(t.i0), int(t.i1), int(t.i2)});
             if (sdC < 0.024f || emC < 0.024f) {
@@ -2849,7 +2891,7 @@ private:
             if (cent.y < H.C.y - 0.15f) return;
             glm::vec3 fn = safeNorm(glm::cross(pb - pa, pc - pa), glm::vec3(0, 1, 0));
             if (glm::dot(fn, glm::normalize(cent - H.C)) < 0.1f) return;
-            if (H.scalpDist(cent, fn, hl, np) < -0.006f) return;
+            if (H.scalpDist(cent, fn, hl, np) < -0.016f) return;
             if (H.onAuricle(pa, 0.0012f) || H.onAuricle(pb, 0.0012f) || H.onAuricle(pc, 0.0012f)) return;
             if (H.earMaskDist(cent, true) < 0.0012f) return;
             out.scalpIdx.push_back(vtx(a));
@@ -2914,7 +2956,7 @@ private:
             }
         }
         for (size_t vi = baseVtx; vi < out.scalpPos.size(); ++vi) {
-            if (isBoundary[vi]) {
+            if (isBoundary[vi] && out.scalpSd[vi] > 0.002f) {
                 out.scalpSd[vi] = std::min(out.scalpSd[vi], -0.0050f);
                 out.scalpAux[vi] = 0.0f;
                 out.scalpAlpha[vi] = 0.0f;
