@@ -1337,7 +1337,7 @@ def fit_cheek_width(posed, masks, observed, rotation, scale, focal, tx, ty, imag
 
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
                  gender: str, out_dir: Path, landmarks_json: Path | None = None,
-                 alignment_dir: Path | None = None) -> dict:
+                 alignment_dir: Path | None = None, eye_render: Path | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     al_views = {}
     front_parse = None
@@ -1836,6 +1836,31 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     skin_png = out_dir / "skin.png"
     eye_png = out_dir / "eye.png"
 
+    rig = json.load(open(NEUTRAL_RIG))
+    rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
+    uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
+    if eye_render and not (al_views or landmarks_json or left_path or right_path):
+        from photo_orbit import socket_field, socket_shifts
+
+        _, native, native_bs, error = detect_face(eye_render)
+        if not error:
+            centers = np.array([V_obj[op[key]].mean(axis=0) for key in ("eye_l_v", "eye_r_v")])
+            camera = dict(R=R_cam, sc=sc, f_px=f_px)
+            shifts = socket_shifts(lms[:, :2], native[:, :2], camera, centers, [bs, native_bs])
+            if shifts is not None:
+                field = socket_field(V_obj, centers, shifts)
+                delta = np.asarray(rig["photo_flame_expression"]["vertex_delta"])
+                # Include stationary neighbours around both supports. Check
+                # the production skin, including the extra lining triangles.
+                near = np.zeros(len(V_obj), dtype=bool)
+                for center in centers:
+                    near |= np.linalg.norm(V_obj - center, axis=1) < .030
+                faces = tris_v[near[tris_v].any(axis=1)]
+                if (not field[masks["nose"]].any()
+                        and all(safe_lip_motion(V_obj + amount * delta, field, faces) for amount in (0., .5, 1.))):
+                    V_obj += field
+                    rig["photo_socket_shift_m"] = dict(zip(("left", "right"), shifts.tolist()))
+
     lines_out = []
     vi = 0
     with open(NEUTRAL_OBJ, "r") as f:
@@ -1860,10 +1885,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         mtl_txt = mtl_txt.replace("map_Kd eye_face5_opushp.png", f"map_Kd {eye_tex_abs}")
     head_mtl.write_text(mtl_txt)
 
-    rig = json.load(open(NEUTRAL_RIG))
     rig["eye_rig"]["left"]["center"] = [float(v) for v in V_obj[op["eye_l_v"]].mean(axis=0)]
     rig["eye_rig"]["right"]["center"] = [float(v) for v in V_obj[op["eye_r_v"]].mean(axis=0)]
-    rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
     # Correct only the PhotoMatch rig delta. Keep the fitted FLAME meshes,
     # dental anchors, UV projection and editable rest pose unchanged.
     if (landmarks_json is None and not fv_pts and np.all(obs2d[48:] > 0)
@@ -1888,7 +1911,6 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         json.dump(rig, f)
 
     # Project frontal + optional side skin & extract eye/brow/hair appearance
-    uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
     fh_res, fh_meta = analyse_facial_hair(bgr, lms, front_parse)
     iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo = project_frontal_uv_skin(
         bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
@@ -1983,6 +2005,7 @@ def main() -> int:
     ap.add_argument("--alignment-dir", default="", help="Optional Photo Workspace directory with alignment.json & *_parsing.png")
     ap.add_argument("--gender", default="auto", choices=["auto", "female", "male"])
     ap.add_argument("--landmarks-json", default="", help="Optional JSON overriding 68 2D landmarks")
+    ap.add_argument("--eye-render", help="Matching frontal native PhotoMatchFLAME viewport for single-view socket fitting")
     ap.add_argument("--detect-only", action="store_true", help="Fast detection-only pass writing detect_meta.json")
     ap.add_argument("--scan-detail", default="on", choices=["on", "off"],
                     help="on: wrap the scanned base head (assets/third_party/scanstore_female_head) onto the subject and bake its "
@@ -2010,6 +2033,7 @@ def main() -> int:
         Path(args.out),
         Path(args.landmarks_json) if args.landmarks_json else None,
         al_dir,
+        Path(args.eye_render) if args.eye_render else None,
     )
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)
