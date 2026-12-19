@@ -72,6 +72,7 @@ static void preview(const fbh::HeadModel& H, const fbh::Groom& g, const std::str
 int main(int argc, char** argv) {
     std::string head, style = "bob_bangs", outDir, sdfCache = "facebuilder_opus_human_production_phase12/cache/sdf";
     int strands = 72000;
+    std::string auditPath, auditProject;
     bool doPreview = false, all = false, simTest = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -80,12 +81,18 @@ int main(int argc, char** argv) {
         else if (a == "--style") style = next();
         else if (a == "--out") outDir = next();
         else if (a == "--strands") strands = std::stoi(next());
+        else if (a == "--audit-project") auditProject = next();
+        else if (a == "--audit-json") auditPath = next();
         else if (a == "--preview") doPreview = true;
         else if (a == "--all") all = true;
         else if (a == "--sim-test") simTest = true;
         else if (a == "--sdf-cache") sdfCache = next();
     }
     if (head.empty()) { std::cerr << "--head required\n"; return 2; }
+    if (auditProject.empty() != auditPath.empty()) {
+        std::cerr << "Use --audit-project dir --audit-json report.json together\n";
+        return 2;
+    }
     fbh::HeadModel H;
     std::string err;
     auto t0 = std::chrono::steady_clock::now();
@@ -95,6 +102,69 @@ int main(int argc, char** argv) {
                 head.c_str(), loadMs, (unsigned long long)H.meshHash, H.C.x, H.C.y, H.C.z, H.chinY, H.meshBottomY,
                 H.anat.earL.ry, H.anat.earL.rz);
 
+    // Measure the editor's saved fibres directly. Rebuilding the style from
+    // its parameters can select different follicles on the live head.
+    if (!auditProject.empty()) {
+        fbh::Groom g;
+        fbh::GroomMeta meta;
+        auto status = fbh::loadGroom((fs::path(auditProject) / "hair.fbhg").string(), g, meta, "", H.meshHash);
+        if (status != fbh::LoadStatus::Ok) {
+            std::cerr << "Cannot audit groom: " << fbh::loadStatusName(status) << "\n";
+            return 4;
+        }
+        if (g.M < 2 || g.pos.empty() || g.strandFirst.empty()) return 4;
+        // The project keeps the canonical head hash even after the native
+        // rig has deformed the ears. Audit against the exported live skin.
+        v5h7::TriBVH skin;
+        auto obj = fs::path(auditProject) / "character_head.obj";
+        if (!v5h7::loadOBJ(obj.string(), skin, true) || skin.V.size() != H.bvh.V.size()) return 4;
+        std::vector<glm::vec3> vertices;
+        std::vector<std::array<int, 3>> faces;
+        std::vector<int> regions;
+        for (const auto& v : skin.V) vertices.push_back(fbh::toGlm(v));
+        for (const auto& t : skin.tris) {
+            faces.push_back({int(t.i0), int(t.i1), int(t.i2)});
+            regions.push_back(t.region);
+        }
+        H.loadFromBuffers(vertices, faces, regions, "");
+        float minRoot = 1e9f, maxRoot = -1e9f, maxStep = 0, maxGuideStep = 0;
+        int earRoots = 0, invalid = 0, penetrating = 0, pinna = 0;
+        auto checkCurve = [&](const glm::vec3* p, size_t count, float& longest) {
+            if (count < 2) ++invalid;
+            for (size_t k = 1; k < count; ++k) {
+                float length = glm::length(p[k] - p[k - 1]);
+                if (!std::isfinite(length) || length == 0) ++invalid;
+                longest = std::max(longest, length);
+            }
+        };
+        for (size_t i = 0; i < g.strandFirst.size(); ++i) {
+            size_t first = g.strandFirst[i];
+            if (!g.strandCount[i]) return 4;
+            const auto& root = g.pos[first];
+            checkCurve(&root, g.strandCount[i], maxStep);
+            if (invalid) return 4;
+            glm::vec3 gradient;
+            float dist = H.sdfExact(root, gradient);
+            minRoot = std::min(minRoot, dist);
+            maxRoot = std::max(maxRoot, dist);
+            earRoots += int(H.onAuricle(root));
+            // Same exact SDF and fibre parameter cutoff as Groom.hpp.
+            for (size_t k = first + 1; k < first + g.strandCount[i]; ++k) {
+                if (g.u[k] >= 0.02f && H.sdfExact(g.pos[k], gradient) < -0.0005f) ++penetrating;
+                if (H.anat.segmentEntersOuterEarPinna(fbh::toV(g.pos[k-1]), fbh::toV(g.pos[k]), true)) ++pinna;
+            }
+        }
+        for (size_t i = 0; i < g.guideGroup.size(); ++i)
+            checkCurve(&g.guideRest[i * g.M], g.M, maxGuideStep);
+        nlohmann::json report = {
+            {"strands", g.stats.strands}, {"points", g.stats.points}, {"guides", g.stats.guides},
+            {"penetrating", penetrating}, {"ear_pinna", pinna}, {"ear_roots", earRoots},
+            {"invalid_segments", invalid}, {"min_root_mm", minRoot * 1000}, {"max_root_mm", maxRoot * 1000},
+            {"max_step_mm", maxStep * 1000}, {"max_guide_step_mm", maxGuideStep * 1000}
+        };
+        std::ofstream file(auditPath);
+        return (file << report.dump(2) << std::endl) ? 0 : 5;
+    }
     if (std::getenv("FBH_EAR_SCALP_PROBE")) { // scalp-base triangles inside the ear outline (y,z ellipse), by depth
         for (int side = 0; side < 2; ++side) {
             const auto& e = side ? H.anat.earR : H.anat.earL;
