@@ -401,6 +401,7 @@ struct GroomSurface {
     std::function<float(const glm::vec3&, glm::vec3&)> sdfExact;   // optional exact SDF (BVH + body solids)
     std::function<bool(const glm::vec3&, float)> onAuricle;        // optional auricle / concha exclusion
     std::function<bool(const glm::vec3&, const glm::vec3&)> segEntersEarPinna;   // optional outer-ear crossing test
+    std::function<bool(const glm::vec3&, const glm::vec3&, glm::vec3&, glm::vec3&)> segmentCrossesSkin;   // optional exact skin crossing above bust cut
     std::function<bool(glm::vec3&, float)> earMaskPushOut;         // optional 2D silhouette push out of ear
     std::function<bool(glm::vec3&, const glm::vec3&)> clampEar;    // optional high-res auricle volume clamp
     std::function<bool(std::vector<glm::vec3>&)> clearOuterEar;    // optional smooth whole-strand ear clearance
@@ -568,6 +569,23 @@ inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
     S->onAuricle = [hp](const glm::vec3& p, float pad) { return hp->onAuricle(p, pad); };
     S->segEntersEarPinna = [hp](const glm::vec3& a, const glm::vec3& b) {
         return hp->anat.segmentEntersOuterEarPinna(toV(a), toV(b), true);
+    };
+    S->segmentCrossesSkin = [hp](const glm::vec3& a, const glm::vec3& b, glm::vec3& hitP, glm::vec3& hitN) {
+        double t = 0.0;
+        v5h7::Vec3 nrm;
+        double tMin = 1e-4;
+        const v5h7::Vec3 va = toV(a), vb = toV(b);
+        for (int tries = 0; tries < 4 && tMin < 1.0 - 1e-4; ++tries) {
+            if (!hp->bvh.segmentCrosses(va, vb, t, nrm, tMin, 1.0 - 1e-4)) return false;
+            const glm::vec3 hp3 = glm::mix(a, b, float(t));
+            if (hp3.y >= hp->meshBottomY + 0.015f) {
+                hitP = hp3;
+                hitN = safeNorm(toGlm(nrm), glm::vec3(0, 1, 0));
+                return true;
+            }
+            tMin = t + 1e-4;
+        }
+        return false;
     };
     S->earMaskPushOut = [hp](glm::vec3& p, float pad) { return hp->earMaskPushOut(p, pad); };
     S->clampEar = [hp](glm::vec3& p, const glm::vec3& prev) { return hp->clampEar(p, prev); };
@@ -1888,12 +1906,34 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
                     else if (S.segEntersEarPinna && S.segEntersEarPinna(s[k - 1], s[k])) hitsEar = true;
                 }
                 if (hitsEar) {
+                    const std::vector<float> origSeg = segLengths(s);
                     if (S.clearOuterEar) S.clearOuterEar(s);
                     for (size_t k = 1; k < s.size(); ++k) {
                         const float u = float(k) / float(s.size() - 1);
                         const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
                         if (S.onAuricle && S.onAuricle(s[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(s[k], 0.0045f);
                         collidePointExact(S, s[k - 1], s[k], clear, rootN);
+                    }
+                    bool stretched = false;
+                    for (size_t k = 1; k < s.size(); ++k) {
+                        if (glm::length(s[k] - s[k - 1]) > std::max(0.024f, origSeg[k - 1] * 1.8f)) {
+                            stretched = true;
+                            break;
+                        }
+                    }
+                    if (stretched && s.size() >= 3) {
+                        for (int it = 0; it < 3; ++it) {
+                            std::vector<glm::vec3> tmp = s;
+                            for (size_t k = 1; k + 1 < s.size(); ++k)
+                                s[k] = 0.5f * tmp[k] + 0.25f * (tmp[k - 1] + tmp[k + 1]);
+                            restoreLengths(s, origSeg);
+                        }
+                        for (size_t k = 1; k < s.size(); ++k) {
+                            const float u = float(k) / float(s.size() - 1);
+                            const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
+                            if (S.onAuricle && S.onAuricle(s[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(s[k], 0.0045f);
+                            collidePointExact(S, s[k - 1], s[k], clear, rootN);
+                        }
                     }
                     // Residual strands rooted directly on the ear crease: trim before the crossing
                     for (size_t k = 1; k < s.size(); ++k) {
@@ -1906,6 +1946,33 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
                             break;
                         }
                     }
+                }
+            }
+            if (!dropStrand[size_t(i)] && D.kind == DescKind::Scalp && S.segmentCrossesSkin && s.size() >= 2) {
+                int subs = 0;
+                for (size_t k = 1; k < s.size() && subs < 8; ) {
+                    glm::vec3 hitP, hitN;
+                    if (S.segmentCrossesSkin(s[k - 1], s[k], hitP, hitN)) {
+                        const float u = float(k) / float(s.size());
+                        const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
+                        const glm::vec3 nPos = safeNorm(hitN, rootN);
+                        const float off = clear + 0.0006f;
+                        glm::vec3 mid = hitP + nPos * off;
+                        if (S.sdfExact) {
+                            glm::vec3 g;
+                            const float sdPos = S.sdfExact(mid, g);
+                            const glm::vec3 midNeg = hitP - nPos * off;
+                            const float sdNeg = S.sdfExact(midNeg, g);
+                            if (sdNeg > sdPos) mid = midNeg;
+                        }
+                        collidePointExact(S, s[k - 1], mid, clear, rootN);
+                        if (glm::length(mid - s[k - 1]) >= 1e-4f && glm::length(s[k] - mid) >= 1e-4f) {
+                            s.insert(s.begin() + long(k), mid);
+                            ++subs;
+                            continue;
+                        }
+                    }
+                    ++k;
                 }
             }
         }
@@ -2024,9 +2091,11 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
             r.reserve(keep.size());
             for (int k : keep) r.push_back(sp[size_t(k)]);
             bool chordBad = false;
-            if (S.sdfExact || S.segEntersEarPinna) {
+            if (S.sdfExact || S.segEntersEarPinna || S.segmentCrossesSkin) {
                 for (size_t k = 1; k < r.size() && !chordBad; ++k) {
+                    glm::vec3 hitP, hitN;
                     if (S.segEntersEarPinna && S.segEntersEarPinna(r[k - 1], r[k])) chordBad = true;
+                    else if (S.segmentCrossesSkin && S.segmentCrossesSkin(r[k - 1], r[k], hitP, hitN)) chordBad = true;
                     else if (S.sdfExact) {
                         glm::vec3 g;
                         if (S.sdfExact(0.5f * (r[k - 1] + r[k]), g) < -0.0002f) chordBad = true;

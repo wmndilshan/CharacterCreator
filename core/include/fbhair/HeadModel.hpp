@@ -229,12 +229,31 @@ public:
             bvhBest = float(d);
             bvhGrad = toGlm(g);
         }
-        if (bvhBest < -0.004f && !unionVol.empty()) {
-            // Thin pinched ear helices can flip the BVH pseudo-normal sign in open air;
-            // verify against the topologically flooded union SDF and ray parity before reporting inside.
-            if (sdf(p) > 0.006f && !parityInside(p)) {
-                bvhBest = -bvhBest;
-                bvhGrad = -bvhGrad;
+        if (!unionVol.empty()) {
+            // Thin pinched ear helices and deformed cheeks can flip the BVH pseudo-normal sign
+            // (both false-negative in open air and false-positive inside the skull). Verify against
+            // the topologically flooded union SDF and ray parity symmetrically before trusting the sign.
+            const float dU = sdf(p);
+            const bool bvhNeg = bvhBest < 0.0f;
+            const bool uNeg = dU < 0.0f;
+            const bool signDisagree = (bvhNeg != uNeg) && (std::abs(bvhBest) > 0.00025f || std::abs(dU) > 0.001f);
+            const bool largeDisagree = (bvhNeg && dU > 0.0015f) || (!bvhNeg && dU < -0.001f);
+            if (signDisagree || largeDisagree) {
+                const bool in = parityInside(p);
+                if (in != bvhNeg) {
+                    v5h7::Vec3 nb, closest;
+                    const double sd = bvh.signedDistance(toV(p), nb, &closest);
+                    const double ad = std::abs(sd);
+                    const v5h7::Vec3 diff = toV(p) - closest;
+                    const double dl = std::sqrt(v5h7::dot(diff, diff));
+                    bvhBest = float(in ? -ad : ad);
+                    if (dl > 1e-7) {
+                        const double s = in ? -1.0 : 1.0;
+                        bvhGrad = glm::vec3(float(diff.x * s / dl), float(diff.y * s / dl), float(diff.z * s / dl));
+                    } else {
+                        bvhGrad = (sd < 0.0) != in ? -toGlm(nb) : toGlm(nb);
+                    }
+                }
             }
         }
         float unionBest = bvhBest;
@@ -1043,6 +1062,29 @@ private:
             if (py > yWall && std::abs(v.w) >= thr) {
                 float want = out[k] ? std::abs(v.w) : -std::abs(v.w);
                 if ((want < 0.0f) != (v.w < 0.0f)) { v = glm::vec4(-glm::vec3(v), want); unionFlipped++; }
+            }
+        }
+        // Near-surface voxels (< thr) in ear proximity can inherit flipped pseudo-normal signs
+        // from pinched deformed helices; verify them with ray parity so the clamp volume never
+        // drags safe open-air strands into the ear or hides thin penetrations.
+        #pragma omp parallel for schedule(dynamic, 4) reduction(+:unionFlipped)
+        for (int z = 0; z < N; ++z) {
+            for (int y = 0; y < N; ++y) {
+                const float py = unionMin.y + float(y) * step.y;
+                if (py <= yWall) continue;
+                for (int x = 0; x < N; ++x) {
+                    size_t k = vid(x, y, z);
+                    glm::vec4& v = unionVol[k];
+                    if (std::abs(v.w) >= thr) continue;
+                    const glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
+                    if (!anat.inEarProximity(toV(pw))) continue;
+                    const bool in = parityInside(pw);
+                    if (in != (v.w < 0.0f)) {
+                        const float want = in ? -std::abs(v.w) : std::abs(v.w);
+                        v = glm::vec4(-glm::vec3(v), want);
+                        unionFlipped++;
+                    }
+                }
             }
         }
         // Trilinear interpolation over-estimates the distance inside cells cut by thin protruding features (lips,

@@ -287,7 +287,8 @@ fbh::GroomDescription descFromStyle(const fbh::StyleSpec& sp) {
         d.modifiers.push_back(cu);
         d.cvCount = curl > 2.6f ? 72 : 48;
     } else {
-        d.cvCount = 24;
+        const float maxLenCm = std::max({sp.lengthTopCm, sp.lengthSideCm, sp.lengthBackCm});
+        d.cvCount = std::clamp(int(std::ceil(maxLenCm / 1.5f)), 24, 48);
     }
     auto n = fbh::makeModifier(fbh::ModType::Noise, "Noise1");
     n.magnitude = 0.12f + 0.35f * sp.curlIrregularity * (curl > 1.25f ? 1.0f : 0.4f);

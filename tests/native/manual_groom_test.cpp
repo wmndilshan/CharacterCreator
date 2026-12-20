@@ -865,6 +865,87 @@ int main() {
             glm::vec3 gg;
             CHECK(Sc.sdfExact(cur, gg) >= 0.0010f, "concave bisection clears point (%.3f mm)", Sc.sdfExact(cur, gg) * 1000.0f);
         }
+
+        // chord subdivision removes long-segment skin crossings without changing driver point count M
+        {
+            fbh::GroomSurface Sx = S;
+            Sx.sdfExact = Sx.sdf;
+            Sx.segmentCrossesSkin = [](const glm::vec3& a, const glm::vec3& b, glm::vec3& hitP, glm::vec3& hitN) {
+                const glm::vec3 d = b - a;
+                const float A = glm::dot(d, d);
+                if (A < 1e-12f) return false;
+                const float B = 2.0f * glm::dot(a, d);
+                const float C = glm::dot(a, a) - kR * kR;
+                const float disc = B * B - 4.0f * A * C;
+                if (disc <= 0.0f) return false;
+                const float t = (-B - std::sqrt(disc)) / (2.0f * A);
+                if (t > 1e-4f && t < 1.0f - 1e-4f) {
+                    hitP = a + d * t;
+                    hitN = glm::normalize(hitP);
+                    return true;
+                }
+                return false;
+            };
+            fbh::ManualGroomDoc xd = doc;
+            xd.descs[0].cvCount = 4;   // deliberately coarse segments whose chords dip through the sphere
+            xd.descs[0].modifiers.clear();
+            auto Rx = fbh::buildManualGroom(Sx, xd);
+            int chordCross = 0;
+            for (size_t s = 0; s < Rx.groom.strandFirst.size(); ++s) {
+                const uint32_t f = Rx.groom.strandFirst[s], cnt = Rx.groom.strandCount[s];
+                for (uint32_t k = 1; k < cnt; ++k) {
+                    glm::vec3 hp, hn;
+                    if (Sx.segmentCrossesSkin(Rx.groom.pos[f + k - 1], Rx.groom.pos[f + k], hp, hn)) ++chordCross;
+                }
+            }
+            CHECK(chordCross == 0, "chord subdivision eliminated sphere crossings (%d left)", chordCross);
+            CHECK(int(Rx.groom.guideRest.size()) == Rx.groom.stats.guides * Rx.groom.M,
+                  "driver curves keep exact length M after strand subdivision");
+        }
+
+        // HeadModel deformed-sphere SDF parity and head-switch cache invalidation
+        {
+            auto makeSphereTris = [](float rad, const glm::vec3& center,
+                                     std::vector<glm::vec3>& verts,
+                                     std::vector<std::array<int, 3>>& faces) {
+                const int nLat = 20, nLon = 32;
+                verts.clear();
+                faces.clear();
+                for (int i = 0; i <= nLat; ++i) {
+                    const float th = fbh::kPi * float(i) / float(nLat);
+                    for (int j = 0; j < nLon; ++j) {
+                        const float ph = 2.0f * fbh::kPi * float(j) / float(nLon);
+                        verts.push_back(center + rad * glm::vec3(std::sin(th) * std::sin(ph),
+                                                                 std::cos(th),
+                                                                 std::sin(th) * std::cos(ph)));
+                    }
+                }
+                for (int i = 0; i < nLat; ++i)
+                    for (int j = 0; j < nLon; ++j) {
+                        const int a = i * nLon + j, b = i * nLon + (j + 1) % nLon;
+                        const int c = (i + 1) * nLon + j, d = (i + 1) * nLon + (j + 1) % nLon;
+                        faces.push_back({a, c, b});
+                        faces.push_back({b, c, d});
+                    }
+            };
+            std::vector<glm::vec3> vA, vB;
+            std::vector<std::array<int, 3>> fA, fB;
+            makeSphereTris(0.095f, glm::vec3(0.0f), vA, fA);
+            makeSphereTris(0.110f, glm::vec3(0.015f, 0.0f, 0.0f), vB, fB);
+            fbh::HeadModel hm;
+            hm.loadFromBuffers(vA, fA, "");
+            glm::vec3 g;
+            const glm::vec3 pTest(0.105f, 0.0f, 0.0f);   // outside A (r=0.095), inside B (center x=0.015, r=0.110)
+            const float dA1 = hm.sdfExact(pTest, g);
+            CHECK(dA1 > 0.005f, "sphere A: pTest outside (%.3f mm)", dA1 * 1000.0f);
+            hm.loadFromBuffers(vB, fB, "");
+            const float dB = hm.sdfExact(pTest, g);
+            CHECK(dB < -0.010f, "sphere B after deform: pTest inside (%.3f mm)", dB * 1000.0f);
+            hm.loadFromBuffers(vA, fA, "");
+            const float dA2 = hm.sdfExact(pTest, g);
+            CHECK(dA2 > 0.005f && std::abs(dA2 - dA1) < 0.002f,
+                  "sphere A after switch-back matches original (%.3f vs %.3f mm)", dA2 * 1000.0f, dA1 * 1000.0f);
+        }
     }
 
     if (gFails) { std::printf("manual_groom_test: FAILED (%d failure(s))\n", gFails); return 1; }
