@@ -242,6 +242,8 @@ struct GroomDescription {
     float nearRadiusMm = 5.0f;     // NearGuides: root area around the guide roots; AlongGuides: row jitter
     uint32_t seed = 0;
     int maxStrands = 60000;
+    float hairlineOffsetMm = 0.0f; // shifts the natural hairline (negative = lower); keeps the mask empty so the hairline stays a continuous signed distance
+    float napeOffsetMm = 0.0f;
     std::vector<float> mask;       // density mask per surface vertex (empty = 1 everywhere)
     std::vector<uint8_t> region;   // region map per surface vertex (empty = region 0 everywhere)
     // primitive attributes
@@ -395,7 +397,14 @@ struct GroomSurface {
     std::vector<float> hairSd;             // per vertex: signed distance to the natural hairline (m, > 0 inside); may be empty
     std::vector<float> earAux;             // per vertex: 0 at the ear .. 1 away from it (scalp layer fade); may be empty
     glm::vec3 C{0.0f};                     // head centre (spherical coordinates)
-    std::function<float(const glm::vec3&, glm::vec3&)> sdf;   // signed distance (> 0 outside), gradient
+    std::function<float(const glm::vec3&, glm::vec3&)> sdf;        // signed distance (> 0 outside), gradient
+    std::function<float(const glm::vec3&, glm::vec3&)> sdfExact;   // optional exact SDF (BVH + body solids)
+    std::function<bool(const glm::vec3&, float)> onAuricle;        // optional auricle / concha exclusion
+    std::function<bool(const glm::vec3&, const glm::vec3&)> segEntersEarPinna;   // optional outer-ear crossing test
+    std::function<bool(glm::vec3&, float)> earMaskPushOut;         // optional 2D silhouette push out of ear
+    std::function<bool(glm::vec3&, const glm::vec3&)> clampEar;    // optional high-res auricle volume clamp
+    std::function<bool(std::vector<glm::vec3>&)> clearOuterEar;    // optional smooth whole-strand ear clearance
+    std::function<float(const glm::vec3&, const glm::vec3&, float, float)> scalpDist;   // optional hairline signed distance with offsets (m)
 
     bool valid() const { return !T.empty() && bool(sdf); }
 
@@ -546,7 +555,8 @@ inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
         bool scalp = skin;
         if (scalp) {
             const glm::vec3 c = toGlm(t.cent), fn = toGlm(t.fnorm);
-            scalp = c.y >= H.C.y - 0.155f && H.scalpDist(c, fn, 0.0f, 0.0f) >= -0.01f &&
+            scalp = c.y >= H.C.y - 0.155f && H.scalpDist(c, fn, 0.0f, 0.0f) >= -0.025f &&
+                    !H.onAuricle(c) &&
                     glm::dot(fn, safeNorm(c - H.C, glm::vec3(0, 1, 0))) >= 0.15f;
         }
         S->triScalp.push_back(scalp ? 1 : 0);
@@ -554,6 +564,22 @@ inline std::shared_ptr<GroomSurface> makeHeadSurface(const HeadModel& H) {
     S->C = H.C;
     const HeadModel* hp = &H;
     S->sdf = [hp](const glm::vec3& p, glm::vec3& g) { return hp->sdf(p, g); };
+    S->sdfExact = [hp](const glm::vec3& p, glm::vec3& g) { return hp->sdfExact(p, g); };
+    S->onAuricle = [hp](const glm::vec3& p, float pad) { return hp->onAuricle(p, pad); };
+    S->segEntersEarPinna = [hp](const glm::vec3& a, const glm::vec3& b) {
+        return hp->anat.segmentEntersOuterEarPinna(toV(a), toV(b), true);
+    };
+    S->earMaskPushOut = [hp](glm::vec3& p, float pad) { return hp->earMaskPushOut(p, pad); };
+    S->clampEar = [hp](glm::vec3& p, const glm::vec3& prev) { return hp->clampEar(p, prev); };
+    S->scalpDist = [hp](const glm::vec3& p, const glm::vec3& n, float hl, float np) { return hp->scalpDist(p, n, hl, np); };
+    S->clearOuterEar = [hp](std::vector<glm::vec3>& sp) {
+        if (sp.size() < 2) return false;
+        std::vector<v5h7::Vec3> vp(sp.size());
+        for (size_t k = 0; k < sp.size(); ++k) vp[k] = toV(sp[k]);
+        if (!v5h7::smoothClearStrandFromOuterEar(hp->bvh, hp->anat, vp, false, true)) return false;
+        for (size_t k = 1; k < sp.size(); ++k) sp[k] = toGlm(vp[k]);
+        return true;
+    };
     S->finalize();
     // the collision SDF is a union with the ears and body capsules (neck): skin buried in it (nape under the neck capsule)
     // grows no roots, or the strands would start inside a collider
@@ -649,30 +675,66 @@ inline void restoreLengths(std::vector<glm::vec3>& c, const std::vector<float>& 
 // through the head that showed as dark strokes on the forehead. A push that would leave the point further than 1.5
 // segment lengths (+ 2 mm) from its predecessor is refused: the point is placed from the predecessor instead, at the
 // segment length with its inward component removed, so it slides along the skin.
+inline void collidePointExact(const GroomSurface& S, const glm::vec3& prev, glm::vec3& p, float clear,
+                              const glm::vec3& fallbackN) {
+    if (!S.sdfExact) return;
+    glm::vec3 g;
+    const bool nearEar = S.onAuricle && S.onAuricle(p, 0.012f);
+    if (!nearEar && S.sdf(p, g) >= clear + 0.016f) return;
+    for (int it = 0; it < 6; ++it) {
+        const float sd = S.sdfExact(p, g);
+        if (sd >= clear) break;
+        if (glm::length(g) < 0.5f) g = safeNorm(p - S.C, fallbackN);
+        p += safeNorm(g, fallbackN) * (clear + 0.0002f - sd);
+    }
+    if (S.clampEar) S.clampEar(p, prev);
+    if (S.sdfExact(p, g) < 0.0f && S.sdfExact(prev, g) >= clear) {
+        float lo = 0.0f, hi = 1.0f;
+        for (int it = 0; it < 8; ++it) {
+            const float mid = 0.5f * (lo + hi);
+            if (S.sdfExact(glm::mix(prev, p, mid), g) >= clear) lo = mid; else hi = mid;
+        }
+        p = glm::mix(prev, p, lo);
+    }
+}
+
 inline void collidePoint(const GroomSurface& S, const glm::vec3& prev, glm::vec3& p, float segLen, float clear,
                          const glm::vec3& fallbackN) {
     glm::vec3 g;
     float sd = S.sdf(p, g);
-    if (sd >= clear - 1e-5f) return;
-    glm::vec3 q = p;
-    for (int it = 0; it < 4 && sd < clear - 1e-5f; ++it) {
-        q += safeNorm(g, fallbackN) * (clear - sd);
-        sd = S.sdf(q, g);
+    if (sd < clear - 1e-5f) {
+        glm::vec3 q = p;
+        for (int it = 0; it < 4 && sd < clear - 1e-5f; ++it) {
+            q += safeNorm(g, fallbackN) * (clear - sd);
+            sd = S.sdf(q, g);
+        }
+        if (glm::length(q - prev) <= 1.5f * segLen + 0.002f) {
+            p = q;
+        } else {
+            glm::vec3 gp;
+            S.sdf(prev, gp);
+            const glm::vec3 n = safeNorm(gp, fallbackN);
+            const glm::vec3 d = p - prev;
+            glm::vec3 t = d - n * std::min(0.0f, glm::dot(d, n));
+            t = glm::length(t) > 1e-7f ? glm::normalize(t) : n;
+            q = prev + t * segLen;
+            for (int it = 0; it < 3; ++it) {   // settle onto the clearance shell (shallow now)
+                sd = S.sdf(q, g);
+                if (sd >= clear - 1e-5f) break;
+                q += safeNorm(g, n) * (clear - sd);
+            }
+            if (sd < clear - 1e-5f && S.sdf(prev, gp) >= clear) {
+                float lo = 0.0f, hi = 1.0f;
+                for (int it = 0; it < 8; ++it) {
+                    const float mid = 0.5f * (lo + hi);
+                    if (S.sdf(glm::mix(prev, q, mid), g) >= clear) lo = mid; else hi = mid;
+                }
+                q = glm::mix(prev, q, lo);
+            }
+            p = q;
+        }
     }
-    if (glm::length(q - prev) <= 1.5f * segLen + 0.002f) { p = q; return; }
-    glm::vec3 gp;
-    S.sdf(prev, gp);
-    const glm::vec3 n = safeNorm(gp, fallbackN);
-    const glm::vec3 d = p - prev;
-    glm::vec3 t = d - n * std::min(0.0f, glm::dot(d, n));
-    t = glm::length(t) > 1e-7f ? glm::normalize(t) : n;
-    q = prev + t * segLen;
-    for (int it = 0; it < 3; ++it) {   // settle onto the clearance shell (shallow now)
-        sd = S.sdf(q, g);
-        if (sd >= clear - 1e-5f) break;
-        q += safeNorm(g, n) * (clear - sd);
-    }
-    p = q;
+    collidePointExact(S, prev, p, clear, fallbackN);
 }
 
 // push points (except the root) out of the surface
@@ -862,6 +924,7 @@ inline std::vector<GuideCurve> guidesFromGroom(const Groom& g, const GroomSurfac
         GuideCurve gc;
         gc.cv = resampleByArc(c, std::max(2, cvCount));
         gc.n = S.normalAt(gc.cv[0]);
+        if (S.sdf) collideCurve(S, gc.cv, 0.0012f);
         out.push_back(gc);
     }
     return out;
@@ -1138,19 +1201,40 @@ inline std::vector<Root> sampleRoots(const GroomSurface& S, const GroomDescripti
         const float mMax = std::max(m0, std::max(m1, m2));   // the mask's maximum over the triangle is at a vertex
         const bool varies = mMax - std::min(m0, std::min(m1, m2)) > 1e-4f;
         double r1 = 0.0, r2 = 0.0;
-        if (!varies) { r1 = std::sqrt(ud(rng)); r2 = ud(rng); }
-        else {   // a sliver of a coarse triangle may hold the whole band: past the try budget, the best position drawn
-            float best = -1.0f;
-            for (int tries = 0; tries < 256; ++tries) {
-                const double a = std::sqrt(ud(rng)), b = ud(rng);
-                const float mx = maskInTri(S, D, t, float(1 - a), float(a * (1 - b)), float(a * b));
-                if (mx > best) { best = mx; r1 = a; r2 = b; }
-                if (ud(rng) * mMax <= mx) { r1 = a; r2 = b; break; }
+        float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f;
+        glm::vec3 p(0.0f), nn(0.0f, 1.0f, 0.0f);
+        bool skipRoot = false;
+        const bool rejectAuricle = (D.kind == DescKind::Scalp && bool(S.onAuricle));
+        for (int aurTry = 0; aurTry < (rejectAuricle ? 16 : 1); ++aurTry) {
+            if (!varies) { r1 = std::sqrt(ud(rng)); r2 = ud(rng); }
+            else {   // a sliver of a coarse triangle may hold the whole band: past the try budget, the best position drawn
+                float best = -1.0f;
+                for (int tries = 0; tries < 256; ++tries) {
+                    const double a = std::sqrt(ud(rng)), b = ud(rng);
+                    const float mx = maskInTri(S, D, t, float(1 - a), float(a * (1 - b)), float(a * b));
+                    if (mx > best) { best = mx; r1 = a; r2 = b; }
+                    if (ud(rng) * mMax <= mx) { r1 = a; r2 = b; break; }
+                }
+            }
+            w0 = float(1 - r1); w1 = float(r1 * (1 - r2)); w2 = float(r1 * r2);
+            p = S.V[t.x] * w0 + S.V[t.y] * w1 + S.V[t.z] * w2;
+            if (!rejectAuricle || !S.onAuricle(p, 0.0005f)) break;
+            if (aurTry == 15) skipRoot = true;
+        }
+        if (skipRoot) continue;
+        nn = safeNorm(S.N[t.x] * w0 + S.N[t.y] * w1 + S.N[t.z] * w2, glm::vec3(0, 1, 0));
+        if (D.kind == DescKind::Scalp && S.sdfExact) {
+            const glm::vec3 p0 = p;
+            p += nn * 0.0004f;
+            glm::vec3 g;
+            const float sd = S.sdfExact(p, g);
+            if (sd < 0.0002f) {
+                p += safeNorm(g, nn) * (0.0003f - sd);
+                const glm::vec3 d = p - p0;
+                const float dl = glm::length(d);
+                if (dl > 0.0008f) p = p0 + d * (0.0008f / dl);
             }
         }
-        const float w0 = float(1 - r1), w1 = float(r1 * (1 - r2)), w2 = float(r1 * r2);
-        const glm::vec3 p = S.V[t.x] * w0 + S.V[t.y] * w1 + S.V[t.z] * w2;
-        const glm::vec3 nn = safeNorm(S.N[t.x] * w0 + S.N[t.y] * w1 + S.N[t.z] * w2, glm::vec3(0, 1, 0));
         int region = 0;
         if (!D.region.empty() && D.region.size() == S.V.size()) {
             const uint32_t v = (w0 >= w1 && w0 >= w2) ? t.x : (w1 >= w2 ? t.y : t.z);
@@ -1522,7 +1606,9 @@ inline void buildManualScalpBase(const GroomSurface& S, const ManualGroomDoc& do
     for (size_t t = 0; t < S.T.size(); ++t) {
         if (!S.triScalp[t]) continue;
         const glm::uvec3 tr = S.T[t];
-        if (std::max(sd[tr.x], std::max(sd[tr.y], sd[tr.z])) < -0.010f) continue;
+        if (std::max(sd[tr.x], std::max(sd[tr.y], sd[tr.z])) < -0.002f) continue;
+        if (S.onAuricle && (S.onAuricle(S.V[tr.x], 0.0012f) || S.onAuricle(S.V[tr.y], 0.0012f) || S.onAuricle(S.V[tr.z], 0.0012f))) continue;
+        if (S.earAux.size() == nV && (S.earAux[tr.x] + S.earAux[tr.y] + S.earAux[tr.z]) / 3.0f < 0.08f) continue;
         for (int c = 0; c < 3; ++c) {
             const uint32_t v = tr[c];
             if (remap[v] < 0) {
@@ -1557,8 +1643,27 @@ inline void buildManualScalpBase(const GroomSurface& S, const ManualGroomDoc& do
 }
 
 // Interpolate, modify, collide and assemble every visible description into one Groom.
-inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGroomDoc& doc) {
+inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualGroomDoc& doc) {
     using namespace manual_detail;
+    // a description with a hairline / nape offset (a converted style): the natural hairline signed distance is recomputed
+    // with that offset (continuous, interpolated per barycentric point), instead of freezing it into a painted mask
+    GroomSurface Soff;
+    const GroomSurface* Sp = &Sin;
+    for (const auto& Dh : doc.descs) {
+        if (!Dh.visible || Dh.kind != DescKind::Scalp) continue;
+        if (Sin.scalpDist && Sin.hairSd.size() == Sin.V.size() && (std::abs(Dh.hairlineOffsetMm) > 0.01f || std::abs(Dh.napeOffsetMm) > 0.01f)) {
+            Soff = Sin;
+            const float hl = Dh.hairlineOffsetMm * 1e-3f, np = Dh.napeOffsetMm * 1e-3f;
+            #pragma omp parallel for schedule(static)
+            for (int i = 0; i < int(Soff.V.size()); ++i) {
+                Soff.hairSd[size_t(i)] = Sin.scalpDist(Soff.V[size_t(i)], Soff.N[size_t(i)], hl, np);
+                Soff.hairPrior[size_t(i)] = hairPriorFromSd(Soff.hairSd[size_t(i)]);
+            }
+            Sp = &Soff;
+        }
+        break;
+    }
+    const GroomSurface& S = *Sp;
     const auto t0 = std::chrono::steady_clock::now();
     ManualBuildResult R;
     Groom& out = R.groom;
@@ -1759,22 +1864,73 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
                 }
             }
         }
-        // collide
+        // collide & clear outer ear pinna
         const float clearBase = D.kind == DescKind::Scalp ? 0.0004f : 0.0001f;
         const float clearRise = D.kind == DescKind::Scalp ? 0.0012f : 0.0002f;
+        const bool checkEar = D.kind == DescKind::Scalp && (bool(S.segEntersEarPinna) || bool(S.onAuricle));
+        std::vector<uint8_t> dropStrand(nS, 0);
         #pragma omp parallel for schedule(static)
         for (int i = 0; i < int(nS); ++i) {
             auto& s = o.strands[size_t(i)];
+            const glm::vec3 rootN = o.roots[size_t(i)].n;
             glm::vec3 prevOrig = s.empty() ? glm::vec3(0.0f) : s[0];
             for (size_t k = 1; k < s.size(); ++k) {
                 const float u = float(k) / float(s.size() - 1);
                 const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
                 const glm::vec3 orig = s[k];
-                collidePoint(S, s[k - 1], s[k], glm::length(orig - prevOrig), clear, o.roots[size_t(i)].n);
+                collidePoint(S, s[k - 1], s[k], glm::length(orig - prevOrig), clear, rootN);
                 prevOrig = orig;
             }
+            if (checkEar && s.size() >= 2) {
+                bool hitsEar = false;
+                for (size_t k = 1; k < s.size() && !hitsEar; ++k) {
+                    if (S.onAuricle && S.onAuricle(s[k], 0.003f)) hitsEar = true;
+                    else if (S.segEntersEarPinna && S.segEntersEarPinna(s[k - 1], s[k])) hitsEar = true;
+                }
+                if (hitsEar) {
+                    if (S.clearOuterEar) S.clearOuterEar(s);
+                    for (size_t k = 1; k < s.size(); ++k) {
+                        const float u = float(k) / float(s.size() - 1);
+                        const float clear = clearBase + clearRise * std::min(1.0f, u * 4.0f);
+                        if (S.onAuricle && S.onAuricle(s[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(s[k], 0.0045f);
+                        collidePointExact(S, s[k - 1], s[k], clear, rootN);
+                    }
+                    // Residual strands rooted directly on the ear crease: trim before the crossing
+                    for (size_t k = 1; k < s.size(); ++k) {
+                        const bool bad = (S.segEntersEarPinna && S.segEntersEarPinna(s[k - 1], s[k])) ||
+                                         (S.onAuricle && S.onAuricle(s[k], 0.003f)) ||
+                                         glm::length(s[k] - s[k - 1]) > 0.022f;
+                        if (bad) {
+                            if (k < 2) dropStrand[size_t(i)] = 1;
+                            else s.resize(k);
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        st.strands = int(nS);
+        if (checkEar && std::find(dropStrand.begin(), dropStrand.end(), uint8_t(1)) != dropStrand.end()) {
+            std::vector<std::vector<glm::vec3>> s2;
+            std::vector<Root> r2;
+            std::vector<int> d2;
+            std::vector<float> w2;
+            std::vector<uint8_t> v2;
+            std::vector<StrandExprInfo> e2;
+            s2.reserve(nS); r2.reserve(nS); d2.reserve(nS); w2.reserve(nS); v2.reserve(nS);
+            if (!o.exprInfo.empty()) e2.reserve(nS);
+            for (size_t i = 0; i < nS; ++i) {
+                if (dropStrand[i]) continue;
+                s2.push_back(std::move(o.strands[i]));
+                r2.push_back(o.roots[i]);
+                d2.push_back(o.strandDriver[i]);
+                w2.push_back(o.widthK[i]);
+                v2.push_back(o.vellus[i]);
+                if (!o.exprInfo.empty()) e2.push_back(o.exprInfo[i]);
+            }
+            o.strands.swap(s2); o.roots.swap(r2); o.strandDriver.swap(d2); o.widthK.swap(w2); o.vellus.swap(v2);
+            if (!o.exprInfo.empty()) o.exprInfo.swap(e2);
+        }
+        st.strands = int(o.strands.size());
         st.requested = D.area == GenArea::AlongGuides ? std::max(1, int(std::lround(D.density * area)))
                                                       : int(std::lround(double(D.density) * double(area)));
         st.drivers = int(drv.size());
@@ -1787,7 +1943,45 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         out.stats.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return R;
     }
-    // ---- guides (drivers)
+    // ---- guides (drivers): clear outer ear without changing point count M
+    for (int g = 0; g < nG; ++g) {
+        const GroomDescription& D = doc.descs[size_t(R.binding.driverDesc[size_t(g)])];
+        if (D.kind != DescKind::Scalp || (!S.segEntersEarPinna && !S.onAuricle)) continue;
+        auto& dc = driverCurves[size_t(g)];
+        bool hitsEar = false;
+        for (size_t k = 1; k < dc.size() && !hitsEar; ++k) {
+            if (S.onAuricle && S.onAuricle(dc[k], 0.003f)) hitsEar = true;
+            else if (S.segEntersEarPinna && S.segEntersEarPinna(dc[k - 1], dc[k])) hitsEar = true;
+        }
+        if (!hitsEar) continue;
+        const std::vector<float> origSeg = segLengths(dc);
+        if (S.clearOuterEar) S.clearOuterEar(dc);
+        const float clr = driverClearanceM(D.kind);
+        for (size_t k = 1; k < dc.size(); ++k) {
+            if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
+            collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
+        }
+        // Preserve smooth curvature and bounded segment lengths after ear clearance
+        for (int it = 0; it < 4; ++it) {
+            std::vector<glm::vec3> tmp = dc;
+            for (size_t k = 1; k + 1 < dc.size(); ++k)
+                dc[k] = 0.5f * tmp[k] + 0.25f * (tmp[k - 1] + tmp[k + 1]);
+            restoreLengths(dc, origSeg);
+            for (size_t k = 1; k < dc.size(); ++k) {
+                if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
+                collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
+            }
+        }
+        restoreLengths(dc, origSeg);
+        for (size_t k = 1; k < dc.size(); ++k) {
+            collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
+            if (glm::length(dc[k] - dc[k - 1]) < 1e-5f) {
+                const glm::vec3 dir = k >= 2 ? safeNorm(dc[k - 1] - dc[k - 2], R.binding.driverN[size_t(g)])
+                                             : safeNorm(R.binding.driverN[size_t(g)]);
+                dc[k] = dc[k - 1] + dir * std::max(1e-4f, origSeg[k - 1]);
+            }
+        }
+    }
     out.guideRest.resize(size_t(nG) * M);
     out.guideRestFrame.resize(size_t(nG) * M);
     out.guideGroup.assign(size_t(nG), 0);
@@ -1815,6 +2009,13 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
         #pragma omp parallel for schedule(dynamic, 512)
         for (int i = 0; i < int(o.strands.size()); ++i) {
             auto& sp = o.strands[size_t(i)];
+            {   // collision bisection can park a point exactly on its predecessor: drop zero-length segments
+                std::vector<glm::vec3> dd;
+                dd.reserve(sp.size());
+                for (const auto& q : sp)
+                    if (dd.empty() || glm::length(q - dd.back()) >= 1e-5f) dd.push_back(q);
+                if (dd.size() >= 2 && dd.size() < sp.size()) sp.swap(dd);
+            }
             if (sp.size() <= 5) continue;
             std::vector<int> keep;
             simplifyDP(sp, 0.00030f, keep, 0.018f);
@@ -1822,7 +2023,17 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
             std::vector<glm::vec3> r;
             r.reserve(keep.size());
             for (int k : keep) r.push_back(sp[size_t(k)]);
-            sp.swap(r);
+            bool chordBad = false;
+            if (S.sdfExact || S.segEntersEarPinna) {
+                for (size_t k = 1; k < r.size() && !chordBad; ++k) {
+                    if (S.segEntersEarPinna && S.segEntersEarPinna(r[k - 1], r[k])) chordBad = true;
+                    else if (S.sdfExact) {
+                        glm::vec3 g;
+                        if (S.sdfExact(0.5f * (r[k - 1] + r[k]), g) < -0.0002f) chordBad = true;
+                    }
+                }
+            }
+            if (!chordBad) sp.swap(r);
         }
     }
 
@@ -1938,23 +2149,28 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& S, const ManualGro
     out.hiSigma = hiSig;
     out.tipLighten = doc.tipLighten;
 
-    // ---- audit: render points inside the surface, root clearance
-    int pen = 0;
+    // ---- audit: render points inside the surface, ear pinna crossings, root clearance
+    const auto& auditSdf = S.sdfExact ? S.sdfExact : S.sdf;
+    int pen = 0, earOcc = 0;
     float minRoot = 1e9f;
-    #pragma omp parallel for reduction(+:pen) schedule(static)
+    #pragma omp parallel for reduction(+:pen,earOcc) schedule(static)
     for (int s = 0; s < int(out.strandFirst.size()); ++s) {
-        for (uint32_t k = 1; k < out.strandCount[size_t(s)]; ++k) {
-            const size_t pi = out.strandFirst[size_t(s)] + k;
-            if (out.u[pi] < 0.02f) continue;
-            glm::vec3 g;
-            if (S.sdf(out.pos[pi], g) < -0.0005f) pen++;
+        const uint32_t f0 = out.strandFirst[size_t(s)], cnt = out.strandCount[size_t(s)];
+        for (uint32_t k = 1; k < cnt; ++k) {
+            const size_t pi = f0 + k;
+            if (out.u[pi] >= 0.02f) {
+                glm::vec3 g;
+                if (auditSdf(out.pos[pi], g) < -0.0005f) pen++;
+            }
+            if (S.segEntersEarPinna && S.segEntersEarPinna(out.pos[pi - 1], out.pos[pi])) earOcc++;
         }
     }
     for (size_t s = 0; s < out.strandFirst.size(); ++s) {
         glm::vec3 g;
-        minRoot = std::min(minRoot, S.sdf(out.pos[out.strandFirst[s]], g));
+        minRoot = std::min(minRoot, auditSdf(out.pos[out.strandFirst[s]], g));
     }
     out.stats.penetratingPoints = pen;
+    out.stats.earPinnaOccludingPts = earOcc;
     out.stats.minRootClearanceMm = out.strandFirst.empty() ? 0.0f : minRoot * 1000.0f;
     out.stats.strands = int(out.strandFirst.size());
     out.stats.guides = nG;
@@ -2166,7 +2382,7 @@ inline nlohmann::json descToJson(const GroomDescription& d, bool withMaps = true
     nlohmann::json j = {{"name", d.name}, {"collection", d.collection}, {"kind", descKindName(d.kind)}, {"visible", d.visible},
                         {"area", genAreaName(d.area)}, {"density", d.density}, {"near_radius_mm", d.nearRadiusMm}, {"seed", d.seed},
                         {"max_strands", d.maxStrands}, {"cv_count", d.cvCount}, {"length_scale", d.lengthScale}, {"width_mm", d.widthMm},
-                        {"width_ramp", rampToJson(d.widthRamp)}, {"volume_mm", d.volumeMm},
+                        {"width_ramp", rampToJson(d.widthRamp)}, {"volume_mm", d.volumeMm}, {"hairline_offset_mm", d.hairlineOffsetMm}, {"nape_offset_mm", d.napeOffsetMm},
                         {"hairline_softness", d.hairlineSoftness}, {"stiffness", d.stiffness}, {"simulate", d.simulate},
                         {"eumelanin", d.eumelanin}, {"pheomelanin", d.pheomelanin}, {"pigment_variation", d.pigmentVariation},
                         {"highlight_fraction", d.highlightFraction}, {"highlight_eumelanin", d.highlightEumelanin},
@@ -2213,6 +2429,8 @@ inline bool descFromJson(const nlohmann::json& j, GroomDescription& d, std::stri
         if (j.contains("width_ramp")) rampFromJson(j["width_ramp"], d.widthRamp);
         d.volumeMm = j.value("volume_mm", 0.0f);                 // documents before these fields: unchanged look
         d.hairlineSoftness = j.value("hairline_softness", 0.0f);
+        d.hairlineOffsetMm = j.value("hairline_offset_mm", 0.0f);
+        d.napeOffsetMm = j.value("nape_offset_mm", 0.0f);
         d.stiffness = j.value("stiffness", d.stiffness);
         d.simulate = j.value("simulate", d.simulate);
         d.eumelanin = j.value("eumelanin", d.eumelanin);

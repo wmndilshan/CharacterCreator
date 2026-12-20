@@ -786,6 +786,87 @@ int main() {
         CHECK(std::abs(r.eval(0.25f) - 0.5f) < 1e-6f && std::abs(r.eval(0.75f) - 0.5f) < 1e-6f && r.eval(-1.0f) == 0.0f, "ramp");
     }
 
+    // ---- manual conversion safety: guide resampling clearance, auricle exclusion, exact SDF root offset, DP chord check
+    {
+        // guidesFromGroom resamples and keeps every CV outside the SDF
+        fbh::Groom src;
+        src.M = 12;
+        src.guideGroup.push_back(0);
+        for (int k = 0; k < src.M; ++k) {
+            const float th = 0.3f + 0.14f * float(k);
+            // Chord slightly dips inside sphere radius kR when resampled straight
+            const float rad = (k == 0 || k == src.M - 1) ? kR + 0.0005f : kR + 0.0001f;
+            src.guideRest.push_back(glm::vec3(rad * std::sin(th), rad * std::cos(th), 0.0f));
+        }
+        const auto resampled = fbh::guidesFromGroom(src, S, 0.02f, 5);
+        CHECK(resampled.size() == 1 && resampled[0].cv.size() == 5, "guidesFromGroom count");
+        float minCvSd = 1e9f;
+        for (size_t k = 1; k < resampled[0].cv.size(); ++k) {
+            glm::vec3 g;
+            minCvSd = std::min(minCvSd, S.sdf(resampled[0].cv[k], g));
+        }
+        CHECK(minCvSd >= 0.0010f, "guidesFromGroom keeps resampled CVs clear (min %.3f mm)", minCvSd * 1000.0f);
+
+        // exact SDF root offset & auricle exclusion
+        fbh::GroomSurface Se = S;
+        Se.sdfExact = Se.sdf;
+        const glm::vec3 aurC(kR, 0.02f, 0.0f);
+        Se.onAuricle = [aurC](const glm::vec3& p, float pad) { return glm::length(p - aurC) < 0.025f + pad; };
+        Se.segEntersEarPinna = [aurC](const glm::vec3& a, const glm::vec3& b) {
+            for (float t : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f})
+                if (glm::length(glm::mix(a, b, t) - aurC) < 0.020f) return true;
+            return false;
+        };
+        auto Re = fbh::buildManualGroom(Se, doc);
+        int aurRoots = 0, earCross = 0;
+        float minRootE = 1e9f;
+        for (size_t s = 0; s < Re.groom.strandFirst.size(); ++s) {
+            const uint32_t f = Re.groom.strandFirst[s], cnt = Re.groom.strandCount[s];
+            const glm::vec3 root = Re.groom.pos[f];
+            if (Se.onAuricle(root, 0.0f)) ++aurRoots;
+            glm::vec3 g;
+            minRootE = std::min(minRootE, Se.sdfExact(root, g));
+            for (uint32_t k = 1; k < cnt; ++k)
+                if (Se.segEntersEarPinna(Re.groom.pos[f + k - 1], Re.groom.pos[f + k])) ++earCross;
+        }
+        CHECK(aurRoots == 0, "no scalp roots placed on auricle (%d)", aurRoots);
+        CHECK(earCross == 0, "no strands cross outer ear pinna (%d)", earCross);
+        CHECK(minRootE >= 0.0002f, "exact root clearance >= 0.2 mm (%.3f mm)", minRootE * 1000.0f);
+        CHECK(Re.groom.stats.penetratingPoints == 0 && Re.groom.stats.earPinnaOccludingPts == 0,
+              "exact audit reports zero pen/ear (%d/%d)", Re.groom.stats.penetratingPoints, Re.groom.stats.earPinnaOccludingPts);
+
+        // hairline offset round trip and zero-length freedom
+        {
+            fbh::ManualGroomDoc od = doc;
+            od.descs[0].hairlineOffsetMm = -10.0f;
+            od.descs[0].napeOffsetMm = 3.0f;
+            fbh::ManualGroomDoc back;
+            std::string e3;
+            CHECK(fbh::docFromJson(nlohmann::json::parse(fbh::docToJson(od).dump()), back, e3) &&
+                  std::abs(back.descs[0].hairlineOffsetMm + 10.0f) < 1e-5f && std::abs(back.descs[0].napeOffsetMm - 3.0f) < 1e-5f &&
+                  back.descs[0].mask.empty(), "hairline offset json round trip (%s)", e3.c_str());
+            int zero = 0;
+            for (size_t s = 0; s < Re.groom.strandFirst.size(); ++s)
+                for (uint32_t k = 1; k < Re.groom.strandCount[s]; ++k)
+                    if (glm::length(Re.groom.pos[Re.groom.strandFirst[s] + k] - Re.groom.pos[Re.groom.strandFirst[s] + k - 1]) == 0.0f) ++zero;
+            CHECK(zero == 0, "no zero-length strand segments (%d)", zero);
+        }
+
+        // concave-crease bisection fallback when gradient cannot clear inside one step
+        {
+            fbh::GroomSurface Sc = S;
+            Sc.sdf = [](const glm::vec3& p, glm::vec3& g) {
+                g = glm::vec3(0.0f, 1.0f, 0.0f);
+                return p.y > 0.0f ? p.y : -0.005f;   // discontinuous wall at y=0
+            };
+            Sc.sdfExact = Sc.sdf;
+            glm::vec3 prev(0.0f, 0.003f, 0.0f), cur(0.0f, -0.002f, 0.0f);
+            fbh::collidePointExact(Sc, prev, cur, 0.0012f, glm::vec3(0, 1, 0));
+            glm::vec3 gg;
+            CHECK(Sc.sdfExact(cur, gg) >= 0.0010f, "concave bisection clears point (%.3f mm)", Sc.sdfExact(cur, gg) * 1000.0f);
+        }
+    }
+
     if (gFails) { std::printf("manual_groom_test: FAILED (%d failure(s))\n", gFails); return 1; }
     std::printf("manual_groom_test: OK\n");
     return 0;

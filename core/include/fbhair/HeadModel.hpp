@@ -229,6 +229,14 @@ public:
             bvhBest = float(d);
             bvhGrad = toGlm(g);
         }
+        if (bvhBest < -0.004f && !unionVol.empty()) {
+            // Thin pinched ear helices can flip the BVH pseudo-normal sign in open air;
+            // verify against the topologically flooded union SDF and ray parity before reporting inside.
+            if (sdf(p) > 0.006f && !parityInside(p)) {
+                bvhBest = -bvhBest;
+                bvhGrad = -bvhGrad;
+            }
+        }
         float unionBest = bvhBest;
         glm::vec3 unionGrad = bvhGrad;
         if (bodyBest < unionBest) { unionBest = bodyBest; unionGrad = bodyGrad; }
@@ -997,18 +1005,19 @@ private:
         const float thr = 0.006f;
         const float yWall = meshBottomY + 0.03f;
         std::vector<uint8_t> out(size_t(N) * N * N, 0);
-        if (reuseRefFlood_ && refOutside_.size() == out.size()) {
-            const glm::vec3 rstep = (refMax_ - refMin_) / float(N - 1);
-            for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
-                glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
-                glm::ivec3 r = glm::clamp(glm::ivec3(glm::round((pw - refMin_) / rstep)), glm::ivec3(0), glm::ivec3(N - 1));
-                out[vid(x, y, z)] = refOutside_[vid(r.x, r.y, r.z)];
-            }
-        } else {
+        const bool haveRef = reuseRefFlood_ && refOutside_.size() == out.size();
+        const glm::vec3 rstep = haveRef ? (refMax_ - refMin_) / float(N - 1) : glm::vec3(1.0f);
         std::vector<int> q;
         auto passable = [&](int x, int y, int z) {
-            float py = unionMin.y + float(y) * step.y;
-            return py > yWall && std::abs(unionVol[vid(x, y, z)].w) >= thr;
+            const glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
+            if (pw.y <= yWall || std::abs(unionVol[vid(x, y, z)].w) < thr) return false;
+            // On rig-deformed heads an open mouth would let the flood leak into the oral interior;
+            // reuse the neutral head's labelling only as a barrier inside the lower-anterior oral box.
+            if (haveRef && pw.y < C.y - 0.015f && pw.y > chinY - 0.01f && pw.z > C.z - 0.01f && std::abs(pw.x - C.x) < 0.055f) {
+                glm::ivec3 r = glm::clamp(glm::ivec3(glm::round((pw - refMin_) / rstep)), glm::ivec3(0), glm::ivec3(N - 1));
+                if (refOutside_[vid(r.x, r.y, r.z)] == 0) return false;
+            }
+            return true;
         };
         for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
             bool face = (x == 0 || x == N - 1 || z == 0 || z == N - 1 || y == N - 1);
@@ -1025,8 +1034,7 @@ private:
                 out[k] = 1; q.push_back(int(k));
             }
         }
-        refOutside_ = out; refMin_ = unionMin; refMax_ = unionMax;
-        }
+        if (!haveRef) { refOutside_ = out; refMin_ = unionMin; refMax_ = unionMax; }
         unionFlipped = 0;
         for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
             size_t k = vid(x, y, z);

@@ -261,7 +261,7 @@ fbh::GroomDescription descFromStyle(const fbh::StyleSpec& sp) {
     d.highlightFraction = sp.highlightFraction;
     d.highlightEumelanin = sp.highlightEumelanin;
     d.highlightPheomelanin = sp.highlightPheomelanin;
-    d.volumeMm = 2.0f + 9.0f * glm::clamp(sp.rootLift, 0.0f, 1.0f) + 7.0f * glm::clamp(sp.bulk, 0.0f, 1.0f);
+    d.volumeMm = 1.5f + 2.0f * glm::clamp(sp.bulk, 0.0f, 1.0f);
     d.hairlineSoftness = 0.6f;
     d.stiffness = glm::clamp(0.35f + sp.stiffnessCm / 40.0f, 0.3f, 0.9f);
     // the render wisp width the procedural pipeline uses on this renderer (Multi-Fiber Sheaf: one ribbon resolves
@@ -270,7 +270,7 @@ fbh::GroomDescription descFromStyle(const fbh::StyleSpec& sp) {
     auto c = fbh::makeModifier(fbh::ModType::Clump, "Clumping1");
     c.clump = glm::clamp(0.3f + 0.65f * sp.clumping, 0.0f, 1.0f);
     c.clumpDensity = glm::clamp(100.0f / std::max(9.0f, sp.clumpSizeMm * sp.clumpSizeMm), 0.2f, 8.0f);   // centres per cm²
-    c.clumpScale = fbh::Ramp{{0.0f, 1.0f}, {0.35f, 0.55f}, {1.0f, 0.25f}};
+    c.clumpScale = fbh::Ramp{{0.0f, 1.0f}, {0.10f, 1.0f}, {0.40f, 0.55f}, {1.0f, 0.25f}};
     d.modifiers.push_back(c);
     const float curl = sp.curlPattern;
     if (curl > 1.25f) {
@@ -519,6 +519,15 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
                 auto desc = descFromStyle(s.spec);
                 d.tipLighten = s.spec.tipLighten;
                 desc.guides = fbh::guidesFromGroom(s.groom(), S, spacing, 16);
+                desc.hairlineOffsetMm = s.spec.hairlineOffsetMm;
+                desc.napeOffsetMm = s.spec.napeOffsetMm;
+                if (s.spec.flow == fbh::FlowMode::Fall &&
+                    (s.spec.part == fbh::PartType::Center || s.spec.part == fbh::PartType::Side)) {
+                    const float offM = (s.spec.part == fbh::PartType::Side)
+                                     ? s.spec.partOffset * float(s.head().anat.rx) * 0.75f
+                                     : 0.0f;
+                    fbh::regionSplitX(S, desc, offM);
+                }
                 fitCurlCvCount(desc);
                 d.descs.push_back(desc);
                 doc = d;
@@ -671,7 +680,7 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
                         int inside = 0;
                         for (size_t k = 1; k < cv.size(); ++k) {
                             glm::vec3 gr;
-                            const float sd = S->sdf(cv[k], gr);
+                            const float sd = S->sdfExact ? S->sdfExact(cv[k], gr) : S->sdf(cv[k], gr);
                             minSd = std::min(minSd, sd);
                             if (sd < -0.001f) ++inside;
                             maxSeg = std::max(maxSeg, glm::length(cv[k] - cv[k - 1]));
