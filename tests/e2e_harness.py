@@ -15,6 +15,7 @@ import sys
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cc_testenv
+import safe_paths
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJ = ROOT   # the editor runs from the repository root
@@ -798,7 +799,10 @@ WORKFLOWS = {"1_character": wf_character, "2_hair": wf_hair, "2b_hair_catalog": 
 
 def main():
     sel = sys.argv[1:] or list(WORKFLOWS)
-    os.makedirs(OUT, exist_ok=True)
+    unknown = [n for n in sel if n not in WORKFLOWS]
+    if unknown:
+        raise SystemExit(f"unknown workflow(s) {unknown}; choose from {list(WORKFLOWS)}")
+    os.makedirs(safe_paths.validate_output_dir(OUT), exist_ok=True)
     resf = os.path.join(OUT, "e2e_harness.json")
     res = json.load(open(resf)) if os.path.exists(resf) else {}
     for name in sel:

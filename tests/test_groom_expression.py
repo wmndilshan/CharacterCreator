@@ -11,6 +11,7 @@
 """
 import json, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import BridgeError
 
@@ -25,8 +26,8 @@ def check(name, ok, detail=None):
 
 
 def main():
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_groom_expression", default=True)
+    os.makedirs(OUT, exist_ok=True)
     p, b = launch(OUT)
     b.s.settimeout(600)
 

@@ -11,10 +11,11 @@ give it.
 """
 import json, math, os, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sdir, gender, OUT = os.path.abspath(sys.argv[1]), sys.argv[2], os.path.abspath(sys.argv[3])
+sdir = gender = OUT = None   # set by main() from the command line; importing this module does nothing
 checks = []
 
 
@@ -27,8 +28,14 @@ def dist(a, b):
     return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
 
 
-def main():
-    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
+def main(argv=None):
+    global sdir, gender, OUT
+    argv = sys.argv if argv is None else argv
+    if len(argv) < 4:
+        print(__doc__, file=sys.stderr)
+        return 2
+    sdir, gender = os.path.abspath(argv[1]), argv[2]
+    OUT = str(safe_paths.reset_output_dir(argv[3], "test_recon_integration"))   # new or this driver's own
     p, b = launch(OUT)
     b.s.settimeout(1800)
     res = {}
@@ -84,7 +91,7 @@ def main():
         b.call("studio.save_project", dir=proj, timeout_ms=120000)
         b.call("session.close")
         p.terminate(); p.wait(30)
-        os.makedirs(OUT + "_reload", exist_ok=True)
+        os.makedirs(safe_paths.validate_output_dir(OUT + "_reload"), exist_ok=True)
         p, b = launch(OUT + "_reload")
         b.s.settimeout(600)
         b.call("session.open", client="recon-integration-reload", lock_input=True)

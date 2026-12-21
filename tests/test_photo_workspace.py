@@ -10,6 +10,7 @@ import json, os, shutil, sys, time
 import numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,8 +25,8 @@ def check(name, ok, detail=None):
 
 def main():
     src = sys.argv[1]
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_photo_workspace", default=True)
+    os.makedirs(OUT, exist_ok=True)
     obs = os.path.join(OUT, "obs")
     shutil.copytree(src, obs)
     os.environ["FB_PHOTO_OBS"] = obs

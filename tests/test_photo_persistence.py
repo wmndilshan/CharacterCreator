@@ -15,6 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,8 +46,10 @@ def main():
         return 2
     source_meta = Path(sys.argv[1]).resolve()
     rig_override = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
-    out = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else ROOT / "artifacts/tests/photo_persistence"
-    shutil.rmtree(out, ignore_errors=True)
+    if len(sys.argv) > 3:            # a given directory must be new or this driver's own (tests/safe_paths.py)
+        out = safe_paths.reset_output_dir(sys.argv[3], "test_photo_persistence")
+    else:
+        out = safe_paths.reset_output_dir(ROOT / "artifacts/tests/photo_persistence", "test_photo_persistence", default=True)
     fixture = out / "input"
     fixture.mkdir(parents=True)
     for src in source_meta.parent.iterdir():

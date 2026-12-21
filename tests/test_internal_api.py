@@ -5,6 +5,7 @@ the real editor. No UI events are sent: every change is a typed command and is v
 """
 import json, os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import BridgeError
 
@@ -20,7 +21,7 @@ def check(name, ok, detail=None):
 
 def main():
     import shutil
-    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_internal_api", default=True)
     p, b = launch(OUT)
     b.s.settimeout(900)
     res = {}

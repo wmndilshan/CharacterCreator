@@ -5,13 +5,14 @@ Necklace gate (the owner's screenshot showed a shoulder-wide floating loop): not
 <= 80 mm. -> artifacts/tests/accessories/<subject>/report.json + captures
 Usage: test_accessories.py [girl|face5]
 """
-import json, os, shutil, sys, time
+import json, re, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 import cc_testenv
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SUBJ = sys.argv[1] if len(sys.argv) > 1 else "girl"
+SUBJ = sys.argv[1] if len(sys.argv) > 1 else "girl"   # a subject name, never a path (checked in main)
 OUT = os.path.join(ROOT, "artifacts/tests/accessories", SUBJ)
 checks, res = [], {}
 
@@ -22,8 +23,10 @@ def check(name, ok, detail=None):
 
 
 def main():
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", SUBJ):
+        raise SystemExit(f"invalid subject name {SUBJ!r}")
+    safe_paths.reset_output_dir(OUT, "test_accessories", default=True)
+    os.makedirs(OUT, exist_ok=True)
     extra = [] if SUBJ == "girl" else ["--obj", cc_testenv.asset("heads/face5_ohp_head.obj")]
     p, b = launch(OUT, extra)
     b.s.settimeout(600)
