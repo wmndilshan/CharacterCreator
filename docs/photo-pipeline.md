@@ -41,6 +41,7 @@ neutral identity.
 |---|---|---|
 | `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~20 s, ~1.1 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1800M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
 | `CC_IDENTITY_PRIOR_WEIGHT` | `4.0` | Multiplies the shape regulariser when a prior is used (1 lets the landmarks pull the shape 5–6 mm away from the prior and made it worse; 4 and 16 are within 0.03 mm of each other). |
+| `CC_PRIOR_YAW_GAIN` | `4.0` | Scales the prior weight by 1 + gain·sin²(head yaw), so a turned head relies more on the learned identity and less on 2D landmarks that MediaPipe guesses on the far side. Frontal photos are unchanged; 0 restores the fixed weight. Recorded as `view_weights` in `character_meta.json`. |
 | `CC_JAW_FIT=auto\|on\|off` | `auto` | Fits the FLAME jaw rotation (LBS + pose correctives) when MediaPipe's `jawOpen` ≥ 0.08, so an open mouth no longer lengthens the neutral chin. Recorded as `jaw_pose_deg` / `jaw_fit`. |
 | `CC_FRONT_PARSE=on\|off` | `off` | Runs the Photo workspace's BiSeNet parse on front-only builds (`pipeline/photo_observations.py`) so the face-outline and cranium stages run. Opt-in: on the ground-truth benchmark it increased surface error. |
 

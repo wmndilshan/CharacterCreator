@@ -92,6 +92,12 @@ held-out LPS subject, weight 4 is the best of all variants (1.172 mm vs 1.208 fo
 
 ### Real photos (12 photos of one person)
 
+> **Correction (phase 2, [identity-generalization.md](identity-generalization.md)).** The "three-quarter" crops are
+> side profiles (~90° yaw): each source sheet holds a front, two profiles and a back view. MediaPipe accepted 2 of the 10
+> profiles and the builder fitted them as frontal faces. Those two images caused the whole spread difference below.
+> On the 10 front photos alone the spread is 0.23 (legacy), 0.26 (default) and 0.28 mm (MICA), and the table below
+> should not be read as a consistency gain.
+
 | Variant | Spread (mm) | Pairwise (mm) | Distinctiveness (mm) | Distinct / spread |
 |---|---|---|---|---|
 | Legacy (prior, jaw and parse off) | 1.473 | 1.831 | 2.569 | 1.74 |
@@ -101,7 +107,7 @@ held-out LPS subject, weight 4 is the best of all variants (1.172 mm vs 1.208 fo
 - The default halves the spread between photos of the same person, but its distinctiveness also halves, so the ratio is
   unchanged. This is consistency evidence only, not proof of accuracy; the accuracy claim rests on the scan ground
   truth.
-- 8 of the 10 three-quarter crops are rejected by MediaPipe ("No human face detected") in every variant. This is a
+- 8 of the 10 profile crops (mislabelled three-quarter at the time) are rejected by MediaPipe ("No human face detected") in every variant. This is a
   limit of the existing input stage, not of this change.
 
 ## What was integrated (uncommitted at the time of writing)

@@ -4,7 +4,9 @@ Checks, with the local FLAME 2020 models (skipped, not failed, when the restrict
   * generic basis: the fitted-basis coefficients equal the prior's first N coefficients, and template + offset +
     basis @ coefficients rebuilds the prior mesh exactly (no blind copy across bases);
   * gender basis: the same exact rebuild through least squares + offset (female/male templates differ from generic);
-  * every malformed prior is rejected with a recorded reason, so the build falls back to the mean-face prior.
+  * every malformed prior is rejected with a recorded reason, so the build falls back to the mean-face prior;
+  * the yaw-scaled prior weight: 1 for a frontal head, 1 + gain at a profile, symmetric, off at gain 0, and the head
+    yaw it is driven by is read correctly from the rigid stage's rotation.
 """
 from pathlib import Path
 import json
@@ -106,6 +108,26 @@ class PriorTest(unittest.TestCase):
         (Path(self.tmp.name) / "garbage.json").write_text("{not json")
         beta, _, rep = pc.load_identity_prior(Path(self.tmp.name) / "garbage.json", vt, S, self.gen)
         self.assertIsNone(beta)
+
+
+class PriorYawGainTest(unittest.TestCase):
+    def test_frontal_is_unchanged_and_profile_is_one_plus_gain(self):
+        self.assertEqual(pc.prior_yaw_gain(0.0, 4.0), 1.0)
+        self.assertAlmostEqual(pc.prior_yaw_gain(np.pi / 2, 4.0), 5.0)
+        self.assertAlmostEqual(pc.prior_yaw_gain(np.radians(40), 4.0), 1 + 4 * np.sin(np.radians(40)) ** 2)
+
+    def test_symmetric_monotone_and_disabled(self):
+        a = [pc.prior_yaw_gain(np.radians(d), 4.0) for d in (0, 10, 20, 40, 60, 90)]
+        self.assertTrue(all(x < y for x, y in zip(a, a[1:])))
+        self.assertAlmostEqual(pc.prior_yaw_gain(np.radians(-35), 4.0), pc.prior_yaw_gain(np.radians(35), 4.0))
+        self.assertEqual(pc.prior_yaw_gain(1.0, 0.0), 1.0)
+        self.assertEqual(pc.prior_yaw_gain(float("nan"), 4.0), 1.0)
+
+    def test_yaw_read_from_the_rigid_rotation(self):
+        # the builder reads yaw as atan2(R[0, 2], R[2, 2]) from rodrigues(rotation vector), with pitch/roll present
+        for yaw in (-60, -20, 0, 35, 70):
+            R = pc.rodrigues(np.array([0.0, np.radians(yaw), 0.0])) @ pc.rodrigues(np.array([np.radians(8), 0.0, 0.0]))
+            self.assertAlmostEqual(np.degrees(np.arctan2(R[0, 2], R[2, 2])), yaw, delta=1.0)
 
 
 if __name__ == "__main__":

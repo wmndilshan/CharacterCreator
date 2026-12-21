@@ -1015,6 +1015,17 @@ W_OUTLINE = 0.35        # per row target, px; the 68 landmarks weigh ~1 each
 PRIOR_WEIGHT = float(os.environ.get("CC_IDENTITY_PRIOR_WEIGHT", "4.0"))
 PRIOR_MAX_COEFF = 8.0
 JAW_FIT_MODE = os.environ.get("CC_JAW_FIT", "auto").lower()     # auto (open-mouth photos), on, off
+# A turned head degrades the 2D landmarks (MediaPipe's contour, brows and far eye are guessed past ~30 deg) while the
+# learned identity estimate degrades far less, so the prior's weight grows with head yaw: x(1 + gain * sin^2 yaw).
+# Frontal photos are unchanged. 0 disables. See docs/research/identity-generalization.md.
+PRIOR_YAW_GAIN = float(os.environ.get("CC_PRIOR_YAW_GAIN", "4.0"))
+
+
+def prior_yaw_gain(yaw_rad: float, gain: float = PRIOR_YAW_GAIN) -> float:
+    """multiplier of the identity-prior regulariser for a head turned by yaw_rad (1 when frontal or gain <= 0)"""
+    if not np.isfinite(yaw_rad) or gain <= 0:
+        return 1.0
+    return 1.0 + gain * float(np.sin(yaw_rad) ** 2)
 JAW_OPEN_GATE = 0.08    # MediaPipe jawOpen; below it photo_lip_correction treats the mouth as closed
 JAW_MAX_RAD = 0.45      # ~26 deg, a wide-open mouth   # |coefficient| in FLAME std units; larger is not a face the shape space describes
 
@@ -1574,6 +1585,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     shape_reg = 0.022 * iod_px
     if prior_report.get("used"):
         shape_reg *= PRIOR_WEIGHT              # a learned per-subject estimate is tighter than the population prior
+    R1 = rodrigues(sol_pose.x[1:4])
+    yaw1 = float(np.arctan2(R1[0, 2], R1[2, 2]))            # head yaw from the rigid stage (rad)
+    view_weights = {"yaw_deg": float(np.degrees(yaw1)), "prior_yaw_gain": 1.0}
+    if prior_report.get("used"):
+        view_weights["prior_yaw_gain"] = prior_yaw_gain(yaw1)
+        shape_reg *= view_weights["prior_yaw_gain"]
 
     # Stage 2: Joint Pose (6) + Perspective Focal log_f (1) + Identity beta (N_PC=50) + Temp Expression psi (15)
     idx_b0 = 7
@@ -2061,6 +2078,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
         "jaw_pose_deg": float(np.degrees(jaw_rad)),
+        "view_weights": view_weights,
         "jaw_fit": {"mode": JAW_FIT_MODE, "active": bool(JAW_FIT), "mediapipe_jawOpen": jaw_open_bs, "gate": JAW_OPEN_GATE},
         "expression_evaluation": {
             "neutral": "head.obj and Neutral preset; no photo expression displacement",
