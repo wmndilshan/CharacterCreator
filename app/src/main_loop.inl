@@ -1927,7 +1927,7 @@
                         photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
-                        if (!ok) photoWorker.errMsg = "No face detected or photo build failed";
+                        if (!ok) photoWorker.errMsg = photoMetaError(metaOut, "No face detected or photo build failed");
                     });
                 };
                 ccAct.launchPhotoTo3D = [&](const std::string& fPath, const std::string& lPath, const std::string& rPath, int gMode) {
@@ -1953,7 +1953,7 @@
                         photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
-                        if (!ok) photoWorker.errMsg = "Could not detect face landmarks";
+                        if (!ok) photoWorker.errMsg = photoMetaError(metaOut, "Could not detect face landmarks");
                     });
                 };
                 ccAct.applyHairSpec = [&](const fbh::StyleSpec& sp) {

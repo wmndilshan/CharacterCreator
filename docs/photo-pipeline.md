@@ -59,7 +59,7 @@ then classifies the photo as `frontal`, `three_quarter`, `high_yaw`, `profile_le
 |---|---|---|
 | frontal / three-quarter | `--front` | fitted as before (bit-identical head) |
 | high-yaw three-quarter (rigid yaw ≥ 45°) | `--front` | fitted, with a warning |
-| side profile | `--front` | **refused**: exit 1, `character_meta.json` `{"ok": false, "code": "front_is_profile", "error": ...}` naming the slot it belongs in; the editor keeps the current character |
+| side profile | `--front` | **refused**: exit 1, `character_meta.json` `{"ok": false, "code": "front_is_profile", "error": ...}` naming the slot it belongs in; the editor keeps the current character and shows the reason |
 | no face, several faces of similar size, occluded, rotated > 45°, tiny | `--front` | refused with the matching `code` |
 | profile | its own side | used |
 | profile | the other side | used (the side fit reads the facing from the image), reported as `slot_mismatch` |

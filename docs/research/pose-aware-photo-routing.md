@@ -10,8 +10,8 @@ slots. That fixes a measured multi-view defect (+0.36 / +0.89 mm). Accepted phot
 
 This is routing and rejection, not profile reconstruction: a profile still contributes only through the existing
 side-view silhouette fit. One limitation of the real-photo evidence: the 20 real profiles come from 10 photo sheets of
-very few people. One part of the native check, the refusal message shown in the editor after an in-app build, has not
-been run (section I).
+very few people. The native editor refuses the same input through its own build path, shows the
+builder's reason and keeps the current character (section I).
 
 ## A. Failure reproduced
 
@@ -146,7 +146,7 @@ Classes:
 - **Detector refactor.** `identity_prior.scrfd_faces` returns every face. `scrfd_detect` still returns the largest,
   unchanged.
 
-**Native (compiled, kept out of this commit until the in-editor check in section I has run).** When a build fails, the editor shows the builder's `error` text instead of a generic message (also
+**Native.** When a build fails, the editor shows the builder's `error` text instead of a generic message (also
 returned by the bridge's `photo.status`), wrapped in the photo panel. The current character was already kept on
 failure, because the app adopts only an `ok: true` meta.
 
@@ -214,10 +214,13 @@ New binary, rebuilt memory-capped.
   0 log errors. Neutral front, three-quarter and profile views render, and so does PhotoMatchFLAME.
 - **Persistence.** `tests/test_photo_persistence.py` passes 13/13 on that build: PhotoMatchFLAME transitions and
   save/reload in fresh processes.
-- **Not run: refusal shown in the editor.** The script `recon_research/src/p3_native_reject.py` drives `photo.build`
-  with a profile. It checks that the status equals the builder's reason, that the head path and vertex count are
-  unchanged, and that the before/after screenshots match. The run was blocked by a permission check, because it
-  writes `artifacts/photo_builds/studio_photo`, so it remains pending.
+- **Refusal shown in the editor.** `recon_research/src/p3_native_reject.py` drives the editor's own `photo.build`
+  with a rendered left profile (ScanStore, 90°). Results:
+  - the build is refused (`front_is_profile`);
+  - the status (and `photo.status` for agents) is exactly the builder's reason: "The front photo is a left side
+    profile (estimated yaw −87 deg). … give … this one as the left profile (--left).";
+  - the head path and vertex count are unchanged;
+  - the before/after screenshots differ by a mean of 0.08 out of 255, so the character was kept.
 - **Character kept on failure.** This follows from existing, unchanged code: the app removes the meta before a
   build and adopts only `ok: true`.
 
@@ -262,7 +265,6 @@ each fails a test. Suite: 64 passed + 7 subtests (the 43 phase-2 tests unchanged
   - the identity of the person across views: different people in different slots;
   - heavy pitch (only ±15° tested);
   - in-plane roll between 28° and 45°.
-- **Native refusal display** not observed (section I).
 
 ## M. Reproduce
 
@@ -275,7 +277,7 @@ pose_inventory.py bench/pose_inventory.json --extra ...      # detectors + pose 
 pose_analyse.py / p3_classify_eval.py                        # estimator errors; class/route tables
 run_variants.py bench/runs MVQ,MVS --views front --tag p3D   # side-slot probes
 p3_regress.py                                                # bit-identity vs e49f118
-p3_native_reject.py <profile.png> <out>                      # editor refusal (pending)
+p3_native_reject.py <profile.png> <out>                      # editor refusal
 ```
 
 All heavy steps ran sequentially under `pipeline/safe_run.sh`.

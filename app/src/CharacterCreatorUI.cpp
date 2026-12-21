@@ -3814,8 +3814,10 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             ImGui::RadioButton("Male",   &ui.photoGenderMode, 2);
             ImGui::Spacing();
 
-            if (!ui.photoStatusMsg.empty()) {
-                ImGui::TextColored(ui.photoBusy ? kColWarn : kColGood, "%s", ui.photoStatusMsg.c_str());
+            if (!ui.photoStatusMsg.empty()) {   // wrapped: a refused photo's reason is a sentence or two
+                ImGui::PushStyleColor(ImGuiCol_Text, ui.photoBusy ? kColWarn : kColGood);
+                ImGui::TextWrapped("%s", ui.photoStatusMsg.c_str());
+                ImGui::PopStyleColor();
             }
             if (ui.photoBusy) ImGui::BeginDisabled();
             if (studioTabBtn(ui.photoBusy ? "Reconstructing 3D Human..." : "Generate 3D Human", true, ImVec2(180.0f, 28.0f), ctx.fontSemibold)) {

@@ -3033,6 +3033,20 @@ int main(int argc, char** argv) {
         }
         return metaOk;
     };
+    // why a photo build was refused or failed: the builder writes {"ok": false, "error": ...} (e.g. a profile given as
+    // the front photo); the current character is kept either way, only this message tells the user what to change
+    auto photoMetaError = [](const std::string& metaPath, const std::string& fallback) -> std::string {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) {
+                nlohmann::json jm = nlohmann::json::parse(mf);
+                if (!jm.value("ok", false) && jm.contains("error") && jm["error"].is_string() && !jm["error"].get<std::string>().empty())
+                    return jm["error"].get<std::string>();
+            }
+        } catch (...) {
+        }
+        return fallback;
+    };
     if (useFBH) {
         std::string ferr;
         fbhStudio.settings.targetStrands = cfg.fbhStrands;
