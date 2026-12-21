@@ -1913,6 +1913,7 @@
                     photoWorker.detectOnly = false;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
+                    photoWorker.profileMsg.clear();
                     ccUi.photoBusy = true;
                     ccUi.photoStatusMsg = lmkJsonPath.empty()
                         ? "Reconstructing 3D head & UV skin from photo..."
@@ -1928,6 +1929,7 @@
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
                         if (!ok) photoWorker.errMsg = photoMetaError(metaOut, "No face detected or photo build failed");
+                        else photoWorker.profileMsg = photoMetaProfiles(metaOut);
                     });
                 };
                 ccAct.launchPhotoTo3D = [&](const std::string& fPath, const std::string& lPath, const std::string& rPath, int gMode) {
@@ -2033,7 +2035,7 @@
                     bool loadNow = false;
                     bool detectOnlyNow = false;
                     bool okNow = false;
-                    std::string metaNow, errNow;
+                    std::string metaNow, errNow, profNow;
                     {
                         std::lock_guard<std::mutex> lk(photoWorker.mtx);
                         if (photoWorker.completed) {
@@ -2043,6 +2045,7 @@
                             okNow = photoWorker.ok;
                             metaNow = photoWorker.metaPath;
                             errNow = photoWorker.errMsg;
+                            profNow = photoWorker.profileMsg;
                         }
                     }
                     if (loadNow) {
@@ -2075,7 +2078,8 @@
                         } else if (okNow && loadPhotoMetaResult(metaNow)) {
                             syncUiPhotoFields();
                             ccUi.showPhotoModal = false;
-                            ccUi.photoStatusMsg = "3D Human built from photo!";
+                            ccUi.photoStatusMsg = profNow.empty() ? std::string("3D Human built from photo!")
+                                                                  : "3D Human built from photo! " + profNow;
                             std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "Built 3D human from photo");
                             ccUi.toastTimer = 3.0f;
                         } else {

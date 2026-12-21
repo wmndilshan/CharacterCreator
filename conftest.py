@@ -20,6 +20,7 @@ PYTEST_MODULES = frozenset({
     "test_photo_observations.py",
     "test_photo_orbit.py",
     "test_photo_view.py",
+    "test_profile_gate.py",
     "test_reconstruction_fit.py",
     "test_test_safety.py",
 })

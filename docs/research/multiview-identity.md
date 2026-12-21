@@ -18,12 +18,25 @@ All measurements come from the local research bench (`recon_research/`, not in g
 **What does not.** On real detector output the extra views do not measurably improve the 3D face:
 - Held-out change: **+0.000 mm** at ±40° (95 % CI −0.014 to +0.018) and **−0.009 mm** at ±20° (CI −0.021 to −0.001),
   against errors of 1.2–3.6 mm.
-- Larger weights make 4 of 7 subjects worse, by up to +0.74 mm.
+- Larger weights make 3 of 7 subjects worse, by up to +0.29 mm (corrected 2026-12-22, see the note below).
 
 The cause is measured (section B): MediaPipe's landmarks on a turned face are not consistent with its landmarks on the
 frontal face. The drift is different for each subject, so no fixed correction can remove it. The path therefore ships
 opt-in, at a weight frozen on development subjects that never made a subject worse by more than 0.033 mm. It does not
 change front-only builds, which stay byte-identical (section H).
+
+> **Correction (2026-12-22, phase 5).** Eight phase-4 builds had silently run without the MICA identity prior: the
+> builder's automatic prior falls back to none when free memory is short. The affected builds are:
+> - LPS: C, D and D-contour-none at λ1;
+> - E (`p4F`): LPS, Keller, Washington (plaster) and Lincoln (Volk);
+> - one ScanStore bug probe that this report does not use.
+>
+> They were rebuilt with the prior they should have had. MICA is deterministic, so the cached prior gives byte-identical
+> builds. The phase-4 code path is reproduced with `CC_PROFILE_GATE=off`, tags `p4Cv`, `p4Dv`, `p4Dncv` and `p4Fv`.
+> Sections G1 and G4 and the summary now carry the corrected values; the old values were wrong. The conclusions do
+> not change: the extra views stay opt-in research, and the shipped λ = 0.25 rests on valid runs. The rebuilt LPS E
+> build includes phase 5's `photo_points` fix; the phase-4 code crashed on that profile. The research harness now
+> refuses any build without its prior. Details: [profile-gate.md](profile-gate.md).
 
 ## A. Starting point
 
@@ -146,9 +159,9 @@ change against variant A on the same subject.
 
 | Configuration | ScanStore (A 0.982) | LPS (A 1.308) |
 |---|---|---|
-| C ±40 λ1, no visibility | 1.173 | 2.121 |
-| D ±40 λ1 | 1.124 | 2.044 |
-| D ±40 λ1, contour none | 1.149 | 2.197 |
+| C ±40 λ1, no visibility | 1.173 | 1.245 |
+| D ±40 λ1 | 1.124 | 1.249 |
+| D ±40 λ1, contour none | 1.149 | 1.258 |
 | D ±40 λ0.5 | 1.001 | 1.157 |
 | D ±40 λ0.5, inner landmarks only | 1.003 | 1.260 |
 | **F: D ±40 λ0.25** | **0.981** | **1.249** |
@@ -156,8 +169,8 @@ change against variant A on the same subject.
 | D ±20 λ0.25 | 0.986 | 1.276 |
 | D +40 only λ0.25 | 0.983 | 1.289 |
 
-- Visibility (D vs C) helps: −0.05 / −0.08 mm.
-- The weight dominates. At λ = 1 the extra views hurt (+0.14 / +0.74 mm). At λ = 0.25 they help LPS by 0.06 mm and
+- Visibility (D vs C) helps ScanStore by 0.05 mm and leaves LPS unchanged (+0.004 mm).
+- The weight dominates. At λ = 1 the extra views hurt ScanStore (+0.14 mm) and help LPS (−0.06 mm). At λ = 0.25 they help LPS by 0.06 mm and
   leave ScanStore unchanged.
 - No setting helped both development subjects by more than a few hundredths of a mm without hurting at another yaw.
   λ = 0.25 was chosen because it was never worse than +0.004 mm on development.
@@ -210,16 +223,16 @@ The fitted camera yaw of each extra view was compared with the known render yaw 
 | Subject | A | B (profiles) | E (profiles + ±40 at λ0.25) |
 |---|---|---|---|
 | ScanStore | 0.982 | 1.000 | 0.961 |
-| LPS | 1.308 | 1.249 | 1.693 |
-| Keller | 1.715 | 1.432 | 1.307 |
-| Washington (plaster) | 1.220 | 1.137 | 1.504 |
-| Lincoln (Volk) | 1.276 | 1.994 | 1.819 |
+| LPS | 1.308 | 1.249 | 1.231 |
+| Keller | 1.715 | 1.432 | 1.457 |
+| Washington (plaster) | 1.220 | 1.137 | 1.266 |
+| Lincoln (Volk) | 1.276 | 1.994 | 1.889 |
 
-True profiles carry far more information than three-quarter landmarks: Keller improves by 0.28 mm with B and 0.41 mm
-with E. But the ungated profile stage is unstable: up to +0.72 mm with B and +0.54 mm with E. Adding the extra views
-changes which subjects it breaks without making it safe. E beats B on 3 of 5 subjects and is worse on 2, by up to
-0.44 mm. Neither is promoted. Stabilising Stage 2b (a gate like Stage 2d's) is the most promising follow-up for
-accuracy.
+True profiles carry far more information than three-quarter landmarks: Keller improves by 0.28 mm with B and 0.26 mm
+with E. But the ungated profile stage is unstable: up to +0.72 mm with B and +0.61 mm with E (both Lincoln Volk).
+Adding the extra views changes which subjects it breaks without making it safe. E beats B on 3 of 5 subjects and is
+worse on 2, by up to 0.13 mm. Neither is promoted. Phase 5 stabilised Stage 2b with a quality gate:
+[profile-gate.md](profile-gate.md).
 
 ### G5. Same-person check (investigated, not integrated)
 

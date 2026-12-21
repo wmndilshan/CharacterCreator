@@ -11,7 +11,7 @@ location (owned by construction), a directory carrying this driver's ownership m
 user-supplied path that already holds someone else's files is refused, never cleaned.
 
 Background: test_photo_workflow.py once ran `shutil.rmtree(sys.argv[2])` at import time; under `pytest -q tests/`
-that was the tests directory (phase 5 report, docs/research/test-safety-and-profile-gate.md)."""
+that was the tests directory (phase 5 report, docs/research/profile-gate.md, section B)."""
 from __future__ import annotations
 
 import os

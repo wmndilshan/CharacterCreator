@@ -1,0 +1,101 @@
+"""Phase 5: acceptance gate for side-profile geometry (Stage 2b profile fit, Stage 2c cranium), from observable data only.
+
+The profile path of photo_to_character.fit_photo_3d can improve the 3D face (the profile shows nose projection, chin and
+forehead depth that a front photo cannot) but also damage it. Measured on scan ground truth
+(docs/research/profile-gate.md):
+
+- the cranium stage (2c) reshaped the visible forehead to match a silhouette that was not the skull (a life mask's cast
+  edge; hair plays that role in photos): every accepted instance on the development subjects was harmful;
+- the front-outline stage (2a), switched on by the profile alignment's front parse, was harmful on 12 of 12 profile
+  builds (as phase 1 found for front-only builds);
+- the profile fit itself (2b) helped on 11 of 12; the exception used a view whose automatic profile points were wrong,
+  so no camera could explain it.
+
+Two separate checks, so a decision can be explained:
+  observation quality: can a camera explain this profile at all? After the rigid camera fit (identity fixed at the
+      front fit), the view's profile residual relative to its own face height must stay below OBS_MAX_RESID;
+  candidate quality: did fitting the accepted views give a trustworthy head? Front landmark RMS may not degrade, each
+      view's residual must still be explained after the joint fit, and the face may move at most FACE_MAX_DISP_MM;
+      the cranium stage may not move FLAME's forehead (visible skin) by more than CRANIUM_MAX_FOREHEAD_MM RMS.
+Thresholds were frozen on the development subjects before any held-out evaluation. No ground truth is used."""
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+SCHEMA = "cc_profile_gate_v1"
+ENABLED = os.environ.get("CC_PROFILE_GATE", "on").lower() != "off"
+# Frozen on the development subjects (scanstore, lps, lincoln_volk, lincoln_mills; 12 builds, p5M measure-only pass):
+#   observation resid/face_h: explained views 0.024-0.147, the unexplained mills left view 0.917 / 1.173 -> 0.30
+#   (2x the worst explained view); face max displacement 0.78-2.69 mm -> 4 mm sanity bound; front RMS rose 2-6 %;
+#   cranium forehead RMS 2.5-9.7 mm, all 6 fits its own gate accepted were harmful, none beneficial -> 1 mm.
+OBS_MAX_RESID = float(os.environ.get("CC_PROFILE_OBS_MAX_RESID", "0.30"))       # view residual RMS / face height
+FRONT_MAX_RISE = 0.10                                                          # relative + FRONT_MAX_RISE_PX
+FRONT_MAX_RISE_PX = 0.5
+FACE_MAX_DISP_MM = float(os.environ.get("CC_PROFILE_FACE_MAX_MM", "4.0"))       # max vertex move inside the face mask
+CRANIUM_MAX_FOREHEAD_MM = float(os.environ.get("CC_CRANIUM_MAX_FOREHEAD_MM", "1.0"))
+
+
+def view_observation(rms_px: float, face_h_px: float) -> dict:
+    """observation-quality decision for one profile after its rigid camera fit"""
+    if not np.isfinite(rms_px) or not np.isfinite(face_h_px) or face_h_px <= 1.0:
+        return {"accept": False, "resid_over_face_h": None, "reason": "no usable profile scale (nasion-menton)"}
+    r = float(rms_px / face_h_px)
+    ok = r <= OBS_MAX_RESID
+    return {"accept": bool(ok), "resid_over_face_h": r,
+            "reason": "" if ok else f"profile not explained by any camera (residual {r:.3f} x face height > {OBS_MAX_RESID})"}
+
+
+def displacement_mm(V_new: np.ndarray, V_old: np.ndarray, ids) -> dict:
+    d = np.linalg.norm(np.asarray(V_new, np.float64)[ids] - np.asarray(V_old, np.float64)[ids], axis=1) * 1000.0
+    return {"rms_mm": float(np.sqrt(np.mean(d ** 2))) if d.size else 0.0, "max_mm": float(d.max()) if d.size else 0.0}
+
+
+def profile_candidate(front_rms_before: float, front_rms_after: float, views_after: list[dict], face_disp: dict) -> dict:
+    """candidate-quality decision for the Stage 2b result. views_after: [{"name", "rms_px", "face_h_px"}]"""
+    reasons = []
+    if not (np.isfinite(front_rms_after) and front_rms_after <= (1 + FRONT_MAX_RISE) * front_rms_before + FRONT_MAX_RISE_PX):
+        reasons.append(f"front landmark RMS {front_rms_before:.2f} -> {front_rms_after:.2f} px")
+    for v in views_after:
+        o = view_observation(v["rms_px"], v["face_h_px"])
+        if not o["accept"]:
+            r = o["resid_over_face_h"]
+            reasons.append(f"{v['name']}: residual {'?' if r is None else f'{r:.3f}'} x face height after the fit")
+    if not np.isfinite(face_disp.get("max_mm", np.nan)) or face_disp["max_mm"] > FACE_MAX_DISP_MM:
+        reasons.append(f"face moved {face_disp.get('max_mm', float('nan')):.2f} mm (> {FACE_MAX_DISP_MM})")
+    return {"accept": not reasons, "reasons": reasons}
+
+
+def cranium_candidate(forehead_disp: dict) -> dict:
+    ok = np.isfinite(forehead_disp.get("rms_mm", np.nan)) and forehead_disp["rms_mm"] <= CRANIUM_MAX_FOREHEAD_MM
+    return {"accept": bool(ok), "forehead_rms_mm": forehead_disp.get("rms_mm"),
+            "reason": "" if ok else f"cranium fit reshapes the visible forehead ({forehead_disp.get('rms_mm', float('nan')):.2f} mm RMS"
+                                    f" > {CRANIUM_MAX_FOREHEAD_MM}): the silhouette above the brows is not the skull"}
+
+
+def summary(photo_views: dict | None, gate: dict | None, sides=("left", "right")) -> str:
+    """one line for the editor's status and photo.status: which side profiles shaped the head and why any did not.
+    photo_views: character_meta photo_views (pose routing); gate: multiview.profile_gate. '' when no profile was given."""
+    pv = (photo_views or {}).get("views") or {}
+    gv = (gate or {}).get("views") or {}
+    cand = (gate or {}).get("candidate") or {}
+    enabled = bool((gate or {}).get("enabled", True))
+    parts = []
+    for side in sides:
+        route = (pv.get(side) or {}).get("route") or {}
+        if side not in pv and side not in gv:
+            continue
+        if route and not route.get("accept", True):
+            parts.append(f"{side}: left out ({route.get('message') or route.get('code')})")
+        elif side not in gv:
+            parts.append(f"{side}: left out (no profile outline found)")
+        elif not enabled:
+            parts.append(f"{side}: used (quality gate off)")
+        elif not gv[side].get("observation", {}).get("accept", False):
+            parts.append(f"{side}: left out ({gv[side]['observation'].get('reason')})")
+        elif cand and not cand.get("accept", True):
+            parts.append(f"{side}: not used (" + "; ".join(cand.get("reasons") or ["fit rejected"]) + ")")
+        else:
+            parts.append(f"{side}: used")
+    return ("Side profiles - " + "; ".join(p.replace(".)", ")") for p in parts)) if parts else ""

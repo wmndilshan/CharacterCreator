@@ -46,6 +46,7 @@ The allowlist:
 - `test_photo_observations`
 - `test_photo_orbit`
 - `test_photo_view`
+- `test_profile_gate`
 - `test_reconstruction_fit`
 - `test_test_safety`
 

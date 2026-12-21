@@ -987,6 +987,7 @@ def detect_photo_only(front_path: Path, out_dir: Path) -> dict:
 
 
 DEBUG_STAGES = bool(int(__import__("os").environ.get("FB_PHOTO_DEBUG", "0")))
+STAGE_DUMP = __import__("os").environ.get("CC_STAGE_DUMP", "0") == "1"   # research: per-stage neutrals
 RBF_CAP_M = float(__import__("os").environ.get("FB_RBF_CAP_MM", "0")) / 1000.0   # 0 disables the landmark warp
 
 
@@ -1330,8 +1331,17 @@ def fit_cranium(q0, side_fits, front_parse, obs2d, img_shape, out_dir, side_view
     after["per_view_bias_px"] = {n: float(np.mean(crane_res(x, [cs_]) / W_RAY)) for (n, *_), cs_ in zip(views, corr(x))}
     ok = after["cranium_rms_px"] < 0.9 * before["cranium_rms_px"] and after["lmk_rms_px"] <= 1.10 * before["lmk_rms_px"] + 0.5
     c = x[:nC]
+    # profile gate (profile_gate.py): the silhouette above the brows may be hair or a cast edge, not the skull; a fit
+    # that reshapes FLAME's forehead (visible skin, part of the face) by more than the bound is refused
+    import profile_gate as pg
+    fh_disp = pg.displacement_mm(deform.apply(V0, c), V0, np.asarray(masks["forehead"]))
+    cg = pg.cranium_candidate(fh_disp)
+    gate = {"enabled": pg.ENABLED, "fit_ok": bool(ok), **cg}
+    if pg.ENABLED:
+        ok = ok and cg["accept"]
     rep = {"views": {n: {"rays": len(r), "hair_rays": int(sum(y["hair"] for y in r))} for n, _, r, _, _ in views},
-           "before": before, "after": after, "params": dict(zip(CraniumDeform.NAMES, map(float, c))), "accepted": bool(ok)}
+           "before": before, "after": after, "params": dict(zip(CraniumDeform.NAMES, map(float, c))), "accepted": bool(ok),
+           "profile_gate": gate}
 
     # diagnostic overlays: target outline points (green skin, orange hair), accepted model outline points (blue)
     xa = x if ok else x0
@@ -1762,6 +1772,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     outline = {"idx": None, "x": None}
     aux_fixed: list[dict] = []
     import aux_views as aux_mod
+    import profile_gate as pg
 
     def res_joint(q):
         sc = np.exp(q[0])
@@ -1815,13 +1826,23 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         q0[idx_e1] = 0.5 * JAW_OPEN_GATE * JAW_MAX_RAD      # a small opening; the landmarks set the rest
     sol = least_squares(res_joint, q0, bounds=(lb, ub), max_nfev=95)
     qx = sol.x.copy()
+    stage_dump = {}               # CC_STAGE_DUMP=1 (research): the neutral after each stage, stage_neutrals.npz
+    def dump_stage(name, q_):
+        if STAGE_DUMP:
+            stage_dump[name] = (vt + S50 @ q_[idx_b0:idx_e0]).astype(np.float32)
+    dump_stage("s2_joint", qx)
 
     # Stage 2a: front face silhouette. The 68 landmarks' jaw contour is a 2D outline matched to fixed 3D points, and
     # nothing else sees the cheeks; the parsed face edge per row (eye line .. above the chin, rows next to hair or ears
     # skipped) constrains the face width directly. Correspondences: the model's outermost vertex in each row, refreshed
     # between solves. Every later stage keeps this term (it lives in res_joint).
     outline_report = {}
-    if FACE_OUTLINE_FIT and front_parse is not None and front_parse.shape[:2] == bgr.shape[:2]:
+    import profile_gate as pg
+    if pg.ENABLED and side_views_data and FACE_OUTLINE_FIT and front_parse is not None:
+        # the front parse comes with the profile alignment; the outline stage it enables was harmful on 12/12 profile
+        # builds (and on front-only builds in phase 1): profile_gate.py
+        outline_report = {"skipped": "profile build (CC_PROFILE_GATE)"}
+    elif FACE_OUTLINE_FIT and front_parse is not None and front_parse.shape[:2] == bgr.shape[:2]:
         import fit_silhouette as fsil
         fh_px = float(obs2d[8, 1] - obs2d[27, 1])
         tg = fsil.face_edge_targets(front_parse, float(obs2d[36:48, 1].mean()), float(obs2d[8, 1] - 0.08 * fh_px))
@@ -1865,6 +1886,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 outline["idx"], outline["x"] = None, None
             print("face outline fit:", json.dumps(outline_report), file=sys.stderr)
 
+    dump_stage("s2a_outline", qx)
     # Stage 2d: auxiliary views (three-quarters, a second front) as extra perspective cameras on the shared identity;
     # gated on what the build can observe (front landmark fit, per-view reprojection, camera vs observed yaw), else the
     # front-only result stands. Runs before 2b so the profile and cranium stages see the accepted views.
@@ -1881,12 +1903,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         qx = aux_report.pop("q")
     aux_report.pop("q", None)
 
+    dump_stage("s2d_aux", qx)
     # Stage 2b (Phase 20 likeness): joint multi-view fit. The front photo alone cannot see depth (nose projection,
     # forehead slope, lip and chin position): the side photos constrain it directly. One shared identity (beta) is fit
     # to the front 68 landmarks AND, per side view, its semantic profile points (nasion, nose tip, nose base, lips,
     # chin, ear) and its whole profile silhouette (FLAME midline vs the photo's parsed face contour), each side view
     # with its own orthographic camera and its own (small) expression.
     mv_report = {}
+    gate_rep = None
     side_fits = build_side_targets(side_views_data, F, side_names) if side_views_data else []
     if side_fits:
         mid_idx = np.nonzero((np.abs(vt[:, 0]) < 0.0015) & (vt[:, 2] > L_T[0, 2]) & (vt[:, 1] > L_T[8, 1] - 0.004) & (vt[:, 1] < L_T[27, 1] + 0.055))[0]
@@ -1914,62 +1938,91 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             M3 = vt[mid_idx] + S50[mid_idx] @ beta_ + E10[mid_idx] @ psi_s
             return L3, M3
 
-        def side_residuals(q):
+        def view_residuals(q, k, sf, geometric=False):
+            """one side view's residual terms (geometric=True: only the unweighted point / silhouette distances, px)"""
             beta_ = q[idx_b0:idx_e0]
             out = []
-            for k, sf in enumerate(side_fits):
-                o = base + k * n_side
-                R = rodrigues(q[o:o + 3])
-                s_, tx_, ty_ = np.exp(q[o + 3]), q[o + 4], q[o + 5]
-                psi_s = q[o + 6:o + 16]
-                L3, M3 = side_geometry(beta_, psi_s)
-                proj = lambda P: np.stack([s_ * (P @ R.T)[:, 0] + tx_, -s_ * (P @ R.T)[:, 1] + ty_], axis=1)
-                for name, ids in PT_LMK.items():
-                    if name in sf["pts"]:
-                        p = proj(L3[ids].mean(axis=0, keepdims=True))[0]
-                        out.extend(1.3 * (p - sf["pts"][name]))
-                ear = ear_idx[sf["ear"]]
-                for name in ("ear_top", "ear_bottom", "tragus"):
-                    if name in sf["pts"]:
-                        v = vt[ear[name]] + S50[ear[name]] @ beta_
-                        p = proj(v[None])[0]
-                        out.extend(0.5 * (p - sf["pts"][name]))
-                # profile silhouette: the projected midline against the parsed contour, inside the trusted rows
-                pm = proj(M3)
-                inr = (pm[:, 1] >= sf["y_lo"]) & (pm[:, 1] <= sf["y_hi"])
-                cx = np.interp(pm[:, 1], sf["rows"], sf["front"])
-                out.extend(np.where(inr, sf["w_curve"] * (pm[:, 0] - cx), 0.0))
-                out.extend(0.06 * iod_px * psi_s)
-                out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
+            o = base + k * n_side
+            R = rodrigues(q[o:o + 3])
+            s_, tx_, ty_ = np.exp(q[o + 3]), q[o + 4], q[o + 5]
+            psi_s = q[o + 6:o + 16]
+            L3, M3 = side_geometry(beta_, psi_s)
+            proj = lambda P: np.stack([s_ * (P @ R.T)[:, 0] + tx_, -s_ * (P @ R.T)[:, 1] + ty_], axis=1)
+            wp, we, wc = (1.0, 1.0, 1.0) if geometric else (1.3, 0.5, sf["w_curve"])
+            for name, ids in PT_LMK.items():
+                if name in sf["pts"]:
+                    p = proj(L3[ids].mean(axis=0, keepdims=True))[0]
+                    out.extend(wp * (p - sf["pts"][name]))
+            ear = ear_idx[sf["ear"]]
+            for name in ("ear_top", "ear_bottom", "tragus"):
+                if name in sf["pts"]:
+                    v = vt[ear[name]] + S50[ear[name]] @ beta_
+                    p = proj(v[None])[0]
+                    out.extend(we * (p - sf["pts"][name]))
+            # profile silhouette: the projected midline against the parsed contour, inside the trusted rows
+            pm = proj(M3)
+            inr = (pm[:, 1] >= sf["y_lo"]) & (pm[:, 1] <= sf["y_hi"])
+            cx = np.interp(pm[:, 1], sf["rows"], sf["front"])
+            if geometric:
+                out.extend((pm[:, 0] - cx)[inr])
+                return np.asarray(out, dtype=np.float64)
+            out.extend(np.where(inr, wc * (pm[:, 0] - cx), 0.0))
+            out.extend(0.06 * iod_px * psi_s)
+            out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
             return np.asarray(out, dtype=np.float64)
+
+        def side_residuals(q):
+            return np.concatenate([view_residuals(q, k, sf) for k, sf in enumerate(side_fits)])
+
+        def view_rms(q, k, sf):
+            r = view_residuals(q, k, sf, geometric=True)
+            return float(np.sqrt(np.mean(r ** 2))) if r.size else float("inf")
+
+        def face_h(sf):
+            return abs(float(sf["pts"]["nasion"][1] - sf["pts"]["menton"][1]))
 
         def res_mv(q):
             return np.concatenate([res_joint(q[:total_q]), side_residuals(q)])
 
         # per-side camera initialisation from the profile points (identity from stage 2)
-        qm = np.concatenate([qx, np.zeros(n_side * len(side_fits))])
-        L3s = L_T + L_S @ qx[idx_b0:idx_e0]
-        for k, sf in enumerate(side_fits):
-            o = base + k * n_side
-            yaw = np.pi / 2 if sf["facing"] == "right" else -np.pi / 2
-            qm[o:o + 3] = [0.0, yaw, 0.0]
-            R = rodrigues(qm[o:o + 3])
-            h3 = abs(L3s[27, 1] - L3s[8, 1])
-            hp = abs(sf["pts"]["nasion"][1] - sf["pts"]["menton"][1])
-            s_ = hp / max(h3, 1e-4)
-            qm[o + 3] = np.log(s_)
-            a = (L3s[27] @ R.T)
-            qm[o + 4] = sf["pts"]["nasion"][0] - s_ * a[0]
-            qm[o + 5] = sf["pts"]["nasion"][1] + s_ * a[1]
-        # rigid side cameras first (identity fixed), then everything jointly
-        cam_mask = np.zeros(len(qm), bool)
-        for k in range(len(side_fits)):
-            cam_mask[base + k * n_side: base + k * n_side + 6] = True
+        def init_cameras():
+            qm = np.concatenate([qx, np.zeros(n_side * len(side_fits))])
+            L3s = L_T + L_S @ qx[idx_b0:idx_e0]
+            for k, sf in enumerate(side_fits):
+                o = base + k * n_side
+                yaw = np.pi / 2 if sf["facing"] == "right" else -np.pi / 2
+                qm[o:o + 3] = [0.0, yaw, 0.0]
+                R = rodrigues(qm[o:o + 3])
+                h3 = abs(L3s[27, 1] - L3s[8, 1])
+                hp = abs(sf["pts"]["nasion"][1] - sf["pts"]["menton"][1])
+                s_ = hp / max(h3, 1e-4)
+                qm[o + 3] = np.log(s_)
+                a = (L3s[27] @ R.T)
+                qm[o + 4] = sf["pts"]["nasion"][0] - s_ * a[0]
+                qm[o + 5] = sf["pts"]["nasion"][1] + s_ * a[1]
+            # rigid side cameras first (identity fixed), then everything jointly
+            cam_mask = np.zeros(len(qm), bool)
+            for k in range(len(side_fits)):
+                cam_mask[base + k * n_side: base + k * n_side + 6] = True
 
-        def res_cam(c):
-            q = qm.copy(); q[cam_mask] = c
-            return side_residuals(q)
-        qm[cam_mask] = least_squares(res_cam, qm[cam_mask], loss="soft_l1", f_scale=6.0, max_nfev=200).x
+            def res_cam(c):
+                q = qm.copy(); q[cam_mask] = c
+                return side_residuals(q)
+            qm[cam_mask] = least_squares(res_cam, qm[cam_mask], loss="soft_l1", f_scale=6.0, max_nfev=200).x
+            return qm
+
+        qm = init_cameras()
+        gate_rep = {"schema": pg.SCHEMA, "enabled": pg.ENABLED, "views": {}}
+        for k, sf in enumerate(side_fits):
+            obs_ = pg.view_observation(view_rms(qm, k, sf), face_h(sf))
+            gate_rep["views"][sf["view"] or sf["name"]] = {"observation": obs_}
+        if pg.ENABLED:
+            kept = [sf for sf in side_fits if gate_rep["views"][sf["view"] or sf["name"]]["observation"]["accept"]]
+            if len(kept) != len(side_fits):
+                side_fits[:] = kept           # the dropped views take no part in 2b or the cranium stage
+                if side_fits:
+                    qm = init_cameras()
+    if side_fits:
         lb2 = np.concatenate([lb, np.full(n_side * len(side_fits), -np.inf)])
         ub2 = np.concatenate([ub, np.full(n_side * len(side_fits), np.inf)])
         for k in range(len(side_fits)):
@@ -1977,11 +2030,31 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             lb2[o + 6:o + 16], ub2[o + 6:o + 16] = -2.5, 2.5
         qm = np.clip(qm, lb2 + 1e-9, ub2 - 1e-9)
         r_before = side_residuals(qm)
+        qx_pre = qx.copy()
         solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220)
         qx = solm.x[:total_q]
         r_after = side_residuals(solm.x)
         mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
                      "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx))}
+
+        # candidate gate (profile_gate.py): keep the profile-fitted identity only if the front stays explained, every view
+        # is still explained after the joint fit, and the face moved a plausible amount; else the pre-2b head stands
+        def front_rms(q):
+            px_, _ = project_persp((rodrigues(q[1:4]) @ landmarks3d(q).T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
+            return float(np.sqrt(np.mean(np.sum((px_ - obs2d) ** 2, axis=1))))
+        face_ids = np.asarray(pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")["face"])
+        fdisp = pg.displacement_mm(vt + S50 @ solm.x[idx_b0:idx_e0], vt + S50 @ qx_pre[idx_b0:idx_e0], face_ids)
+        views_after = [{"name": sf["view"] or sf["name"], "rms_px": view_rms(solm.x, k, sf), "face_h_px": face_h(sf)}
+                       for k, sf in enumerate(side_fits)]
+        fr_b, fr_a = front_rms(qx_pre), front_rms(solm.x[:total_q])
+        cand = pg.profile_candidate(fr_b, fr_a, views_after, fdisp)
+        gate_rep["candidate"] = {**cand, "face_disp": fdisp, "front_rms_px": [fr_b, fr_a], "views_after": views_after}
+        if pg.ENABLED and not cand["accept"]:
+            x_keep = solm.x.copy()
+            x_keep[:total_q] = qx_pre        # the front fit; the fitted side cameras stay (overlays, cranium stage)
+            solm.x = x_keep
+            qx = qx_pre.copy()
+        mv_report["accepted"] = bool(cand["accept"] or not pg.ENABLED)
         print("multi-view fit:", json.dumps(mv_report), file=sys.stderr)
         # diagnostic overlays: fitted midline (blue) + model profile points (red) on each side photo vs targets (green)
         for k, sf in enumerate(side_fits):
@@ -1989,7 +2062,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             R = rodrigues(solm.x[o:o + 3]); s_, tx_, ty_ = np.exp(solm.x[o + 3]), solm.x[o + 4], solm.x[o + 5]
             L3, M3 = side_geometry(solm.x[idx_b0:idx_e0], solm.x[o + 6:o + 16])
             proj = lambda P: np.stack([s_ * (P @ R.T)[:, 0] + tx_, -s_ * (P @ R.T)[:, 1] + ty_], axis=1)
-            img = side_views_data[k][0].copy()
+            img = side_views_data[sf["view_index"]][0].copy()
             for y, x in zip(sf["rows"].astype(int), sf["front"].astype(int)):
                 cv2.circle(img, (x, y), 2, (0, 255, 0), -1)
             pm = proj(M3)
@@ -2002,6 +2075,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                     cv2.circle(img, (int(sf["pts"][name][0]), int(sf["pts"][name][1])), 6, (0, 255, 0), -1)
             cv2.imwrite(str(out_dir / f"mv_fit_{sf['name']}.png"), img)
 
+    if gate_rep is not None:
+        mv_report.setdefault("views", [])
+        mv_report["profile_gate"] = gate_rep
+        print("profile gate:", json.dumps(gate_rep, default=float), file=sys.stderr)
+    dump_stage("s2b_profile", qx)
     # Stage 2c: cranium silhouette. Landmarks stop at the brows, so without this the skull stays FLAME's mean skull.
     # The photo's head outline above the brows (front + each profile) pulls the skull where it shows skin and only
     # caps it where hair covers it. Kept only if the landmark and profile fits stay as good (closed-loop gate).
@@ -2040,6 +2118,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     px_fit, ps_fit = project_persp(X_fit, sc, f_px, tx, ty)
     rms_px_raw = float(np.sqrt(np.mean(np.sum((px_fit - obs2d) ** 2, axis=1))))
 
+    dump_stage("s2c_pre_hint", qx)
     # Legacy fallback left_path depth hint if no alignment.json side points were provided
     if not side_ratios and left_path and left_path.exists():
         _, lms_l, _, _ = detect_face(left_path)
@@ -2055,6 +2134,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     V_neutral_5023 = vt + S50 @ beta
     if crane_deform is not None:
         V_neutral_5023 = crane_deform[0].apply(V_neutral_5023, crane_deform[1])
+    if STAGE_DUMP:
+        stage_dump["s2c_cranium"] = V_neutral_5023.astype(np.float32)
     # photo pose = expression + jaw, measured on the undeformed head (the cranium stage pins the face)
     V_posed_5023 = V_neutral_5023 + (posed(np.arange(len(vt)), beta, psi, jaw_rad) - (vt + S50 @ beta))
 
@@ -2133,6 +2214,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     # the subject's FLAME meshes (neutral identity and the photo pose) for the scan-base Headshot wrap (scan_wrap.py)
     np.save(out_dir / "flame_neutral.npy", V_neutral_5023.astype(np.float32))
+    if STAGE_DUMP:
+        np.savez(out_dir / "stage_neutrals.npz", final=V_neutral_5023.astype(np.float32), **stage_dump)
     np.save(out_dir / "flame_posed.npy", V_posed_5023.astype(np.float32))
     if DEBUG_STAGES:
         write_flame_obj(out_dir / "stage_flame_neutral.obj", V_neutral_5023, F)
@@ -2385,13 +2468,18 @@ def main() -> int:
         prior_p,
         aux,
     )
-    if (prior_auto is not None or views_rep is not None) and res.get("ok"):
+    if (prior_auto is not None or views_rep is not None or args.left or args.right) and res.get("ok"):
         meta_p = Path(args.out) / "character_meta.json"
         meta = json.loads(meta_p.read_text())
         if prior_auto is not None:
             meta.setdefault("identity_prior", {})["auto"] = prior_auto
         if views_rep is not None:
             meta["photo_views"] = views_rep
+        if args.left or args.right:
+            # the editor's status line and photo.status: which side profiles shaped the head (profile_gate.py)
+            import profile_gate as pg
+            meta["profile_summary"] = pg.summary(meta.get("photo_views"), (meta.get("multiview") or {}).get("profile_gate"),
+                                                 [s for s, p in (("left", args.left), ("right", args.right)) if p])
         meta_p.write_text(json.dumps(meta, indent=2))
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)

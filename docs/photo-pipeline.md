@@ -23,7 +23,7 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | 1. Landmarks | MediaPipe 478 points → iBUG 68; optional hand-corrected points from the Photo workspace (`--landmarks-json`) | `photo_to_character.py`, `photo_points.py` |
 | 1b. Identity prior (`--identity-prior`) | MICA (ArcFace → FLAME shape) estimates the identity from the front photo; the fit starts at it and is regularised toward it instead of the mean face. Optional assets; skipped and recorded when missing | `identity_prior.py`, `photo_to_character.py` |
 | 2. FLAME fit | shape + expression + jaw opening + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
-| 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth | `photo_to_character.py` (`build_side_targets`) |
+| 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth; a quality gate drops profiles no camera can explain and reverts a fit that degrades the front or moves the face too far (see [Side profiles](#side-profiles-quality-gate)) | `photo_to_character.py` (`build_side_targets`), `profile_gate.py` |
 | 2d. Extra views (`--aux-view`, experimental) | extra photos of the same person (three-quarters, a second front) fitted as perspective cameras on the shared identity, with per-view expression and visibility; gated, else ignored | `aux_views.py`, `photo_to_character.py` (`fit_aux_stage`) |
 | 3. Skin bake | photo projected into the FLAME UVs; eyes, mouth and brows excluded; frequency-separated delighting; multi-scale fill; atlas-resolution detail | `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
@@ -73,6 +73,33 @@ Without the SCRFD weights the check runs on MediaPipe alone: side photos are the
 `CC_VIEW_ROUTING=off` disables the check. A left profile is the photo of the subject's left side (nose toward image
 left); a right profile shows the right side. The measurements, the thresholds and their margins are in
 [research/pose-aware-photo-routing.md](research/pose-aware-photo-routing.md).
+
+## Side profiles: quality gate
+
+`--left` / `--right` profiles refine nose, chin and forehead depth (Stage 2b). A profile can also make the face
+worse, for example when the automatic profile outline is wrong and no camera explains it. `pipeline/profile_gate.py`
+decides from observable data only; it never uses ground truth:
+
+- **observation:** after the rigid camera fit, a view's profile residual must be ≤ 0.30 × its face height
+  (`CC_PROFILE_OBS_MAX_RESID`). Views that fail are dropped before the shape fit.
+- **candidate:** the profile-fitted shape is kept only if:
+  - the front landmark RMS rises by at most 10 % + 0.5 px;
+  - every kept view is still explained after the fit;
+  - no face vertex moves more than 4 mm (`CC_PROFILE_FACE_MAX_MM`).
+  Otherwise the front-only shape is restored.
+- **cranium (Stage 2c):** refused if it moves the visible forehead by more than 1 mm RMS
+  (`CC_CRANIUM_MAX_FOREHEAD_MM`). On the benchmark every accepted cranium fit was harmful or neutral, so in practice
+  profile builds no longer reshape the forehead.
+- **front outline (Stage 2a):** skipped in profile builds when the gate is on.
+
+`character_meta.json` records each decision under `multiview.profile_gate` and `multiview.cranium.profile_gate`.
+`profile_summary` holds a one-line result (for example "Side profiles - left: used; right: left out (profile not
+explained by any camera ...)"). The editor appends that line to its status after a build, and `photo.status` returns
+it as `profiles`. `CC_PROFILE_GATE=off` restores the previous behaviour. Front-only builds are unchanged.
+
+On the scan benchmark (3 held-out subjects × 3 profile configurations) the gate kept every profile build within
++0.003 mm of the front-only result. The previous path made two subjects up to 1.0 mm worse. The mean gain over
+front-only was 0.07 mm. Details: [research/profile-gate.md](research/profile-gate.md).
 
 ## Extra views (experimental)
 

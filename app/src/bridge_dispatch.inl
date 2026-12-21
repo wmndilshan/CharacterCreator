@@ -2332,7 +2332,8 @@
             } else if (m == "photo.status") {
                 std::lock_guard<std::mutex> plk(photoWorker.mtx);
                 ok({{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
-                    {"error", photoWorker.errMsg}, {"meta", photoWorker.metaPath}, {"head", gHeadObjPath}}, "read");
+                    {"error", photoWorker.errMsg}, {"profiles", photoWorker.profileMsg}, {"meta", photoWorker.metaPath},
+                    {"head", gHeadObjPath}}, "read");
             } else if (m == "photo.build") {
                 // 1-4 local photos of one person -> FLAME head + photo skin + scan micro-detail (memory-capped steps).
                 // Local files only; the photos never leave the machine.

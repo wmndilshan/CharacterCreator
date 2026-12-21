@@ -2570,6 +2570,7 @@ int main(int argc, char** argv) {
         bool ok = false;
         std::string metaPath;
         std::string errMsg;
+        std::string profileMsg;       // builder's profile_summary: which side profiles shaped the head (profile_gate.py)
         std::thread worker;
         ~PhotoWorkerState() {
             if (worker.joinable()) worker.join();
@@ -3046,6 +3047,19 @@ int main(int argc, char** argv) {
         } catch (...) {
         }
         return fallback;
+    };
+    // which side profiles a successful build used, and why any were left out (pipeline/profile_gate.py summary)
+    auto photoMetaProfiles = [](const std::string& metaPath) -> std::string {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) {
+                nlohmann::json jm = nlohmann::json::parse(mf);
+                if (jm.value("ok", false) && jm.contains("profile_summary") && jm["profile_summary"].is_string())
+                    return jm["profile_summary"].get<std::string>();
+            }
+        } catch (...) {
+        }
+        return {};
     };
     if (useFBH) {
         std::string ferr;
