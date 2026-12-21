@@ -93,7 +93,8 @@ bool clampEar(inout vec3 qh, vec3 Pg) {
     }
     if (sv.w >= 0.5 * mE) return true;
     vec3 gh = (uHeadInvModel * vec4(Pg, 1.0)).xyz;   // guide point (world -> head), only for the deep-plate fallback
-    if (earSample(s, gh).w >= mE) {
+    vec3 dg = gh - q0;
+    if (dot(dg, dg) < 0.0009 && earSample(s, gh).w >= mE) {
         float lo = 0.0, hi = 1.0;
         for (int it = 0; it < n4; ++it) {
             float mid = 0.5 * (lo + hi);

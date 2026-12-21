@@ -121,7 +121,8 @@ bool fbhUnionClamp(inout vec3 qh, vec3 Pg) {
             ga += (nlg > 0.35 ? ng / nlg : rad) * (margin + 0.0010 - sg);
             sg = fbhSdfAt(ga, invExt, ng);
         }
-        if (sg > 0.0004) {
+        vec3 dga = ga - q1;
+        if (sg > 0.0004 && dot(dga, dga) < 0.001024) {
             float need = min(margin, 0.85 * sg);
             float lo = 0.0, hi = 1.0;
             for (int it = 0; it < n5; ++it) {
@@ -129,6 +130,8 @@ bool fbhUnionClamp(inout vec3 qh, vec3 Pg) {
                 if (fbhSdfAt(mix(ga, q1, mid), invExt, ng) > need) lo = mid; else hi = mid;
             }
             q1 = mix(ga, q1, lo);
+        } else {
+            q1 += rad * (margin - sd1 + 0.001);
         }
     }
     qh = q1;

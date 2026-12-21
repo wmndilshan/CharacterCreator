@@ -138,7 +138,8 @@ public:
             sv = V.sample(qh);
         }
         if (sv.w >= 0.5f * kEarMargin) return true;
-        if (V.sample(gh).w >= kEarMargin) {
+        const glm::vec3 dg = gh - q0;
+        if (glm::dot(dg, dg) < 0.030f * 0.030f && V.sample(gh).w >= kEarMargin) {
             // deep in the plate: back along the segment to the guide point (the side the hair came from)
             float lo = 0.0f, hi = 1.0f;
             for (int it = 0; it < 4; ++it) {
@@ -551,6 +552,26 @@ public:
         return moved;
     }
 
+    // Smoothly keeps a simulated driver guide node out of the concave auricle concha bowl
+    // by projecting out of the shorter face of the convex-hull ear prism (either laterally
+    // over the outer helix or along the 2D (y,z) silhouette rim).
+    bool clampEarBowl(glm::vec3& q, float pad = 0.0025f) const {
+        const int side = q.x >= C.x ? 0 : 1;
+        const EarMask& m = earMask_[side];
+        if (!m.valid) return false;
+        const float lat = std::abs(q.x - C.x);
+        if (lat < m.minLat || lat > m.maxLat + pad) return false;
+        const float dMask = earMaskDist(q, false);
+        if (dMask >= pad || dMask > 0.5f) return false;
+        const float latNeed = (m.maxLat + pad) - lat;
+        const float rimNeed = pad - dMask;
+        if (latNeed <= rimNeed) {
+            q.x = C.x + (side == 0 ? 1.0f : -1.0f) * (m.maxLat + pad);
+            return true;
+        }
+        return earMaskPushOut(q, pad);
+    }
+
     // Signed (y,z) distance in metres to the auricle silhouette on p's side (< 0 inside); 1 when no mask exists
     // or p is medial of the ear's depth range.
     float earMaskDist(const glm::vec3& p, bool anyDepth = false) const {
@@ -882,7 +903,7 @@ private:
             if (moved < 0.0003f) { earVolMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return; }
         }
         char name[96];
-        std::snprintf(name, sizeof(name), "/earvol_v2_%016llx.bin", (unsigned long long)meshHash);
+        std::snprintf(name, sizeof(name), "/earvol_v3_%016llx.bin", (unsigned long long)meshHash);
         const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
         bool hit = false;
         if (!path.empty() && !isDeformed) {
@@ -970,8 +991,15 @@ private:
                         glm::vec3 p = V.mn + glm::vec3(float(x), float(y), float(z)) * step;
                         glm::vec3 g;
                         float dv = sdfSkinSolid(p, g);
-                        // the pseudo-normal sign is unreliable inside thin plates and folds: rays decide near the skin
-                        if (std::abs(dv) < 0.004f) dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                        // the pseudo-normal sign is unreliable inside thin plates, folds and deformed ear helices:
+                        // rays decide near the skin (within 6 mm) and anywhere the raw sign disagrees with unionVol.
+                        if (p.y > meshBottomY + 0.03f) {
+                            if (std::abs(dv) < 0.006f) {
+                                dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                            } else if (!unionVol.empty() && ((dv < 0.0f) != (sdf(p) < 0.0f))) {
+                                dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                            }
+                        }
                         d[vid(x, y, z)] = dv;
                     }
             V.rgba8.resize(d.size() * 4);

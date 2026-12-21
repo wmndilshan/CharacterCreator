@@ -1500,6 +1500,60 @@ inline void driverShape(const GroomSurface& S, const GuideSet& G, const InterpW&
     collideCurve(S, out, driverClearanceM(kind));
 }
 
+// Clear outer ear on a driver guide without changing its point count M. Shared by buildManualGroom() and
+// manualDriverCurves() so the live GPU preview matches the built drivers exactly.
+inline void clearDriverEar(const GroomSurface& S, std::vector<glm::vec3>& dc, const glm::vec3& driverN, DescKind kind) {
+    if (kind != DescKind::Scalp || (!S.segEntersEarPinna && !S.onAuricle)) return;
+    bool hitsEar = false;
+    for (size_t k = 1; k < dc.size() && !hitsEar; ++k) {
+        if (S.onAuricle && S.onAuricle(dc[k], 0.003f)) hitsEar = true;
+        else if (S.segEntersEarPinna && S.segEntersEarPinna(dc[k - 1], dc[k])) hitsEar = true;
+    }
+    if (!hitsEar) return;
+    const std::vector<float> origSeg = segLengths(dc);
+    if (S.clearOuterEar) S.clearOuterEar(dc);
+    const float clr = driverClearanceM(kind);
+    for (size_t k = 1; k < dc.size(); ++k) {
+        if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
+        collidePointExact(S, dc[k - 1], dc[k], clr, driverN);
+    }
+    // Preserve smooth curvature and bounded segment lengths after ear clearance
+    for (int it = 0; it < 4; ++it) {
+        std::vector<glm::vec3> tmp = dc;
+        for (size_t k = 1; k + 1 < dc.size(); ++k)
+            dc[k] = 0.5f * tmp[k] + 0.25f * (tmp[k - 1] + tmp[k + 1]);
+        restoreLengths(dc, origSeg);
+        for (size_t k = 1; k < dc.size(); ++k) {
+            if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
+            collidePointExact(S, dc[k - 1], dc[k], clr, driverN);
+        }
+    }
+    restoreLengths(dc, origSeg);
+    bool pushedFinal = false;
+    for (size_t k = 1; k < dc.size(); ++k) {
+        if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) {
+            if (S.earMaskPushOut(dc[k], 0.0045f)) pushedFinal = true;
+        }
+        collidePointExact(S, dc[k - 1], dc[k], clr, driverN);
+        if (glm::length(dc[k] - dc[k - 1]) < 1e-5f) {
+            const glm::vec3 dir = k >= 2 ? safeNorm(dc[k - 1] - dc[k - 2], driverN)
+                                         : safeNorm(driverN);
+            dc[k] = dc[k - 1] + dir * std::max(1e-4f, origSeg[k - 1]);
+        }
+    }
+    if (pushedFinal) {
+        restoreLengths(dc, origSeg);
+        for (size_t k = 1; k < dc.size(); ++k) {
+            collidePointExact(S, dc[k - 1], dc[k], clr, driverN);
+            if (glm::length(dc[k] - dc[k - 1]) < 1e-5f) {
+                const glm::vec3 dir = k >= 2 ? safeNorm(dc[k - 1] - dc[k - 2], driverN)
+                                             : safeNorm(driverN);
+                dc[k] = dc[k - 1] + dir * std::max(1e-4f, origSeg[k - 1]);
+            }
+        }
+    }
+}
+
 inline float driverSpacingM(DescKind k) {
     switch (k) {
         case DescKind::Scalp: return 0.009f;
@@ -1703,6 +1757,8 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
     };
     std::vector<DescOut> per(doc.descs.size());
     std::vector<std::vector<glm::vec3>> driverCurves;
+    std::vector<int> driverRegion;
+    std::vector<int> descDrvBase(doc.descs.size(), 0), descDrvCount(doc.descs.size(), 0);
 
     for (size_t di = 0; di < doc.descs.size(); ++di) {
         const GroomDescription& D = doc.descs[di];
@@ -1782,12 +1838,15 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
         std::vector<int> drv = spacedSubset(rp, driverSpacingM(D.kind), D.seed * 31u + 5u);
         if (drv.empty()) drv.push_back(0);
         const int drvBase = int(driverCurves.size());
+        descDrvBase[di] = drvBase;
+        descDrvCount[di] = int(drv.size());
         for (int i : drv) {
             const auto& r = o.roots[size_t(i)];
             const InterpW w = interpWeights(Gm, r.p, r.n, r.region);
             std::vector<glm::vec3> c;
             driverShape(S, Gm, w, r.p, r.n, D.lengthScale, D.kind, c);
             driverCurves.push_back(c);
+            driverRegion.push_back(r.region);
             R.binding.driverDesc.push_back(int(di));
             R.binding.driverW.push_back(w);
             R.binding.driverRoot.push_back(r.p);
@@ -2013,39 +2072,72 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
     // ---- guides (drivers): clear outer ear without changing point count M
     for (int g = 0; g < nG; ++g) {
         const GroomDescription& D = doc.descs[size_t(R.binding.driverDesc[size_t(g)])];
-        if (D.kind != DescKind::Scalp || (!S.segEntersEarPinna && !S.onAuricle)) continue;
-        auto& dc = driverCurves[size_t(g)];
-        bool hitsEar = false;
-        for (size_t k = 1; k < dc.size() && !hitsEar; ++k) {
-            if (S.onAuricle && S.onAuricle(dc[k], 0.003f)) hitsEar = true;
-            else if (S.segEntersEarPinna && S.segEntersEarPinna(dc[k - 1], dc[k])) hitsEar = true;
-        }
-        if (!hitsEar) continue;
-        const std::vector<float> origSeg = segLengths(dc);
-        if (S.clearOuterEar) S.clearOuterEar(dc);
-        const float clr = driverClearanceM(D.kind);
-        for (size_t k = 1; k < dc.size(); ++k) {
-            if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
-            collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
-        }
-        // Preserve smooth curvature and bounded segment lengths after ear clearance
-        for (int it = 0; it < 4; ++it) {
-            std::vector<glm::vec3> tmp = dc;
-            for (size_t k = 1; k + 1 < dc.size(); ++k)
-                dc[k] = 0.5f * tmp[k] + 0.25f * (tmp[k - 1] + tmp[k + 1]);
-            restoreLengths(dc, origSeg);
-            for (size_t k = 1; k < dc.size(); ++k) {
-                if (S.onAuricle && S.onAuricle(dc[k], 0.003f) && S.earMaskPushOut) S.earMaskPushOut(dc[k], 0.0045f);
-                collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
-            }
-        }
-        restoreLengths(dc, origSeg);
-        for (size_t k = 1; k < dc.size(); ++k) {
-            collidePointExact(S, dc[k - 1], dc[k], clr, R.binding.driverN[size_t(g)]);
-            if (glm::length(dc[k] - dc[k - 1]) < 1e-5f) {
-                const glm::vec3 dir = k >= 2 ? safeNorm(dc[k - 1] - dc[k - 2], R.binding.driverN[size_t(g)])
-                                             : safeNorm(R.binding.driverN[size_t(g)]);
-                dc[k] = dc[k - 1] + dir * std::max(1e-4f, origSeg[k - 1]);
+        clearDriverEar(S, driverCurves[size_t(g)], R.binding.driverN[size_t(g)], D.kind);
+    }
+    // ---- trajectory-aware strand-to-driver re-binding (keeps R.binding live-preview untouched)
+    // Strands near flow discontinuities (bangs/side, ear wrap) previously bound by root distance alone,
+    // yielding |offW| up to 185 mm so wind swung strands through the crown/temple. Re-bind using root + mid + tip.
+    {
+        std::vector<float> drvLen(size_t(nG), 1e-4f);
+        for (int g = 0; g < nG; ++g) drvLen[size_t(g)] = std::max(1e-4f, polyLength(driverCurves[size_t(g)]));
+        auto sampleCurveAt = [M](const std::vector<glm::vec3>& dc, float arc, float Lg) {
+            const float gp = glm::clamp(arc / Lg, 0.0f, 1.0f) * float(M - 1);
+            const int k0 = std::min(int(gp), M - 2);
+            const float t = gp - float(k0);
+            return glm::mix(dc[size_t(k0)], dc[size_t(k0 + 1)], t);
+        };
+        for (size_t di = 0; di < doc.descs.size(); ++di) {
+            if (descDrvCount[di] <= 1) continue;
+            const int base = descDrvBase[di];
+            const int cnt = descDrvCount[di];
+            auto& o = per[di];
+            #pragma omp parallel for schedule(dynamic, 256)
+            for (int i = 0; i < int(o.strands.size()); ++i) {
+                const auto& sp = o.strands[size_t(i)];
+                if (sp.size() < 2) continue;
+                const glm::vec3 p0 = sp.front();
+                const glm::vec3 pMid = sp[sp.size() / 2];
+                const glm::vec3 pTip = sp.back();
+                const float L = polyLength(sp);
+                const int gCur = o.strandDriver[size_t(i)];
+                bool hadCur = false;
+                float curScore = 1e30f;
+                if (gCur >= base && gCur < base + cnt) {
+                    hadCur = true;
+                    const auto& dc0 = driverCurves[size_t(gCur)];
+                    const float Lg0 = std::max(drvLen[size_t(gCur)], L);
+                    const glm::vec3 dMid0 = sampleCurveAt(dc0, 0.5f * L, Lg0);
+                    const glm::vec3 dTip0 = sampleCurveAt(dc0, L, Lg0);
+                    const float curMid = glm::length(pMid - dMid0);
+                    const float curTip = glm::length(pTip - dTip0);
+                    const glm::vec3 sDir = safeNorm(pTip - p0, glm::vec3(0, -1, 0));
+                    const glm::vec3 gDir = safeNorm(dTip0 - dc0[0], sDir);
+                    if (std::max(curMid, curTip) <= 0.028f && glm::dot(sDir, gDir) >= 0.80f) continue;
+                    curScore = glm::length(dc0[0] - p0) + 0.8f * curMid + 0.8f * curTip;
+                }
+                const int sReg = o.roots[size_t(i)].region;
+                int bestLocal = -1, bestLocalAny = -1, bestFar = -1, bestFarAny = -1;
+                float bScore = 1e30f, bScoreAny = 1e30f, bFar = 1e30f, bFarAny = 1e30f;
+                for (int j = 0; j < cnt; ++j) {
+                    const int g = base + j;
+                    const auto& dc = driverCurves[size_t(g)];
+                    const float dRoot = glm::length(dc[0] - p0);
+                    const bool sameReg = (driverRegion[size_t(g)] == sReg);
+                    if (dRoot < 0.045f) {
+                        const float Lg = std::max(drvLen[size_t(g)], L);
+                        const float score = dRoot
+                            + 0.8f * glm::length(pMid - sampleCurveAt(dc, 0.5f * L, Lg))
+                            + 0.8f * glm::length(pTip - sampleCurveAt(dc, L, Lg));
+                        if (score < bScoreAny) { bScoreAny = score; bestLocalAny = g; }
+                        if (sameReg && score < bScore) { bScore = score; bestLocal = g; }
+                    }
+                    if (dRoot < bFarAny) { bFarAny = dRoot; bestFarAny = g; }
+                    if (sameReg && dRoot < bFar) { bFar = dRoot; bestFar = g; }
+                }
+                if (bestLocal >= 0 && (!hadCur || bScore < 0.85f * curScore)) o.strandDriver[size_t(i)] = bestLocal;
+                else if (bestLocalAny >= 0 && (!hadCur || bScoreAny < 0.85f * curScore)) o.strandDriver[size_t(i)] = bestLocalAny;
+                else if (!hadCur && bestFar >= 0) o.strandDriver[size_t(i)] = bestFar;
+                else if (!hadCur && bestFarAny >= 0) o.strandDriver[size_t(i)] = bestFarAny;
             }
         }
     }
@@ -2071,8 +2163,13 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
     }
 
     // ---- per-strand point reduction: Douglas-Peucker keeps curl and frizz extremes and drops redundant points on
-    // straight runs, so the point budget holds far more strands (coverage) at the same render cost
-    for (auto& o : per) {
+    // straight runs, so the point budget holds far more strands (coverage) at the same render cost.
+    // Near the ear pinna, tighten segments to <= 7-8 mm so animated chords cannot bridge over the 3-4 mm helix ridge.
+    for (size_t di = 0; di < per.size(); ++di) {
+        const GroomDescription& D = doc.descs[di];
+        auto& o = per[di];
+        const bool checkEarSeg = (D.kind == DescKind::Scalp && bool(S.onAuricle));
+        const float clrEar = D.kind == DescKind::Scalp ? 0.0016f : 0.0003f;
         #pragma omp parallel for schedule(dynamic, 512)
         for (int i = 0; i < int(o.strands.size()); ++i) {
             auto& sp = o.strands[size_t(i)];
@@ -2083,9 +2180,37 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
                     if (dd.empty() || glm::length(q - dd.back()) >= 1e-5f) dd.push_back(q);
                 if (dd.size() >= 2 && dd.size() < sp.size()) sp.swap(dd);
             }
+            bool nearEar = false;
+            if (checkEarSeg && sp.size() >= 2) {
+                for (const auto& q : sp) {
+                    if (S.onAuricle(q, 0.025f)) { nearEar = true; break; }
+                }
+                if (nearEar) {
+                    const glm::vec3 rootN = size_t(i) < o.roots.size() ? o.roots[size_t(i)].n : glm::vec3(0, 1, 0);
+                    int subs = 0;
+                    for (size_t k = 1; k < sp.size() && subs < 16; ) {
+                        const float segL = glm::length(sp[k] - sp[k - 1]);
+                        if (segL > 0.008f) {
+                            glm::vec3 mid = 0.5f * (sp[k - 1] + sp[k]);
+                            if (S.onAuricle(sp[k - 1], 0.025f) || S.onAuricle(sp[k], 0.025f) || S.onAuricle(mid, 0.025f)) {
+                                if (S.onAuricle(mid, 0.003f) && S.earMaskPushOut) S.earMaskPushOut(mid, 0.0045f);
+                                collidePointExact(S, sp[k - 1], mid, clrEar, rootN);
+                                const bool earBad = S.segEntersEarPinna &&
+                                    (S.segEntersEarPinna(sp[k - 1], mid) || S.segEntersEarPinna(mid, sp[k]));
+                                if (!earBad && glm::length(mid - sp[k - 1]) >= 1e-4f && glm::length(sp[k] - mid) >= 1e-4f) {
+                                    sp.insert(sp.begin() + long(k), mid);
+                                    ++subs;
+                                    continue;
+                                }
+                            }
+                        }
+                        ++k;
+                    }
+                }
+            }
             if (sp.size() <= 5) continue;
             std::vector<int> keep;
-            simplifyDP(sp, 0.00030f, keep, 0.018f);
+            simplifyDP(sp, 0.00030f, keep, nearEar ? 0.007f : 0.018f);
             if (keep.size() < 4 || keep.size() >= sp.size()) continue;
             std::vector<glm::vec3> r;
             r.reserve(keep.size());
@@ -2175,13 +2300,14 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
         out.strandHighlight.push_back(hash11(key ^ 0x3cu) < D.highlightFraction ? 0.75f + 0.25f * hash11(key ^ 0x77u) : 0.0f);
         const float L = polyLength(P);
         const float Lg = std::max(1e-4f, out.guideSegLen[size_t(it.driver)] * float(M - 1));
+        const float gDenom = std::max(Lg, L);
         float acc = 0.0f;
         for (size_t k = 0; k < P.size(); ++k) {
             if (k) acc += glm::length(P[k] - P[k - 1]);
             const float u = L > 0.0f ? acc / L : 0.0f;
             out.pos.push_back(P[k]);
             out.u.push_back(u);
-            out.gParam.push_back(glm::clamp(acc / Lg, 0.0f, 1.0f) * float(M - 1));
+            out.gParam.push_back(glm::clamp(acc / gDenom, 0.0f, 1.0f) * float(M - 1));
             out.vertShade.push_back(110);
             out.ptWidth.push_back(w * std::max(0.02f, D.widthRamp.eval(u)));
         }
@@ -2266,6 +2392,7 @@ inline bool manualDriverCurves(const GroomSurface& S, const ManualGroomDoc& doc,
         const InterpW& w = b.driverW[g];
         for (int i = 0; i < w.n; ++i) if (w.g[i] < 0 || w.g[i] >= int(G.c.size())) return false;
         driverShape(S, G, w, b.driverRoot[g], b.driverN[g], b.driverLenScale[g], doc.descs[di].kind, c);
+        clearDriverEar(S, c, b.driverN[g], doc.descs[di].kind);
         std::copy(c.begin(), c.end(), out.begin() + long(g * size_t(b.M)));
     }
     return true;

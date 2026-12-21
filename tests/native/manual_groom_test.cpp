@@ -285,11 +285,22 @@ int main() {
         noise.magnitude = 1.0f;
         auto rn = withMods({noise});
         float dmax = 0.0f;
-        // per strand at the tip (simplification gives strands different point counts, so global indices differ)
-        for (size_t t = 0; t < rn.groom.strandFirst.size() && t < base.groom.strandFirst.size(); ++t) {
+        // match strands by root position (trajectory-aware re-binding can move a modified strand to a neighbour driver)
+        auto rootKey = [](const glm::vec3& p) {
+            return (int64_t(std::llround(p.x * 1e5)) * 73856093LL) ^
+                   (int64_t(std::llround(p.y * 1e5)) * 19349663LL) ^
+                   (int64_t(std::llround(p.z * 1e5)) * 83492791LL);
+        };
+        std::unordered_map<int64_t, glm::vec3> baseTip;
+        baseTip.reserve(base.groom.strandFirst.size());
+        for (size_t t = 0; t < base.groom.strandFirst.size(); ++t)
+            baseTip[rootKey(base.groom.pos[base.groom.strandFirst[t]])] =
+                base.groom.pos[base.groom.strandFirst[t] + base.groom.strandCount[t] - 1];
+        for (size_t t = 0; t < rn.groom.strandFirst.size(); ++t) {
+            const auto it = baseTip.find(rootKey(rn.groom.pos[rn.groom.strandFirst[t]]));
+            if (it == baseTip.end()) continue;
             const glm::vec3 a = rn.groom.pos[rn.groom.strandFirst[t] + rn.groom.strandCount[t] - 1];
-            const glm::vec3 b = base.groom.pos[base.groom.strandFirst[t] + base.groom.strandCount[t] - 1];
-            dmax = std::max(dmax, glm::length(a - b));
+            dmax = std::max(dmax, glm::length(a - it->second));
         }
         CHECK(dmax > 0.003f && dmax < 0.04f, "noise displacement %f", dmax);
     }
@@ -478,10 +489,21 @@ int main() {
         auto Rfr = fbh::buildManualGroom(S, fr), Rnf = fbh::buildManualGroom(S, nf);
         int moved = 0;
         const size_t nS = std::min(Rfr.groom.strandFirst.size(), Rnf.groom.strandFirst.size());
-        for (size_t t = 0; t < nS; ++t) {
+        auto rKey = [](const glm::vec3& p) {
+            return (int64_t(std::llround(p.x * 1e5)) * 73856093LL) ^
+                   (int64_t(std::llround(p.y * 1e5)) * 19349663LL) ^
+                   (int64_t(std::llround(p.z * 1e5)) * 83492791LL);
+        };
+        std::unordered_map<int64_t, glm::vec3> nfTip;
+        nfTip.reserve(Rnf.groom.strandFirst.size());
+        for (size_t t = 0; t < Rnf.groom.strandFirst.size(); ++t)
+            nfTip[rKey(Rnf.groom.pos[Rnf.groom.strandFirst[t]])] =
+                Rnf.groom.pos[Rnf.groom.strandFirst[t] + Rnf.groom.strandCount[t] - 1];
+        for (size_t t = 0; t < Rfr.groom.strandFirst.size(); ++t) {
+            const auto it = nfTip.find(rKey(Rfr.groom.pos[Rfr.groom.strandFirst[t]]));
+            if (it == nfTip.end()) continue;
             const glm::vec3 a = Rfr.groom.pos[Rfr.groom.strandFirst[t] + Rfr.groom.strandCount[t] - 1];
-            const glm::vec3 b = Rnf.groom.pos[Rnf.groom.strandFirst[t] + Rnf.groom.strandCount[t] - 1];
-            if (glm::length(a - b) > 0.0005f) moved++;
+            if (glm::length(a - it->second) > 0.0005f) moved++;
         }
         CHECK(moved > 0.2f * float(nS) && moved < 0.4f * float(nS), "frizz affected %d of %zu strands", moved, nS);
         auto cp = doc;
@@ -945,6 +967,142 @@ int main() {
             const float dA2 = hm.sdfExact(pTest, g);
             CHECK(dA2 > 0.005f && std::abs(dA2 - dA1) < 0.002f,
                   "sphere A after switch-back matches original (%.3f vs %.3f mm)", dA2 * 1000.0f, dA1 * 1000.0f);
+        }
+
+        // ear-proximity segment tightening prevents chords > 8 mm bridging thin ridges near auricle
+        {
+            fbh::GroomSurface Sa = S;
+            Sa.sdfExact = Sa.sdf;
+            const glm::vec3 aurC(kR, 0.02f, 0.0f);
+            Sa.onAuricle = [aurC](const glm::vec3& p, float pad) { return glm::length(p - aurC) < 0.020f + pad; };
+            fbh::ManualGroomDoc ad = doc;
+            ad.descs[0].cvCount = 8;
+            ad.descs[0].modifiers.clear();
+            auto Ra = fbh::buildManualGroom(Sa, ad);
+            float maxEarSeg = 0.0f;
+            for (size_t s = 0; s < Ra.groom.strandFirst.size(); ++s) {
+                const uint32_t f = Ra.groom.strandFirst[s], cnt = Ra.groom.strandCount[s];
+                for (uint32_t k = 1; k < cnt; ++k) {
+                    const glm::vec3 a = Ra.groom.pos[f + k - 1], b = Ra.groom.pos[f + k];
+                    if (Sa.onAuricle(a, 0.020f) || Sa.onAuricle(b, 0.020f)) {
+                        maxEarSeg = std::max(maxEarSeg, glm::length(b - a));
+                    }
+                }
+            }
+            CHECK(maxEarSeg < 0.012f, "ear-proximity segments tightened (max %.2f mm)", maxEarSeg * 1000.0f);
+        }
+
+        // trajectory-aware driver binding keeps strands near flow splits bound to matching-direction drivers
+        {
+            fbh::ManualGroomDoc td;
+            auto d = fbh::makeDescription(fbh::DescKind::Scalp, "FlowSplit_desc", "Hair_coll");
+            d.modifiers.clear();
+            d.density = 12.0f;
+            d.cvCount = 12;
+            // Side-by-side roots going opposite directions (down-left vs down-right)
+            d.guides.push_back(guideAt(S, 10.0f, 55.0f, "left", 16.0f, 12));
+            d.guides.push_back(guideAt(S, -10.0f, 55.0f, "right", 16.0f, 12));
+            d.guides.push_back(guideAt(S, 45.0f, 45.0f, "left", 16.0f, 12));
+            d.guides.push_back(guideAt(S, -45.0f, 45.0f, "right", 16.0f, 12));
+            td.descs.push_back(d);
+            auto Rt = fbh::buildManualGroom(S, td);
+            float maxOff = 0.0f;
+            for (size_t s = 0; s < Rt.groom.strandFirst.size(); ++s) {
+                const int gi = Rt.groom.strandGuide[s];
+                const uint32_t f = Rt.groom.strandFirst[s], cnt = Rt.groom.strandCount[s];
+                for (uint32_t k = 0; k < cnt; ++k) {
+                    const size_t pi = f + k;
+                    const float gp = std::clamp(Rt.groom.gParam[pi], 0.0f, float(Rt.groom.M - 1));
+                    const int k0 = std::min(int(gp), Rt.groom.M - 2);
+                    const float t = gp - float(k0);
+                    const glm::vec3 G0 = glm::mix(Rt.groom.guideRest[size_t(gi) * Rt.groom.M + k0],
+                                                  Rt.groom.guideRest[size_t(gi) * Rt.groom.M + k0 + 1], t);
+                    maxOff = std::max(maxOff, glm::length(Rt.groom.pos[pi] - G0));
+                }
+            }
+            CHECK(maxOff < 0.080f, "trajectory-aware binding keeps max |offW| bounded (%.1f mm)", maxOff * 1000.0f);
+        }
+
+        // dynamic gale + head rotation: attached roots rigid, bounded stretch, no vertex teleport, clampEar guard
+        {
+            auto makeSphereTris = [](float rad, const glm::vec3& center,
+                                     std::vector<glm::vec3>& verts,
+                                     std::vector<std::array<int, 3>>& faces) {
+                const int nLat = 20, nLon = 32;
+                verts.clear();
+                faces.clear();
+                for (int i = 0; i <= nLat; ++i) {
+                    const float th = fbh::kPi * float(i) / float(nLat);
+                    for (int j = 0; j < nLon; ++j) {
+                        const float ph = 2.0f * fbh::kPi * float(j) / float(nLon);
+                        verts.push_back(center + rad * glm::vec3(std::sin(th) * std::sin(ph),
+                                                                 std::cos(th),
+                                                                 std::sin(th) * std::cos(ph)));
+                    }
+                }
+                for (int i = 0; i < nLat; ++i)
+                    for (int j = 0; j < nLon; ++j) {
+                        const int a = i * nLon + j, b = i * nLon + (j + 1) % nLon;
+                        const int c = (i + 1) * nLon + j, d = (i + 1) * nLon + (j + 1) % nLon;
+                        faces.push_back({a, c, b});
+                        faces.push_back({b, c, d});
+                    }
+            };
+            std::vector<glm::vec3> vH;
+            std::vector<std::array<int, 3>> fH;
+            makeSphereTris(0.100f, glm::vec3(0.0f), vH, fH);
+            fbh::HeadModel hm;
+            hm.loadFromBuffers(vH, fH, "");
+            auto hs = fbh::makeHeadSurface(hm);
+            fbh::ManualGroomDoc gd;
+            auto d = fbh::makeDescription(fbh::DescKind::Scalp, "Dyn_desc", "Hair_coll");
+            d.modifiers.clear();
+            d.density = 18.0f;
+            for (int i = 0; i < 6; ++i) d.guides.push_back(guideAt(*hs, -150.0f + 60.0f * float(i), 45.0f, "down", 14.0f, 12));
+            gd.descs.push_back(d);
+            auto Rg = fbh::buildManualGroom(*hs, gd);
+            // Save/reload round-trip via JSON before animation
+            fbh::ManualGroomDoc gd2;
+            std::string e4;
+            CHECK(fbh::docFromJson(nlohmann::json::parse(fbh::docToJson(gd).dump()), gd2, e4), "dyn doc json round trip");
+            auto Rg2 = fbh::buildManualGroom(*hs, gd2);
+            const auto& gm = Rg2.groom;
+            fbh::HairSim sim;
+            sim.init(gm, &hm);
+            sim.alwaysAudit = true;
+            sim.reset(glm::mat4(1.0f));
+            fbh::SimParams P;
+            P.windSpeed = 8.5f;
+            P.windDir = glm::normalize(glm::vec3(-0.95f, 0.0f, -0.25f));
+            float maxRootDrift = 0.0f, maxStretch = 0.0f, maxStepJump = 0.0f;
+            std::vector<glm::vec3> prevHead;
+            for (int f = 0; f < 45; ++f) {
+                const float yaw = 35.0f * std::sin(float(f) / 60.0f * 3.2f);
+                const glm::mat4 M = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 1, 0));
+                const glm::mat4 Mi = glm::inverse(M);
+                const glm::quat hq = glm::quat_cast(glm::mat3(M));
+                sim.step(1.0f / 60.0f, M, P, float(f) / 60.0f);
+                maxStretch = std::max(maxStretch, sim.stats.maxStretch);
+                std::vector<glm::vec3> curHead;
+                curHead.reserve(gm.strandFirst.size());
+                for (size_t s = 0; s < gm.strandFirst.size(); s += 4) {
+                    const uint32_t fi = gm.strandFirst[s], cnt = gm.strandCount[s];
+                    const int gi = gm.strandGuide[s];
+                    const glm::vec3 rw = fbh::evalRenderedStrandPointWorld(gm, hm, sim, M, Mi, hq, gi, fi);
+                    const glm::vec3 rh = glm::vec3(Mi * glm::vec4(rw, 1.0f));
+                    maxRootDrift = std::max(maxRootDrift, glm::length(rh - gm.pos[fi]));
+                    const glm::vec3 tw = fbh::evalRenderedStrandPointWorld(gm, hm, sim, M, Mi, hq, gi, fi + cnt - 1);
+                    curHead.push_back(glm::vec3(Mi * glm::vec4(tw, 1.0f)));
+                }
+                if (!prevHead.empty()) {
+                    for (size_t i = 0; i < curHead.size(); ++i)
+                        maxStepJump = std::max(maxStepJump, glm::length(curHead[i] - prevHead[i]));
+                }
+                prevHead.swap(curHead);
+            }
+            CHECK(maxRootDrift < 5e-5f, "attached roots stay rigid under wind+turn (max drift %.4f mm)", maxRootDrift * 1000.0f);
+            CHECK(maxStretch < 1e-3f, "dynamic guide stretch bounded (%.6f)", maxStretch);
+            CHECK(maxStepJump < 0.040f, "no vertex teleport during wind+turn (max jump %.1f mm)", maxStepJump * 1000.0f);
         }
     }
 

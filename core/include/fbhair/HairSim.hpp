@@ -314,6 +314,11 @@ private:
                         touching[k] = true;
                     }
                 }
+                if (H->nearEarVolume(q, 0.001f)) {
+                    glm::vec3 qPrev(Msi * glm::vec4(p[std::max(0, k - 1)], 1.0f));
+                    if (H->clampEar(q, qPrev)) touching[k] = true;
+                }
+                if (H->clampEarBowl(q, 0.0025f)) touching[k] = true;
                 if (touching[k]) p[k] = glm::vec3(Ms * glm::vec4(q, 1.0f));
             };
             for (int k = pin; k < M; ++k) d[k] = glm::vec3(0.0f);
@@ -337,18 +342,37 @@ private:
                 // Post-DFTL spherical-arc surface + midpoint projection (gated to near-surface nodes <14mm so free-air locks skip 4x SDF lookups!)
                 for (int k = pin; k < M; ++k) {
                     size_t i = idx(gi, k);
-                    if (nodeSd[k] < nearThresh || nodeSd[k - 1] < nearThresh) {
+                    const glm::vec3 qPk(Msi * glm::vec4(p[k], 1.0f));
+                    if (nodeSd[k] < nearThresh || nodeSd[k - 1] < nearThresh ||
+                        H->nearEarVolume(qPk, 0.004f) || H->onAuricle(qPk, 0.004f)) {
                         for (int arc = 0; arc < 2; ++arc) {
                             collide(k);
                             glm::vec3 qPrev(Msi * glm::vec4(p[k - 1], 1.0f));
                             glm::vec3 qCur(Msi * glm::vec4(p[k], 1.0f));
                             glm::vec3 gm;
-                            float sdm = H->sdf(0.5f * (qPrev + qCur), gm);
+                            glm::vec3 qMid = 0.5f * (qPrev + qCur);
+                            float sdm = H->sdf(qMid, gm);
                             float midClr = P.collisionRadius * ((k >= M - 4) ? 0.92f : 0.85f);
                             if (sdm < midClr) {
                                 qCur += gm * ((midClr - sdm) * 1.38f);
                                 p[k] = glm::vec3(Ms * glm::vec4(qCur, 1.0f));
                                 touching[k] = true;
+                            }
+                            if (H->nearEarVolume(qMid, 0.001f)) {
+                                glm::vec3 qMid0 = qMid;
+                                if (H->clampEar(qMid, qPrev)) {
+                                    qCur += (qMid - qMid0) * 1.25f;
+                                    p[k] = glm::vec3(Ms * glm::vec4(qCur, 1.0f));
+                                    touching[k] = true;
+                                }
+                            }
+                            {
+                                glm::vec3 qMid0 = qMid;
+                                if (H->clampEarBowl(qMid, 0.0020f)) {
+                                    qCur += (qMid - qMid0) * 1.25f;
+                                    p[k] = glm::vec3(Ms * glm::vec4(qCur, 1.0f));
+                                    touching[k] = true;
+                                }
                             }
                             glm::vec3 dir = p[k] - p[k - 1];
                             float l = glm::length(dir);
@@ -556,7 +580,8 @@ inline bool clampRenderedPointHead(const HeadModel& H, glm::vec3& qh, const glm:
             ga += (nlg > 0.35f ? ng / nlg : rad) * (margin + 0.0010f - sg);
             sg = sampleUnionRgba8(H, ga, ng);
         }
-        if (sg > 0.0004f) {
+        const glm::vec3 dga = ga - q1;
+        if (sg > 0.0004f && glm::dot(dga, dga) < 0.032f * 0.032f) {
             gClampTrace |= 4;
             const float need = std::min(margin, 0.85f * sg);
             float lo = 0.0f, hi = 1.0f;
@@ -565,6 +590,8 @@ inline bool clampRenderedPointHead(const HeadModel& H, glm::vec3& qh, const glm:
                 if (sampleUnionRgba8(H, glm::mix(ga, q1, mid), ng) > need) lo = mid; else hi = mid;
             }
             q1 = glm::mix(ga, q1, lo);
+        } else {
+            q1 += rad * (margin - sd1 + 0.001f);
         }
     }
     qh = q1;
