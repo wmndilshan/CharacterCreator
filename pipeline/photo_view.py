@@ -234,7 +234,7 @@ def observe(bgr, obs68=None, mean_lmk3d=None, scrfd="auto") -> dict:
 
 
 def route(rec: dict, slot: str) -> dict:
-    """Decision for a photo given in `slot` ('front', 'left' or 'right'): {'accept': bool, 'code', 'message'}.
+    """Decision for a photo given in `slot` ('front', 'left', 'right' or 'aux'): {'accept': bool, 'code', 'message'}.
     A rejected front photo stops the build; a rejected side photo is left out of the fit, and both are reported."""
     vc, status = rec.get("view_class"), rec.get("status", "")
     yaw = rec.get("yaw_deg")
@@ -253,6 +253,15 @@ def route(rec: dict, slot: str) -> dict:
                     "message": "No human face was found in the front photo (" + "; ".join(rec.get("reasons", [])) + ")."}
         return {"accept": False, "code": status or "uncertain",
                 "message": "The front photo cannot be used: " + "; ".join(rec.get("reasons", [])) + "."}
+    if slot == "aux":       # an extra camera view of the same person (Stage 2d): any non-profile face view
+        if vc in ("frontal", "three_quarter", "high_yaw"):
+            return {"accept": True, "code": "ok", "message": ""}
+        if vc in ("profile_left", "profile_right"):
+            side = "right" if vc == "profile_right" else "left"
+            return {"accept": False, "code": "aux_is_profile",
+                    "message": f"The extra photo is a {side} side profile{ystr}: give it as the {side} profile (--{side})."}
+        return {"accept": False, "code": status or vc or "uncertain",
+                "message": "The extra photo cannot be used: " + "; ".join(rec.get("reasons", [])) + "."}
     want = "profile_left" if slot == "left" else "profile_right"
     other = "right" if slot == "left" else "left"
     if vc == want:

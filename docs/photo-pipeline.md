@@ -24,6 +24,7 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | 1b. Identity prior (`--identity-prior`) | MICA (ArcFace → FLAME shape) estimates the identity from the front photo; the fit starts at it and is regularised toward it instead of the mean face. Optional assets; skipped and recorded when missing | `identity_prior.py`, `photo_to_character.py` |
 | 2. FLAME fit | shape + expression + jaw opening + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth | `photo_to_character.py` (`build_side_targets`) |
+| 2d. Extra views (`--aux-view`, experimental) | extra photos of the same person (three-quarters, a second front) fitted as perspective cameras on the shared identity, with per-view expression and visibility; gated, else ignored | `aux_views.py`, `photo_to_character.py` (`fit_aux_stage`) |
 | 3. Skin bake | photo projected into the FLAME UVs; eyes, mouth and brows excluded; frequency-separated delighting; multi-scale fill; atlas-resolution detail | `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
 | 5. Real ears (`--ears real`) | AE-SSM real-scan auricles replace FLAME's ears; optional external code | `real_ears.py` |
@@ -65,11 +66,31 @@ then classifies the photo as `frontal`, `three_quarter`, `high_yaw`, `profile_le
 | profile | the other side | used (the side fit reads the facing from the image), reported as `slot_mismatch` |
 | frontal / three-quarter / no face | `--left`/`--right` | left out of the fit, reported (`side_not_profile`); a ±40° view in a side slot used to add 0.4–0.9 mm of error |
 | same side twice | both side slots | the one in the wrong slot is left out (`duplicate_side`) |
+| any face view but a profile | `--aux-view` | fitted as an extra camera (Stage 2d) if it passes the fit gate |
+| side profile / no face | `--aux-view` | left out (`aux_is_profile` points to `--left`/`--right`) |
 
 Without the SCRFD weights the check runs on MediaPipe alone: side photos are then fitted unchecked, as before.
 `CC_VIEW_ROUTING=off` disables the check. A left profile is the photo of the subject's left side (nose toward image
 left); a right profile shows the right side. The measurements, the thresholds and their margins are in
 [research/pose-aware-photo-routing.md](research/pose-aware-photo-routing.md).
+
+## Extra views (experimental)
+
+`--aux-view PATH` (repeatable) adds another photo of the same person, for example a three-quarter view. Stage 2d
+fits it as its own perspective camera with its own expression on the one shared FLAME identity. Only landmarks
+facing that camera are used, and the far-side jaw contour is ignored. The view is kept only if the fit stays
+consistent:
+- the front landmark fit gets no worse than +10 % + 0.5 px;
+- the view's reprojection error is below 0.10 × its eye distance;
+- its fitted camera yaw is within 25° of the observed yaw.
+
+Otherwise, or on any error, the front-only fit stands. Each view's result and reason are recorded under `aux_views`
+in `character_meta.json`. Builds without `--aux-view` are unchanged.
+
+On the scan benchmark this does not measurably improve the 3D face: the held-out change is within ±0.02 mm, because
+MediaPipe's turned-view landmarks drift per subject. Treat it as a research option. `CC_AUX_LAMBDA` (default 0.25)
+weighs the extra views; higher weights hurt most subjects. Details:
+[research/multiview-identity.md](research/multiview-identity.md).
 
 ## Optional photo relief
 

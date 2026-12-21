@@ -839,7 +839,7 @@ def check_views(slots: dict) -> tuple[dict, dict | None]:
         rec = photo_view.observe(bgr, lms[MP_TO_IBUG68, :2] if lms is not None else None, L3)
         rec["source"] = str(path)
         rec.setdefault("timing_s", {})["mediapipe"] = round(t_mp, 3)
-        r = photo_view.route(rec, slot)
+        r = photo_view.route(rec, "aux" if slot.startswith("aux") else slot)
         rec["route"] = r
         rep["views"][slot] = rec
         if r["message"]:
@@ -860,6 +860,97 @@ def check_views(slots: dict) -> tuple[dict, dict | None]:
     rep["timing_s"] = round(time.perf_counter() - t0, 3)
     fr = rep["views"].get("front", {}).get("route")
     return rep, (fr if fr is not None and not fr["accept"] else None)
+
+
+AUX_LAMBDA = float(os.environ.get("CC_AUX_LAMBDA", "0.25"))        # weight of an extra view's landmarks vs the front's
+AUX_TAU = float(os.environ.get("CC_AUX_TAU", "0.15"))              # landmark visible if its surface normal z > tau
+AUX_CONTOUR = os.environ.get("CC_AUX_CONTOUR", "near")             # jaw contour in extra views: near / all / none
+AUX_GATE = os.environ.get("CC_AUX_GATE", "on")                     # off: accept every fitted extra view (research)
+AUX_MAX_RMS_IOD = float(os.environ.get("CC_AUX_MAX_RMS_IOD", "0.10"))   # per-view visible-landmark RMS / eye distance
+AUX_SET = os.environ.get("CC_AUX_SET", "all")                       # all / inner (no brows, no contour)
+AUX_MAX_YAW_DIFF = 25.0                                           # fitted camera yaw vs the observed yaw (deg)
+
+
+def fit_aux_stage(aux_views, qx, res_joint, lb, ub, ib, K, L_T, L_S, L_E, T_T, T_S, w_lmk, expr_reg, iod_front, obs2d,
+                  landmarks3d, aux_fixed) -> dict:
+    """Stage 2d (aux_views.py): extra photos as perspective cameras on the shared identity. Gate (observable only): the
+    front landmark RMS may not rise more than 10 % + 0.5 px; each view's visible-landmark RMS must stay under
+    AUX_MAX_RMS_IOD x its eye distance and its fitted yaw within 25 deg of the observed yaw; failing views are dropped
+    and the rest refitted once; with none left the front-only fit stands. Accepted views go into aux_fixed."""
+    import time
+    import aux_views as av
+    t0 = time.perf_counter()
+    rep = {"schema": av.SCHEMA, "settings": {"lambda": AUX_LAMBDA, "tau": AUX_TAU, "contour": AUX_CONTOUR, "gate": AUX_GATE,
+                                             "max_rms_iod": AUX_MAX_RMS_IOD}, "views": [], "accepted": False}
+
+    def front_rms(q):
+        px, _ = project_persp((rodrigues(q[1:4]) @ landmarks3d(q).T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
+        return float(np.sqrt(np.mean(np.sum((px - obs2d) ** 2, axis=1))))
+    L3 = L_T + L_S @ qx[ib:ib + K]
+    views = []
+    for path, rec in aux_views:
+        v = {"name": Path(path).name, "source": str(path)}
+        bgr, lms, _, err = detect_face(Path(path))
+        if bgr is None:
+            v.update(used=False, reason=err); rep["views"].append(v); continue
+        H, W = bgr.shape[:2]
+        obs = lms[MP_TO_IBUG68, :2].astype(np.float64)
+        if rec is None:                                      # view routing off: observe the pose here (no SCRFD)
+            import photo_view
+            rec = photo_view.observe(bgr, obs, flame_mean_landmarks(), scrfd=None)
+        yaw0 = float(rec.get("yaw_deg") or 0.0)
+        f = 2.5 * float(max(H, W))
+        iod = float(np.linalg.norm(obs[45] - obs[36]))       # outer eye corners: the front's iod_px definition
+        fh = float(np.linalg.norm(obs[8] - obs[27]))         # nasion -> chin: the yaw-invariant scale
+        v.update(image_size=[W, H], f_px=f, iod_px=iod, face_height_px=fh, observed_yaw_deg=yaw0, view_class=rec.get("view_class"))
+        views.append({"obs": obs, "f": f, "iod": iod, "fh": fh, "yaw0": yaw0, "rep": v,
+                      "cam": av.init_camera(L3, obs, f, np.radians(yaw0))})
+        rep["views"].append(v)
+    model = dict(L_T=L_T, L_S=L_S, L_E=L_E, T_T=T_T, T_S=T_S, w_lmk=w_lmk, expr_reg=expr_reg)
+    before = front_rms(qx)
+    rep["front_rms_px_before"] = before
+    live = list(views)
+    for attempt in range(2):
+        if not live:
+            break
+        fv = [{"obs": v["obs"], "f": v["f"], "cam": v["cam"]} for v in live]
+        fh_front = float(np.linalg.norm(obs2d[8] - obs2d[27]))
+        lam = [AUX_LAMBDA * fh_front / max(v["fh"], 1e-6) for v in live]   # each view's pixels -> the front's scale
+        q, out = av.fit(model, {"res": res_joint, "q": qx, "lb": lb, "ub": ub, "ib": ib, "K": K}, fv,
+                        tau=AUX_TAU, contour=AUX_CONTOUR, lam_per_view=lam,
+                        drop=(list(range(0, 27)) if AUX_SET == "inner" else None))
+        after = front_rms(q)
+        bad = []
+        for v, o in zip(live, out):
+            r = o["rms_px"] / max(v["iod"], 1e-6) if o["rms_px"] is not None else np.inf
+            dyaw = abs(o["yaw_deg"] - v["yaw0"])
+            v["rep"].update(fitted_yaw_deg=o["yaw_deg"], rms_px=o["rms_px"], rms_iod=r, n_visible=o["n_visible"],
+                            yaw_diff_deg=dyaw)
+            v["fit"] = o
+            if AUX_GATE != "off" and (r > AUX_MAX_RMS_IOD or dyaw > AUX_MAX_YAW_DIFF):
+                bad.append(v)
+        front_ok = AUX_GATE == "off" or after <= 1.10 * before + 0.5
+        rep["front_rms_px_after"] = after
+        if front_ok and not bad:
+            rep["accepted"] = True
+            rep["q"] = q
+            for v, l_ in zip(live, lam):
+                v["rep"]["used"] = True
+                aux_fixed.append({"cam": v["fit"]["cam"], "psi": v["fit"]["psi"], "obs": v["obs"], "f": v["f"],
+                                  "vis": v["fit"]["vis"], "lam": l_})
+            break
+        for v in bad:
+            v["rep"].update(used=False, reason=f"gate: rms/iod {v['rep']['rms_iod']:.3f}, yaw diff {v['rep']['yaw_diff_deg']:.1f}")
+        if not front_ok:
+            for v in live:
+                v["rep"].update(used=False, reason=f"gate: front landmark RMS {before:.2f} -> {after:.2f} px")
+            break
+        drop_ids = {id(v) for v in bad}
+        live = [v for v in live if id(v) not in drop_ids]
+    rep["n_used"] = len(aux_fixed)
+    rep["timing_s"] = round(time.perf_counter() - t0, 2)
+    print("aux views:", json.dumps({k: v for k, v in rep.items() if k != "q"}, default=float), file=sys.stderr)
+    return rep
 
 
 def write_rejection(out_dir: Path, meta_name: str, rej: dict, rep: dict) -> dict:
@@ -1462,7 +1553,8 @@ def fit_cheek_width(posed, masks, observed, rotation, scale, focal, tx, ty, imag
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
                  gender: str, out_dir: Path, landmarks_json: Path | None = None,
                  alignment_dir: Path | None = None, eye_render: Path | None = None,
-                 identity_prior: Path | None = None) -> dict:
+                 identity_prior: Path | None = None, aux_views: list | None = None) -> dict:
+    """aux_views: [(path, photo_view record or None)] extra camera views of the same person (Stage 2d)"""
     out_dir.mkdir(parents=True, exist_ok=True)
     al_views = {}
     front_parse = None
@@ -1668,6 +1760,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     total_q = idx_e1 + (1 if JAW_FIT else 0)          # + jaw pitch (rad) for an open mouth
 
     outline = {"idx": None, "x": None}
+    aux_fixed: list[dict] = []
+    import aux_views as aux_mod
 
     def res_joint(q):
         sc = np.exp(q[0])
@@ -1696,6 +1790,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             jw3 = max(0.06, float(L3[16, 0] - L3[0, 0]))
             fh3 = max(0.05, float(L3[27, 1] - L3[8, 1]) * 1.45)
             extra.append(0.20 * iod_px * ((jw3 / fh3) - back_wh))
+        for av_ in aux_fixed:              # accepted auxiliary views (Stage 2d): fixed cameras + expressions, shared beta
+            pa = aux_mod.project(L_T + L_S @ beta + L_E @ av_["psi"], av_["cam"], av_["f"])
+            extra.extend((av_["lam"] * (pa - av_["obs"]) * (w_lmk * av_["vis"])[:, None]).ravel())
+            extra.extend(expr_prior_reg * av_["psi"])
         if outline["idx"] is not None:     # front face silhouette (cheeks / jaw), fixed correspondences per solve
             ids = outline["idx"]
             Vo = posed(ids, beta, psi, jaw)
@@ -1766,6 +1864,22 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             else:
                 outline["idx"], outline["x"] = None, None
             print("face outline fit:", json.dumps(outline_report), file=sys.stderr)
+
+    # Stage 2d: auxiliary views (three-quarters, a second front) as extra perspective cameras on the shared identity;
+    # gated on what the build can observe (front landmark fit, per-view reprojection, camera vs observed yaw), else the
+    # front-only result stands. Runs before 2b so the profile and cranium stages see the accepted views.
+    aux_report = {}
+    if aux_views:
+        try:
+            aux_report = fit_aux_stage(aux_views, qx, res_joint, lb, ub, idx_b0, N_PC, L_T, L_S, L_E, vt[F[lmk_f]],
+                                       S50[F[lmk_f]], w_lmk, expr_prior_reg, iod_px, obs2d, landmarks3d, aux_fixed)
+        except Exception as e:                                # an optional stage never fails the build
+            aux_fixed.clear()
+            aux_report = {"accepted": False, "error": f"{type(e).__name__}: {e}"}
+            print(f"Warning: auxiliary views ignored ({aux_report['error']})", file=sys.stderr)
+    if aux_report.get("accepted"):
+        qx = aux_report.pop("q")
+    aux_report.pop("q", None)
 
     # Stage 2b (Phase 20 likeness): joint multi-view fit. The front photo alone cannot see depth (nose projection,
     # forehead slope, lip and chin position): the side photos constrain it directly. One shared identity (beta) is fit
@@ -2141,6 +2255,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "focal_px": f_px,
         "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
         "multiview": mv_report,
+        "aux_views": aux_report,
         "face_outline": outline_report,
         "observations": observations,
         "identity_prior": prior_report,
@@ -2201,6 +2316,9 @@ def main() -> int:
     ap.add_argument("--front", default="", help="Front portrait image path (.jpg/.png)")
     ap.add_argument("--left", default="", help="Optional left profile photo")
     ap.add_argument("--right", default="", help="Optional right profile photo")
+    ap.add_argument("--aux-view", action="append", default=[],
+                    help="Optional extra photo of the same person from another angle (three-quarter, a second front), "
+                         "repeatable: fitted as an extra camera on the shared identity (Stage 2d), gated, else ignored")
     ap.add_argument("--alignment-dir", default="", help="Optional Photo Workspace directory with alignment.json & *_parsing.png")
     ap.add_argument("--gender", default="auto", choices=["auto", "female", "male"])
     ap.add_argument("--landmarks-json", default="", help="Optional JSON overriding 68 2D landmarks")
@@ -2230,7 +2348,8 @@ def main() -> int:
     views_rep = None
     if VIEW_ROUTING != "off" and front_p is not None:
         views_rep, rej = check_views({"front": front_p, "left": Path(args.left) if args.left else None,
-                                      "right": Path(args.right) if args.right else None})
+                                      "right": Path(args.right) if args.right else None,
+                                      **{f"aux{k + 1}": Path(a) for k, a in enumerate(args.aux_view)}})
         if rej is not None:
             write_rejection(Path(args.out), "character_meta.json", rej, views_rep)
             return 1
@@ -2238,6 +2357,12 @@ def main() -> int:
             v = views_rep["views"].get(slot)
             if v is not None and not v["route"]["accept"]:
                 setattr(args, slot, "")
+
+    if views_rep is not None:     # extra views that passed the photo check, with their records (observed yaw)
+        aux = [(Path(a), views_rep["views"][f"aux{k + 1}"]) for k, a in enumerate(args.aux_view)
+               if views_rep["views"].get(f"aux{k + 1}", {}).get("route", {}).get("accept")]
+    else:
+        aux = [(Path(a), None) for a in args.aux_view]
 
     if al_dir is None and front_p is not None and (args.left or args.right):
         al_dir = auto_align(front_p, Path(args.left) if args.left else None, Path(args.right) if args.right else None, Path(args.out))
@@ -2258,6 +2383,7 @@ def main() -> int:
         al_dir,
         Path(args.eye_render) if args.eye_render else None,
         prior_p,
+        aux,
     )
     if (prior_auto is not None or views_rep is not None) and res.get("ok"):
         meta_p = Path(args.out) / "character_meta.json"
