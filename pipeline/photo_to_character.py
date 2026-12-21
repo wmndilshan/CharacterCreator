@@ -1011,6 +1011,50 @@ def build_side_targets(side_views_data, F, side_names=None) -> list:
 CRANIUM_FIT = __import__("os").environ.get("FB_CRANIUM_FIT", "1") != "0"
 FACE_OUTLINE_FIT = __import__("os").environ.get("FB_FACE_OUTLINE_FIT", "1") != "0"
 W_OUTLINE = 0.35        # per row target, px; the 68 landmarks weigh ~1 each
+# Learned identity prior (--identity-prior): the shape regulariser pulls toward the prior instead of the mean face.
+PRIOR_WEIGHT = float(os.environ.get("CC_IDENTITY_PRIOR_WEIGHT", "4.0"))
+PRIOR_MAX_COEFF = 8.0
+JAW_FIT_MODE = os.environ.get("CC_JAW_FIT", "auto").lower()     # auto (open-mouth photos), on, off
+JAW_OPEN_GATE = 0.08    # MediaPipe jawOpen; below it photo_lip_correction treats the mouth as closed
+JAW_MAX_RAD = 0.45      # ~26 deg, a wide-open mouth   # |coefficient| in FLAME std units; larger is not a face the shape space describes
+
+
+def load_identity_prior(path: Path, vt: np.ndarray, S: np.ndarray, gen_fd) -> tuple:
+    """A learned identity estimate for the fit (schema cc_identity_prior_v1, written by an offline estimator such as
+    MICA): {"schema", "model": "generic_flame2020", "shape": [<= 300 FLAME-2020 generic shape coefficients]}.
+
+    The prior mesh V_p = generic template + generic shapedirs @ shape is re-expressed in the basis being fitted (the
+    gender model's first N PCs): beta_p = least squares of (V_p - vt) on S, and the remainder D = V_p - vt - S beta_p
+    (the prior's components beyond N, plus any template difference between the gender and generic models) is kept as a
+    fixed offset of the template. vt + D + S beta_p equals V_p exactly, so nothing is copied across bases blindly.
+    Returns (beta_p, D, report), or (None, None, report) with the reason; the caller then fits without a prior."""
+    import hashlib
+    rep = {"used": False, "path": str(path)}
+    try:
+        raw = Path(path).read_bytes()
+        d = json.loads(raw)
+        if d.get("schema") != "cc_identity_prior_v1":
+            raise ValueError(f"schema {d.get('schema')!r}")
+        if d.get("model") != "generic_flame2020":
+            raise ValueError(f"model {d.get('model')!r} (only generic_flame2020)")
+        c = np.asarray(d.get("shape", []), dtype=np.float64).ravel()
+        n_gen = int(np.asarray(gen_fd["shapedirs"]).shape[2]) - 100      # FLAME 2020: 300 shape + 100 expression
+        if not (S.shape[2] <= len(c) <= n_gen):
+            raise ValueError(f"{len(c)} coefficients (need {S.shape[2]}..{n_gen})")
+        if not np.all(np.isfinite(c)) or np.abs(c).max() > PRIOR_MAX_COEFF:
+            raise ValueError("coefficients non-finite or beyond the shape space")
+    except Exception as e:
+        rep["fallback"] = f"invalid identity prior: {e}"[:300]
+        return None, None, rep
+    sd_g = np.asarray(gen_fd["shapedirs"], dtype=np.float64)[:, :, :len(c)]
+    V_p = np.asarray(gen_fd["v_template"], dtype=np.float64) + sd_g @ c
+    A = S.reshape(-1, S.shape[2])
+    beta_p = np.linalg.lstsq(A, (V_p - vt).ravel(), rcond=None)[0]
+    D = V_p - vt - S @ beta_p
+    rep.update({"used": True, "source": str(d.get("source", ""))[:200], "sha256": hashlib.sha256(raw).hexdigest(),
+                "n_coeffs": int(len(c)), "weight": PRIOR_WEIGHT, "beta_prior_norm": float(np.linalg.norm(beta_p)),
+                "offset_rms_mm": float(np.sqrt(np.mean(np.sum(D ** 2, axis=1))) * 1000.0)})
+    return beta_p, D, rep
 
 
 def fit_cranium(q0, side_fits, front_parse, obs2d, img_shape, out_dir, side_views_data, m) -> tuple[dict, np.ndarray | None]:
@@ -1088,7 +1132,7 @@ def fit_cranium(q0, side_fits, front_parse, obs2d, img_shape, out_dir, side_view
         return np.concatenate([fsil.ray_residuals(pf(q, Vc[idx]), cen, rays, W_RAY) for cen, rays, idx, pf in cs])
 
     def lmk_rms(q):
-        L3 = m["L_T"] + m["L_S"] @ q[b0:b1] + m["L_E"] @ q[b1:total_q]
+        L3 = m["lmk3"](q)
         return float(np.sqrt(np.mean(np.sum((proj_front(q, L3) - obs2d) ** 2, axis=1))))
 
     def rms(r):
@@ -1337,7 +1381,8 @@ def fit_cheek_width(posed, masks, observed, rotation, scale, focal, tx, ty, imag
 
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
                  gender: str, out_dir: Path, landmarks_json: Path | None = None,
-                 alignment_dir: Path | None = None, eye_render: Path | None = None) -> dict:
+                 alignment_dir: Path | None = None, eye_render: Path | None = None,
+                 identity_prior: Path | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     al_views = {}
     front_parse = None
@@ -1403,10 +1448,50 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     lmk_f = np.asarray(lm_emb["full_lmk_faces_idx"]).reshape(-1).astype(np.int64)
     lmk_b = np.asarray(lm_emb["full_lmk_bary_coords"]).reshape(-1, 3)
 
+    # Learned identity prior: the template absorbs the prior's fixed remainder (every stage below, the side views and
+    # the cranium included, sees the same template), the fit starts at the prior and is regularised toward it.
+    beta_prior = np.zeros(N_PC)
+    prior_report = {"used": False}
+    if identity_prior is not None:
+        bp, D_prior, prior_report = load_identity_prior(identity_prior, vt, S50, gen_fd)
+        if bp is not None:
+            beta_prior = np.clip(bp, -3.39, 3.39)
+            vt = vt + D_prior + S50 @ (bp - beta_prior)      # a clipped coefficient keeps its excess in the offset
+        print("identity prior:", json.dumps(prior_report), file=sys.stderr)
+
     # Barycentric landmark linear system: (68, 3), (68, 3, 50), (68, 3, 15)
     L_T = np.einsum("lk,lkc->lc", lmk_b, vt[F[lmk_f]])
     L_S = np.einsum("lk,lkcj->lcj", lmk_b, S50[F[lmk_f]])
     L_E = np.einsum("lk,lkcj->lcj", lmk_b, E15[F[lmk_f]])
+
+    # FLAME jaw joint for open-mouth photos. Without it an open jaw can only be explained by the 15 expression PCs and
+    # the identity, and the rest lands in the NEUTRAL head (a longer chin). FLAME's own LBS for the jaw joint alone
+    # (global / neck / eyes at rest) plus its pose correctives; the joint is regressed from the shaped head, so it is
+    # linear in beta and psi. Fitted only when MediaPipe sees an open jaw (the same jawOpen threshold the lip-closure
+    # correction uses for 'closed'); otherwise the problem is exactly the one without a jaw.
+    jaw_open_bs = float((bs or {}).get("jawOpen", 0.0))
+    JAW_FIT = JAW_FIT_MODE == "on" or (JAW_FIT_MODE == "auto" and jaw_open_bs >= JAW_OPEN_GATE)
+    Jreg = fd["J_regressor"]
+    jreg = np.asarray(Jreg.todense() if hasattr(Jreg, "todense") else Jreg, dtype=np.float64)[2]
+    J2_T, J2_S, J2_E = jreg @ vt, np.einsum("v,vcj->cj", jreg, S50), np.einsum("v,vcj->cj", jreg, E15)
+    w_jaw = np.asarray(fd["weights"], dtype=np.float64)[:, 2]
+    P_jaw = np.asarray(fd["posedirs"], dtype=np.float64)[:, :, 9:18]       # pose-feature block of joint 2 (jaw)
+    lmk_vids = F[lmk_f].ravel()
+
+    def posed(ids, beta_, psi_, jaw_):
+        V = vt[ids] + S50[ids] @ beta_ + E15[ids] @ psi_
+        if jaw_ == 0.0:
+            return V
+        Rj = rodrigues(np.array([jaw_, 0.0, 0.0]))
+        J2 = J2_T + J2_S @ beta_ + J2_E @ psi_
+        V = V + P_jaw[ids] @ (Rj - np.eye(3)).ravel()
+        return V + w_jaw[ids, None] * ((V - J2) @ Rj.T + J2 - V)
+
+    def landmarks3d(q):
+        beta_, psi_ = q[idx_b0:idx_e0], q[idx_e0:idx_e1]
+        if not JAW_FIT:
+            return L_T + L_S @ beta_ + L_E @ psi_
+        return np.einsum("lk,lkc->lc", lmk_b, posed(lmk_vids, beta_, psi_, float(q[idx_e1])).reshape(68, 3, 3))
 
     obs2d = lms[MP_TO_IBUG68, :2].copy()  # (68, 2)
     fv_pts = al_views.get("front", {}).get("points", {})
@@ -1427,6 +1512,15 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 lms[MP_TO_IBUG68, :2] = obs2d
         except Exception as e:
             print(f"Warning: ignoring invalid --landmarks-json ({e})", file=sys.stderr)
+    # Shared observations: a front-only build gets the same validated BiSeNet parse the Photo Workspace would give it,
+    # once, for every parse consumer below (face outline, cranium rays, skin-keep mask, facial-hair ROI, brows, hair
+    # metrics). An unavailable or rejected parse keeps the landmark-only path and records why.
+    observations = {"front_parse": {"source": "alignment_dir", "used": front_parse is not None}}
+    if front_parse is None:
+        import photo_observations
+        front_parse, observations["front_parse"] = photo_observations.front_parse(bgr, lms, obs2d, out_dir / "front_parsing.png")
+        print("front observations:", json.dumps({k: v for k, v in observations["front_parse"].items() if k != "checks"}), file=sys.stderr)
+
     # Interior landmarks weighted higher than jaw contour
     w_lmk = np.ones(68, dtype=np.float64)
     w_lmk[:17] = 0.65   # jaw contour
@@ -1455,12 +1549,13 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     # Initial pose from outer eye span & mean eye center + portrait focal length
     H_img, W_img = bgr.shape[:2]
     iod_px = float(np.linalg.norm(obs2d[45] - obs2d[36]))
-    iod_3d = float(np.linalg.norm(L_T[45] - L_T[36]))
+    L_init = L_T + L_S @ beta_prior          # the prior's landmarks (the mean face's without a prior)
+    iod_3d = float(np.linalg.norm(L_init[45] - L_init[36]))
     s0 = iod_px / max(iod_3d, 1e-4)
     f0 = 2.5 * float(max(H_img, W_img))
     log_f0 = float(np.log(f0))
     c2d = obs2d[27:48].mean(axis=0)
-    c3d = L_T[27:48].mean(axis=0)
+    c3d = L_init[27:48].mean(axis=0)
     tx0 = c2d[0] - s0 * c3d[0]
     ty0 = c2d[1] + s0 * c3d[1]
 
@@ -1468,7 +1563,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     def res_pose(p):
         sc = np.exp(p[0])
         R = rodrigues(p[1:4])
-        X = (R @ L_T.T).T
+        X = (R @ L_init.T).T
         px, _ = project_persp(X, sc, f0, p[4], p[5])
         return ((px - obs2d) * w_lmk[:, None]).ravel()
 
@@ -1477,11 +1572,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     expr_prior_reg = 0.040 * iod_px
     shape_reg = 0.022 * iod_px
+    if prior_report.get("used"):
+        shape_reg *= PRIOR_WEIGHT              # a learned per-subject estimate is tighter than the population prior
 
     # Stage 2: Joint Pose (6) + Perspective Focal log_f (1) + Identity beta (N_PC=50) + Temp Expression psi (15)
     idx_b0 = 7
     idx_e0 = idx_b0 + N_PC
-    total_q = idx_e0 + 15
+    idx_e1 = idx_e0 + 15
+    total_q = idx_e1 + (1 if JAW_FIT else 0)          # + jaw pitch (rad) for an open mouth
 
     outline = {"idx": None, "x": None}
 
@@ -1491,13 +1589,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         tx, ty = q[4], q[5]
         f_px = float(np.exp(q[6]))
         beta = q[idx_b0:idx_e0]
-        psi = q[idx_e0:total_q]
-        L3 = L_T + L_S @ beta + L_E @ psi
+        psi = q[idx_e0:idx_e1]
+        jaw = float(q[idx_e1]) if JAW_FIT else 0.0
+        L3 = landmarks3d(q)
         X = (R @ L3.T).T
         px, _ = project_persp(X, sc, f_px, tx, ty)
         data_err = ((px - obs2d) * w_lmk[:, None]).ravel()
-        reg_b = shape_reg * beta
-        reg_e = expr_prior_reg * psi
+        reg_b = shape_reg * (beta - beta_prior)
+        reg_e = expr_prior_reg * (np.append(psi, jaw) if JAW_FIT else psi)
         reg_f = np.array([0.25 * iod_px * (q[6] - log_f0)], dtype=np.float64)
         extra = []
         if side_ratios:
@@ -1513,7 +1612,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             extra.append(0.20 * iod_px * ((jw3 / fh3) - back_wh))
         if outline["idx"] is not None:     # front face silhouette (cheeks / jaw), fixed correspondences per solve
             ids = outline["idx"]
-            Vo = vt[ids] + S50[ids] @ beta + E15[ids] @ psi
+            Vo = posed(ids, beta, psi, jaw)
             po, _ = project_persp((R @ Vo.T).T, sc, f_px, tx, ty)
             extra.extend(W_OUTLINE * (po[:, 0] - outline["x"]))
         return np.concatenate([data_err, reg_b, reg_e, reg_f, np.asarray(extra, dtype=np.float64)])
@@ -1521,11 +1620,15 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     q0 = np.zeros(total_q, dtype=np.float64)
     q0[:6] = sol_pose.x
     q0[6] = log_f0
+    q0[idx_b0:idx_e0] = beta_prior
     lb = np.full(total_q, -np.inf)
     ub = np.full(total_q, np.inf)
     lb[6], ub[6] = log_f0 - 0.65, log_f0 + 0.65
     lb[idx_b0:idx_e0], ub[idx_b0:idx_e0] = -3.4, 3.4
-    lb[idx_e0:total_q], ub[idx_e0:total_q] = -3.5, 3.5
+    lb[idx_e0:idx_e1], ub[idx_e0:idx_e1] = -3.5, 3.5
+    if JAW_FIT:
+        lb[idx_e1], ub[idx_e1] = 0.0, JAW_MAX_RAD
+        q0[idx_e1] = 0.5 * JAW_OPEN_GATE * JAW_MAX_RAD      # a small opening; the landmarks set the rest
     sol = least_squares(res_joint, q0, bounds=(lb, ub), max_nfev=95)
     qx = sol.x.copy()
 
@@ -1545,12 +1648,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         cand_o = np.nonzero(~drop)[0]
 
         def edge_rms(q, ids, xs):
-            Vo = vt[ids] + S50[ids] @ q[idx_b0:idx_e0] + E15[ids] @ q[idx_e0:total_q]
+            Vo = posed(ids, q[idx_b0:idx_e0], q[idx_e0:idx_e1], float(q[idx_e1]) if JAW_FIT else 0.0)
             po, _ = project_persp((rodrigues(q[1:4]) @ Vo.T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
             return float(np.sqrt(np.mean((po[:, 0] - xs) ** 2)))
 
         def refresh(q):
-            Vc = vt[cand_o] + S50[cand_o] @ q[idx_b0:idx_e0] + E15[cand_o] @ q[idx_e0:total_q]
+            Vc = posed(cand_o, q[idx_b0:idx_e0], q[idx_e0:idx_e1], float(q[idx_e1]) if JAW_FIT else 0.0)
             P = np.zeros((len(vt), 2))
             P[cand_o], _ = project_persp((rodrigues(q[1:4]) @ Vc.T).T, np.exp(q[0]), float(np.exp(q[6])), q[4], q[5])
             idx = fsil.face_edge_vertices(P, cand_o, tg, max(3.0, 0.012 * fh_px))
@@ -1560,14 +1663,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         if len(tg) >= 20:
             ids0, xs0 = refresh(qx)
             before = edge_rms(qx, ids0, xs0)
-            lmk_before = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(qx[1:4]) @ (L_T + L_S @ qx[idx_b0:idx_e0] + L_E @ qx[idx_e0:total_q]).T).T, np.exp(qx[0]), float(np.exp(qx[6])), qx[4], qx[5])[0] - obs2d) ** 2, axis=1))))
+            lmk_before = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(qx[1:4]) @ landmarks3d(qx).T).T, np.exp(qx[0]), float(np.exp(qx[6])), qx[4], qx[5])[0] - obs2d) ** 2, axis=1))))
             q_try = qx.copy()
             for _ in range(3):
                 outline["idx"], outline["x"] = refresh(q_try)
                 q_try = least_squares(res_joint, q_try, bounds=(lb, ub), max_nfev=60).x
             ids1, xs1 = refresh(q_try)
             after = edge_rms(q_try, ids1, xs1)
-            lmk_after = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(q_try[1:4]) @ (L_T + L_S @ q_try[idx_b0:idx_e0] + L_E @ q_try[idx_e0:total_q]).T).T, np.exp(q_try[0]), float(np.exp(q_try[6])), q_try[4], q_try[5])[0] - obs2d) ** 2, axis=1))))
+            lmk_after = float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(q_try[1:4]) @ landmarks3d(q_try).T).T, np.exp(q_try[0]), float(np.exp(q_try[6])), q_try[4], q_try[5])[0] - obs2d) ** 2, axis=1))))
             accepted = after < before and lmk_after <= 1.10 * lmk_before + 0.5
             outline_report = {"targets": len(tg), "edge_rms_px_before": before, "edge_rms_px_after": after,
                               "lmk_rms_px_before": lmk_before, "lmk_rms_px_after": lmk_after, "accepted": bool(accepted)}
@@ -1708,7 +1811,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         q_full = solm.x.copy() if side_fits else qx.copy()
         crane_report, q_new = fit_cranium(q_full, side_fits, front_parse, obs2d, bgr.shape, out_dir, side_views_data, dict(
             vt=vt, S50=S50, F=F, idx_b0=idx_b0, idx_e0=idx_e0, total_q=total_q, n_side=(16 if side_fits else 0),
-            base=total_q, res_joint=res_joint, res_mv=(res_mv if side_fits else None),
+            base=total_q, res_joint=res_joint, res_mv=(res_mv if side_fits else None), lmk3=landmarks3d,
             side_residuals=(side_residuals if side_fits else None), L_T=L_T, L_S=L_S, L_E=L_E,
             bounds=((lb2, ub2) if side_fits else (lb, ub)),
             parse_boxes={k: v.get("parse_box") for k, v in al_views.items()},
@@ -1726,10 +1829,13 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     tx, ty = float(qx[4]), float(qx[5])
     f_px = float(np.exp(qx[6]))
     beta = qx[idx_b0:idx_e0]
-    psi = qx[idx_e0:total_q]
+    psi = qx[idx_e0:idx_e1]
+    jaw_rad = float(qx[idx_e1]) if JAW_FIT else 0.0
+    if prior_report.get("used"):     # how far the photo evidence moved the identity away from the learned prior
+        prior_report["fit_departure_rms_mm"] = float(np.sqrt(np.mean(np.sum((S50 @ (beta - beta_prior)) ** 2, axis=1))) * 1000.0)
 
     # Measure raw FLAME landmark RMS
-    L3_fit = L_T + L_S @ beta + L_E @ psi
+    L3_fit = landmarks3d(qx)
     X_fit = (R_cam @ L3_fit.T).T
     px_fit, ps_fit = project_persp(X_fit, sc, f_px, tx, ty)
     rms_px_raw = float(np.sqrt(np.mean(np.sum((px_fit - obs2d) ** 2, axis=1))))
@@ -1749,7 +1855,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     V_neutral_5023 = vt + S50 @ beta
     if crane_deform is not None:
         V_neutral_5023 = crane_deform[0].apply(V_neutral_5023, crane_deform[1])
-    V_posed_5023 = V_neutral_5023 + E15 @ psi
+    # photo pose = expression + jaw, measured on the undeformed head (the cranium stage pins the face)
+    V_posed_5023 = V_neutral_5023 + (posed(np.arange(len(vt)), beta, psi, jaw_rad) - (vt + S50 @ beta))
 
     masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
     op = np.load(TRANSFER_NPZ)
@@ -1801,9 +1908,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     V_obj += delta_v
     V_obj_posed += delta_v
 
-    # Leave parsed and multi-view fits under their existing silhouette gates.
-    if (FACE_OUTLINE_FIT and front_parse is None and not side_views_data and not left_path and not right_path
-            and not al_views and landmarks_json is None):
+    # The cheek-width residual is the front-only fallback for the parsed outline stage: it runs when that stage did not
+    # run or was rejected. Multi-view and Workspace fits stay under their own silhouette gates.
+    if (FACE_OUTLINE_FIT and not outline_report.get("accepted") and not side_views_data and not left_path
+            and not right_path and not al_views and landmarks_json is None):
         dx, report = fit_cheek_width(V_posed_5023, masks, obs2d, R_cam, sc, f_px, tx, ty, W_img)
         if report:
             # Transfer the same residual to the editable head after the central landmark warp.
@@ -1948,8 +2056,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
         "multiview": mv_report,
         "face_outline": outline_report,
+        "observations": observations,
+        "identity_prior": prior_report,
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
+        "jaw_pose_deg": float(np.degrees(jaw_rad)),
+        "jaw_fit": {"mode": JAW_FIT_MODE, "active": bool(JAW_FIT), "mediapipe_jawOpen": jaw_open_bs, "gate": JAW_OPEN_GATE},
         "expression_evaluation": {
             "neutral": "head.obj and Neutral preset; no photo expression displacement",
             "photo_matched": "PhotoMatchFLAME preset / face.expression name=photo_flame; expression-only rig vertex_delta",
@@ -2006,6 +2118,12 @@ def main() -> int:
     ap.add_argument("--gender", default="auto", choices=["auto", "female", "male"])
     ap.add_argument("--landmarks-json", default="", help="Optional JSON overriding 68 2D landmarks")
     ap.add_argument("--eye-render", help="Matching frontal native PhotoMatchFLAME viewport for single-view socket fitting")
+    ap.add_argument("--identity-prior", default=os.environ.get("CC_IDENTITY_PRIOR", "auto"),
+                    help="Learned identity estimate for the fit: a cc_identity_prior_v1 JSON (FLAME-2020 generic shape "
+                         "coefficients), 'auto' (estimate it with MICA, pipeline/identity_prior.py, when its assets "
+                         "are installed; the default, CC_IDENTITY_PRIOR) or 'off'. The fit starts at the prior and is "
+                         "regularised toward it instead of the mean face (CC_IDENTITY_PRIOR_WEIGHT). A missing, "
+                         "failed or invalid prior is recorded and the fit uses the mean face")
     ap.add_argument("--detect-only", action="store_true", help="Fast detection-only pass writing detect_meta.json")
     ap.add_argument("--scan-detail", default="on", choices=["on", "off"],
                     help="on: wrap the scanned base head (assets/third_party/scanstore_female_head) onto the subject and bake its "
@@ -2025,6 +2143,12 @@ def main() -> int:
     if al_dir is None and front_p is not None and (args.left or args.right):
         al_dir = auto_align(front_p, Path(args.left) if args.left else None, Path(args.right) if args.right else None, Path(args.out))
 
+    prior_p, prior_auto = None, None
+    if args.identity_prior == "auto" and front_p is not None:
+        prior_p, prior_auto = make_identity_prior(front_p, Path(args.out))
+    elif args.identity_prior not in ("", "off", "auto"):
+        prior_p = Path(args.identity_prior)
+
     res = fit_photo_3d(
         front_p,
         Path(args.left) if args.left else None,
@@ -2034,12 +2158,39 @@ def main() -> int:
         Path(args.landmarks_json) if args.landmarks_json else None,
         al_dir,
         Path(args.eye_render) if args.eye_render else None,
+        prior_p,
     )
+    if prior_auto is not None and res.get("ok"):
+        meta_p = Path(args.out) / "character_meta.json"
+        meta = json.loads(meta_p.read_text())
+        meta.setdefault("identity_prior", {})["auto"] = prior_auto
+        meta_p.write_text(json.dumps(meta, indent=2))
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)
     if res.get("ok") and args.scan_detail == "on":
         bake_scan_detail(Path(args.out))
     return 0 if res.get("ok") else 1
+
+
+def make_identity_prior(front: Path, out_dir: Path) -> tuple[Path | None, dict]:
+    """--identity-prior auto: MICA on the front photo (pipeline/identity_prior.py), memory-capped in its own process
+    (~1.1 GB peak, ~20 s on a 4-core CPU). Returns (prior JSON or None, report); never fails the build."""
+    import time
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / "identity_prior.json"
+    t0 = time.time()
+    tools = Path(__file__).resolve().parent
+    env = dict(os.environ, FB_MEM_MAX=os.environ.get("CC_IDENTITY_PRIOR_MEM", "1800M"))
+    rc = subprocess.run([sys.executable, str(tools / "safe_run.py"), sys.executable, str(tools / "identity_prior.py"),
+                         str(front), str(dst)], env=env, check=False).returncode
+    why = {3: "MICA assets not installed (see assets/external/README.md)", 4: "no face found by the prior's detector",
+           75: "not enough free memory", 137: "stopped at its memory cap"}
+    rep = {"estimator": "mica", "exit": rc, "time_s": round(time.time() - t0, 2)}
+    if rc == 0 and dst.exists():
+        return dst, rep
+    rep["skipped"] = why.get(rc, f"identity_prior.py exited {rc}")
+    print("identity prior (auto):", rep["skipped"], file=sys.stderr)
+    return None, rep
 
 
 def bake_scan_detail(out_dir: Path) -> None:

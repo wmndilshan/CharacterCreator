@@ -16,6 +16,10 @@ assets/external/
 │   └── face_landmarker_v2_with_blendshapes.task
 ├── face-parsing.PyTorch/           CC_FACE_PARSING_DIR
 │   └── res/cp/79999_iter.pth       BiSeNet face-parsing weights
+├── mica/                           optional identity prior (without it the fit starts at the mean face)
+│   ├── src/                        CC_MICA_SRC      checkout of https://github.com/Zielon/MICA (models/arcface.py, ...)
+│   ├── mica.tar                    CC_MICA_WEIGHTS  pretrained MICA checkpoint (README link of the MICA repository)
+│   └── scrfd_10g_bnkps.onnx        CC_MICA_SCRFD    face detector from insightface's antelopev2 pack
 └── ear_research/src/               CC_EAR_RESEARCH_SRC (optional; without it the FLAME ears are kept)
 ```
 
@@ -28,3 +32,10 @@ assets/external/
   FLAME 2023 Open (CC BY 4.0) is available from the same site.
 - **Real-scan ears (optional)**: the AE-SSM ear-attachment code (`aessm.py`, `aeshell.py`, `er2_attach.py`,
   `er1_common.py` and its data). It is a separate research project and not part of this repository.
+- **MICA identity prior (optional)**: clone https://github.com/Zielon/MICA into `mica/src`, download `mica.tar` from its
+  README and take `scrfd_10g_bnkps.onnx` from insightface's `antelopev2` model pack. MICA's code and checkpoint are under the
+  Max Planck non-commercial research licence (no commercial, surveillance or military use) and its ArcFace backbone
+  was initialised from a Glint360K-trained model; do not redistribute them. Install it in the same `external/` folder that holds `flame/`: the first asset layer
+  (`FB_ASSET_ROOT`, then `../CharacterCreatorAssets/assets`, then this repository) that has an `external/` folder is used
+  for every item, so a `mica/` folder here is ignored when a sibling `CharacterCreatorAssets` exists; a build then records
+  `MICA assets not installed` under `identity_prior`. It runs on the CPU with the project's torch and onnxruntime; `loguru` is optional.

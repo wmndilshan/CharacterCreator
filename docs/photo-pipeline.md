@@ -21,7 +21,8 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | Stage | What happens | Code |
 |---|---|---|
 | 1. Landmarks | MediaPipe 478 points → iBUG 68; optional hand-corrected points from the Photo workspace (`--landmarks-json`) | `photo_to_character.py`, `photo_points.py` |
-| 2. FLAME fit | shape + expression + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
+| 1b. Identity prior (`--identity-prior`) | MICA (ArcFace → FLAME shape) estimates the identity from the front photo; the fit starts at it and is regularised toward it instead of the mean face. Optional assets; skipped and recorded when missing | `identity_prior.py`, `photo_to_character.py` |
+| 2. FLAME fit | shape + expression + jaw opening + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth | `photo_to_character.py` (`build_side_targets`) |
 | 3. Skin bake | photo projected into the FLAME UVs; eyes, mouth and brows excluded; frequency-separated delighting; multi-scale fill; atlas-resolution detail | `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
@@ -33,6 +34,18 @@ Outputs in `--out`: `head.obj`, `head.mtl`, `rig.json`, `skin.png`, `skin_normal
 what each optional stage did. `rig.json` also contains `photo_flame_expression`; select `PhotoMatchFLAME` in the editor,
 or use `face.expression name=photo_flame intensity=1`, to evaluate the photographed expression without changing the
 neutral identity.
+
+## Identity accuracy controls
+
+| Setting | Default | Effect |
+|---|---|---|
+| `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~20 s, ~1.1 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1800M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
+| `CC_IDENTITY_PRIOR_WEIGHT` | `4.0` | Multiplies the shape regulariser when a prior is used (1 lets the landmarks pull the shape 5–6 mm away from the prior and made it worse; 4 and 16 are within 0.03 mm of each other). |
+| `CC_JAW_FIT=auto\|on\|off` | `auto` | Fits the FLAME jaw rotation (LBS + pose correctives) when MediaPipe's `jawOpen` ≥ 0.08, so an open mouth no longer lengthens the neutral chin. Recorded as `jaw_pose_deg` / `jaw_fit`. |
+| `CC_FRONT_PARSE=on\|off` | `off` | Runs the Photo workspace's BiSeNet parse on front-only builds (`pipeline/photo_observations.py`) so the face-outline and cranium stages run. Opt-in: on the ground-truth benchmark it increased surface error. |
+
+Measured on rendered ground-truth scans (two subjects × three views, similarity-aligned surface error, see
+[research/identity-accuracy.md](research/identity-accuracy.md)): mean 1.69 mm without the prior, 1.09 mm with it.
 
 ## Optional photo relief
 
@@ -65,8 +78,8 @@ When either happens, the build keeps the photo-only skin and records why in `cha
 
 ## Data it needs
 
-FLAME 2020, the MediaPipe face landmarker and BiSeNet face parsing are required; the scanned head and the ear code are
-optional. See [../assets/external/README.md](../assets/external/README.md) and
+FLAME 2020, the MediaPipe face landmarker and BiSeNet face parsing are required; the MICA identity prior, the scanned
+head and the ear code are optional. See [../assets/external/README.md](../assets/external/README.md) and
 [../assets/third_party/README.md](../assets/third_party/README.md). You can relocate every path with environment
 variables (`pipeline/cc_paths.py`).
 
