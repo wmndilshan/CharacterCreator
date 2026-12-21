@@ -1325,6 +1325,7 @@ bool AnatomyController::loadN17FallbackRig(const std::string& n17RigPath, const 
 }
 
 void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose, const ExpressionParams& expr) const {
+    lastEvaluatedExpr_ = expr;
     const size_t nVerts = meshData.restPositions.size();
     if (nVerts == 0) return;
     // CPU stages (cc::perf; main thread only). The per-vertex passes below are OpenMP-parallel: each writes only its own

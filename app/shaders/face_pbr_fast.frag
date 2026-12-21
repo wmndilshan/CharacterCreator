@@ -15,7 +15,9 @@ uniform int uBodyClipEnabled;
 out vec4 FragColor;
 
 uniform sampler2D uAlbedoTex;
-uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scan detail baked into the FLAME head)
+uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scan detail or layered identity normal)
+uniform sampler2D uFaceDetailExprTex; // layered full-expression tangent normal map (unit 12)
+uniform vec4 uFaceDetailParams;     // x: idStrength, y: exprWeight, z: hasLayeredExpr (0/1), w: legacyStrength
 uniform int uHasHeadNormal;
 uniform sampler2D uHeadRoughTex;    // per-head roughness / specular maps (scan detail), relative to their medians
 uniform sampler2D uHeadSpecTex;
@@ -128,6 +130,21 @@ float earMaskUV(vec2 uv) {
     return max(r.x * r.y, l.x * l.y);
 }
 
+vec3 evalHeadDetailNormal(vec2 uv) {
+    vec3 n0 = texture(uHeadNormalTex, uv).xyz * 2.0 - 1.0;
+    if (uFaceDetailParams.z > 0.5) {
+        vec2 s0 = n0.xy / max(n0.z, 0.20);
+        vec2 s = s0 * uFaceDetailParams.x;
+        if (uFaceDetailParams.y > 1e-4) {
+            vec3 n1 = texture(uFaceDetailExprTex, uv).xyz * 2.0 - 1.0;
+            vec2 s1 = n1.xy / max(n1.z, 0.20);
+            s += (s1 - s0) * uFaceDetailParams.y;
+        }
+        return normalize(vec3(s, 1.0));
+    }
+    return normalize(vec3(n0.xy * uFaceDetailParams.w, max(n0.z, 0.25)));
+}
+
 // tangent frame from screen-space derivatives of position and UV (a real normal map needs the UV-aligned frame)
 vec3 perturbByUvNormalMap(vec3 N, vec3 pos, vec2 uv, vec3 mapN) {
     vec3 dp1 = dFdx(pos) * 1000.0;
@@ -159,7 +176,7 @@ void main() {
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) N = -N;
 #ifdef FAST_SKIN_ONLY
-    if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, texture(uHeadNormalTex, vTexCoord).xyz * 2.0 - 1.0);
+    if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, evalHeadDetailNormal(vTexCoord));
 #endif
     vec3 V = normalize(vToCam);
 
@@ -302,6 +319,7 @@ void main() {
     vec3 texSample = (uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) ? texture(uAlbedoTex, vTexCoord).rgb : vec3(1.0);
 
     if (uMaterialId == 1) {
+        if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, evalHeadDetailNormal(vTexCoord));
         if (uHasTexture == 1) albedo = mix(texSample, texSample * uBaseColor, 0.12);
         if (uCleanTempleBake != 2) {
             float templeBox = smoothstep(0.040, 0.052, abs(vRelC.x))

@@ -193,6 +193,7 @@ public:
     float identityMaxDeltaMm() const { return identityMaxDeltaMm_; }
     bool hasPhotoExpression() const { return hasPhotoExpr_; }
     bool hasPhotoFlameExpression() const { return hasPhotoFlame_; }
+    const ExpressionParams& lastEvaluatedExpr() const { return lastEvaluatedExpr_; }
     bool hasConfidence() const { return !identityConfidence_.empty(); }
     // mode 0: clear, 1: |identity delta| in mm, 2: evidence confidence [0,1]
     void fillResearchScalar(FaceMeshData& meshData, int mode) const;
@@ -273,6 +274,7 @@ private:
     RigDeltaField speechDelta_;
 
     mutable float lastMaxNonNasalDriftMm_ = 0.0f;
+    mutable ExpressionParams lastEvaluatedExpr_{};
 
     // N1.4
     bool hasIdentityDelta_ = false;

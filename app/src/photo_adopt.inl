@@ -41,6 +41,118 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
     gFBH->spec.highlightPheomelanin = jm.value("hair_highlight_pheomelanin", gFBH->spec.highlightPheomelanin);
 }
 
+// Layered facial detail runtime: manages verified cc_layered_face_detail_v1 bundles (identity + expression normal layers)
+// on texture units 9 (identity) and 12 (full expression), falling back cleanly to static MTL map_Bump or legacy shading.
+struct FaceDetailRuntime {
+    fb::FaceDetailBundle bundle;
+    std::unique_ptr<fb::Texture2D> identityTex;
+    std::unique_ptr<fb::Texture2D> exprTex;
+    std::string headPath;
+    std::string bundleDir;
+    std::string lastError;
+    double loadMs = 0.0;
+    size_t gpuBytes = 0;
+    fb::FaceDetailMode mode = fb::FaceDetailMode::Combined;
+    float strength = 1.0f;
+    float expressionOverride = -1.0f;   // < 0 = automatic expression-driver evaluation
+    float lastActiveExprWeight = 0.0f;
+
+    bool valid() const {
+        return bundle.valid() && identityTex && identityTex->isValid() && exprTex && exprTex->isValid();
+    }
+
+    void clearBundle() {
+        identityTex.reset();
+        exprTex.reset();
+        bundle.clear();
+        bundleDir.clear();
+        lastError.clear();
+        loadMs = 0.0;
+        gpuBytes = 0;
+        lastActiveExprWeight = 0.0f;
+    }
+
+    void clear() {
+        clearBundle();
+        headPath.clear();
+    }
+
+    bool loadFromDir(const std::filesystem::path& dir, const std::string& ownerHead) {
+        using Clk = std::chrono::steady_clock;
+        const auto t0 = Clk::now();
+        clearBundle();
+        headPath = ownerHead;
+        std::string err;
+        fb::FaceDetailBundle cand;
+        if (!cand.load(dir, err)) {
+            lastError = err;
+            std::cerr << "[facedetail] load rejected (" << dir.string() << "): " << err << "\n";
+            return false;
+        }
+        auto idTex = std::make_unique<fb::Texture2D>();
+        auto exTex = std::make_unique<fb::Texture2D>();
+        const std::string idPath = (dir / "identity_normal.png").string();
+        const std::string exPath = (dir / "expression_normal.png").string();
+        if (!idTex->loadFromFile(idPath, false, err)) {
+            lastError = err;
+            std::cerr << "[facedetail] identity texture upload failed: " << err << "\n";
+            return false;
+        }
+        if (!exTex->loadFromFile(exPath, false, err)) {
+            lastError = err;
+            std::cerr << "[facedetail] expression texture upload failed: " << err << "\n";
+            return false;
+        }
+        bundle = std::move(cand);
+        identityTex = std::move(idTex);
+        exprTex = std::move(exTex);
+        std::error_code ec;
+        bundleDir = std::filesystem::weakly_canonical(dir, ec).string();
+        if (ec) bundleDir = dir.string();
+        loadMs = std::chrono::duration<double, std::milli>(Clk::now() - t0).count();
+        // RGBA8 * 2 layers * 4/3 for mipmaps
+        gpuBytes = size_t(bundle.width) * size_t(bundle.height) * 4u * 2u * 4u / 3u;
+        std::cerr << "[facedetail] loaded " << bundle.width << "x" << bundle.height
+                  << " driver=" << bundle.expressionDriver
+                  << " from " << bundleDir << " in " << loadMs << " ms\n";
+        return true;
+    }
+
+    void loadForHead(const std::string& headObjPath, const std::string& explicitDir = "") {
+        clearBundle();
+        headPath = headObjPath;
+        mode = fb::FaceDetailMode::Combined;
+        strength = 1.0f;
+        expressionOverride = -1.0f;
+        const std::filesystem::path found = fb::findFaceDetailBundleDir(headObjPath, explicitDir);
+        if (!found.empty()) loadFromDir(found, headObjPath);
+    }
+
+    float evalExprWeight(const fb::ExpressionParams& expr, bool hasPhotoFlame) const {
+        if (expressionOverride >= 0.0f) return std::clamp(expressionOverride, 0.0f, 1.0f);
+        if (!bundle.valid()) return 0.0f;
+        fb::FaceDetailExprInput in;
+        in.isPhotoFlame = (expr.preset == fb::ExpressionPreset::PhotoMatchFLAME);
+        in.hasPhotoFlame = hasPhotoFlame;
+        in.photoFlameWeight = expr.photoFlameWeight;
+        in.smile = expr.smileWeight;
+        in.openSmile = expr.openSmileWeight;
+        in.purse = expr.lipPurseWeight;
+        in.speech = expr.speechWeight;
+        in.jawDeg = expr.jawAngleDeg;
+        in.browRaise = expr.browRaise;
+        in.squint = expr.squintWeight;
+        for (float v : expr.facs) in.facsMax = std::max(in.facsMax, std::abs(v));
+        in.facsSmile = std::max(expr.facs[2], expr.facs[3]);
+        in.facsBrowUp = std::max(expr.facs[10], expr.facs[11]);
+        in.facsBrowDown = std::max(0.0f, expr.facs[12]);
+        in.facsJaw = std::max(0.0f, expr.facs[0]);
+        return bundle.evaluateExpressionWeight(in);
+    }
+};
+
+static FaceDetailRuntime gFaceDetail;
+
 // Phase 20 Headshot heads: per-material tangent-space normal maps (MTL map_Bump), loaded linear (not sRGB) and bound
 // on texture unit 9 for the face shader (uHeadNormalTex), which perturbs the skin normal at the mesh's own UVs.
 template <class TexMap>
@@ -65,17 +177,51 @@ static void loadHeadNormalMaps(const fb::FaceMeshData& mesh, TexMap& textures) {
     }
 }
 template <class TexMap>
-static void bindHeadNormalMap(const fb::Shader& sh, const fb::MaterialProps& mat, const TexMap& textures) {
+static void bindHeadNormalMap(const fb::Shader& sh, const fb::MaterialProps& mat, const TexMap& textures,
+                              const fb::ExpressionParams& expr, bool hasPhotoFlame) {
     int has = 0;
-    if (!mat.normalTexPath.empty()) {
-        auto it = textures.find(mat.normalTexPath);
-        if (it != textures.end() && it->second && it->second->isValid()) {
-            it->second->bind(9);
-            sh.setInt("uHeadNormalTex", 9);
-            has = 1;
+    glm::vec4 fdParams(0.0f, 0.0f, 0.0f, 1.0f);
+    if (mat.name == "Material_Skin" &&
+        (gFaceDetail.mode == fb::FaceDetailMode::Disabled || gFaceDetail.strength <= 1e-4f)) {
+        gFaceDetail.lastActiveExprWeight = 0.0f;
+        sh.setInt("uHasHeadNormal", 0);
+        sh.setVec4("uFaceDetailParams", glm::vec4(0.0f));
+    } else if (mat.name == "Material_Skin" && gFaceDetail.valid()) {
+        const float exprW = gFaceDetail.evalExprWeight(expr, hasPhotoFlame);
+        gFaceDetail.lastActiveExprWeight = exprW;
+        float idS = 0.0f, exprS = 0.0f;
+        switch (gFaceDetail.mode) {
+            case fb::FaceDetailMode::IdentityOnly:   idS = gFaceDetail.strength; exprS = 0.0f; break;
+            case fb::FaceDetailMode::ExpressionOnly: idS = 0.0f; exprS = gFaceDetail.strength * exprW; break;
+            case fb::FaceDetailMode::Combined:       idS = gFaceDetail.strength; exprS = gFaceDetail.strength * exprW; break;
+            case fb::FaceDetailMode::Disabled:       break;
         }
+        if (idS > 1e-4f || exprS > 1e-4f) {
+            gFaceDetail.identityTex->bind(9);
+            sh.setInt("uHeadNormalTex", 9);
+            gFaceDetail.exprTex->bind(12);
+            sh.setInt("uFaceDetailExprTex", 12);
+            fdParams = glm::vec4(idS, exprS, 1.0f, 0.0f);
+            has = 1;
+        } else {
+            fdParams = glm::vec4(0.0f);
+        }
+        sh.setInt("uHasHeadNormal", has);
+        sh.setVec4("uFaceDetailParams", fdParams);
+    } else {
+        if (!mat.normalTexPath.empty()) {
+            auto it = textures.find(mat.normalTexPath);
+            if (it != textures.end() && it->second && it->second->isValid()) {
+                it->second->bind(9);
+                sh.setInt("uHeadNormalTex", 9);
+                const float str = (mat.name == "Material_Skin") ? gFaceDetail.strength : 1.0f;
+                fdParams = glm::vec4(0.0f, 0.0f, 0.0f, str);
+                has = 1;
+            }
+        }
+        sh.setInt("uHasHeadNormal", has);
+        sh.setVec4("uFaceDetailParams", fdParams);
     }
-    sh.setInt("uHasHeadNormal", has);
     // roughness + specular maps (both or neither): units 10 / 11
     int hasRS = 0;
     auto r = textures.find(mat.roughTexPath), s = textures.find(mat.specTexPath);

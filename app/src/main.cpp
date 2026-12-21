@@ -25,6 +25,7 @@
 #include "StudioParams.hpp"
 #include "GpuProfiler.hpp"
 #include "Texture.hpp"
+#include "FaceDetail.hpp"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -681,7 +682,7 @@ void drawScene(
             }
         }
         sh.setInt("uHasTexture", hasTex);
-        bindHeadNormalMap(sh, mat, textures);
+        bindHeadNormalMap(sh, mat, textures, controller.lastEvaluatedExpr(), controller.hasPhotoFlameExpression());
     };
 
     auto renderGroups = [&](int mode, const glm::vec3& wireCol, bool onlyScalpCap = false) {
@@ -1614,6 +1615,7 @@ int main(int argc, char** argv) {
     }
     std::unordered_map<std::string, std::unique_ptr<fb::Texture2D>> textures;
     loadHeadNormalMaps(meshData, textures);
+    gFaceDetail.loadForHead(cfg.objPath);
     for (const auto& kv : meshData.materials) {
         const std::string& texPath = kv.second.diffuseTexPath;
         if (!texPath.empty() && textures.find(texPath) == textures.end()) {
@@ -2533,6 +2535,8 @@ int main(int argc, char** argv) {
         if (!gFBH->loadSubjectHead(targetSub.headPath, lerr, cfg.allowResearchAssets)) return false;
         loadBasisInto(newCtrl);
         meshData = std::move(newMesh);
+        loadHeadNormalMaps(meshData, textures);
+        gFaceDetail.loadForHead(targetSub.headPath);
         controller = std::move(newCtrl);
         cfg.objPath = targetSub.headPath;
         cfg.rigPath = targetSub.rigPath;
@@ -2783,12 +2787,34 @@ int main(int argc, char** argv) {
                 if (!e.is_regular_file()) continue;
                 const std::string n = e.path().filename().string(), ext = e.path().extension().string();
                 if (n.rfind("mv_fit_", 0) == 0 || n.rfind("crane_fit_", 0) == 0 || n.rfind("stage_", 0) == 0) continue;   // diagnostics
-                if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg") continue;
+                if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg" && ext != ".npz") continue;
                 // MinGW GCC 12 libstdc++: copy_file with overwrite_existing still throws "File exists" on Windows,
                 // so a second save into the same project failed. Remove the old copy first.
                 std::error_code rmEc;
                 fs::remove(dst / n, rmEc);
                 fs::copy_file(e.path(), dst / n);
+            }
+            // Copy layered face_detail/ bundle if present next to the photo head or currently loaded.
+            fs::path fdSrc;
+            std::error_code fdEc;
+            if (fs::is_regular_file(src / "face_detail" / "detail_manifest.json", fdEc)) {
+                fdSrc = src / "face_detail";
+            } else if (gFaceDetail.valid() && !gFaceDetail.bundleDir.empty() &&
+                       fs::is_regular_file(fs::path(gFaceDetail.bundleDir) / "detail_manifest.json", fdEc)) {
+                fdSrc = fs::path(gFaceDetail.bundleDir);
+            }
+            if (!fdSrc.empty()) {
+                const fs::path fdDst = dst / "face_detail";
+                if (!fs::exists(fdDst) || !fs::equivalent(fdSrc, fdDst, fdEc)) {
+                    fs::create_directories(fdDst);
+                    for (const auto& fe : fs::directory_iterator(fdSrc)) {
+                        if (!fe.is_regular_file()) continue;
+                        std::error_code rmEc;
+                        fs::remove(fdDst / fe.path().filename(), rmEc);
+                        fs::copy_file(fe.path(), fdDst / fe.path().filename());
+                    }
+                }
+                jm["face_detail_dir"] = "face_detail";
             }
             for (const char* k : {"head_obj", "rig_json", "skin_png", "eye_png"}) {
                 const std::string v = jm.value(k, std::string());
@@ -2915,6 +2941,7 @@ int main(int argc, char** argv) {
             }
             meshData = std::move(newMesh);
             loadHeadNormalMaps(meshData, textures);
+            gFaceDetail.loadForHead(hObj, jm.value("face_detail_dir", std::string()));
             controller = std::move(newCtrl);
             cfg.objPath = hObj;
             cfg.rigPath = rJson;

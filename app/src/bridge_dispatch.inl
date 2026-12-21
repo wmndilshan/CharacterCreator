@@ -693,7 +693,7 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -975,6 +975,115 @@
                         fb::setFeatureMorphWeight(fi, w, *ctx.expr, *ctx.nose);
                         res["after"] = w;
                         res["category"] = fb::kFeatureMorphPresets[size_t(fi)].category;
+                        ctx.dirtyGeometry = true;
+                    } else if (op == "face.detail") {
+                        bool mutated = false;
+                        if (v.value("clear", false)) {
+                            gFaceDetail.clearBundle();
+                            mutated = true;
+                        }
+                        if (v.contains("load_dir") && v["load_dir"].is_string()) {
+                            const std::string ldir = v["load_dir"].get<std::string>();
+                            if (!ldir.empty()) {
+                                gFaceDetail.loadFromDir(ldir, gHeadObjPath);
+                            }
+                            mutated = true;
+                        }
+                        if (v.contains("mode")) {
+                            if (!v["mode"].is_string()) { bad("INVALID_ARGUMENTS", "face.detail mode must be off|identity|expression|combined"); return; }
+                            const std::string ms = apply19::lc(v["mode"].get<std::string>());
+                            if (ms == "off" || ms == "disabled") gFaceDetail.mode = fb::FaceDetailMode::Disabled;
+                            else if (ms == "identity") gFaceDetail.mode = fb::FaceDetailMode::IdentityOnly;
+                            else if (ms == "expression") gFaceDetail.mode = fb::FaceDetailMode::ExpressionOnly;
+                            else if (ms == "combined") gFaceDetail.mode = fb::FaceDetailMode::Combined;
+                            else { bad("INVALID_ARGUMENTS", "face.detail mode must be off|identity|expression|combined"); return; }
+                            mutated = true;
+                        }
+                        if (v.contains("strength")) {
+                            if (!v["strength"].is_number()) { bad("INVALID_ARGUMENTS", "face.detail strength must be a number in [0, 1]"); return; }
+                            const double sv = v["strength"].get<double>();
+                            if (!std::isfinite(sv) || sv < 0.0 || sv > 1.0) { bad("OUT_OF_RANGE", "face.detail strength must be in [0, 1]"); return; }
+                            gFaceDetail.strength = float(sv);
+                            mutated = true;
+                        }
+                        if (v.contains("expression_weight")) {
+                            const auto& ew = v["expression_weight"];
+                            if (ew.is_string() && apply19::lc(ew.get<std::string>()) == "auto") {
+                                gFaceDetail.expressionOverride = -1.0f;
+                            } else if (ew.is_number()) {
+                                const double wv = ew.get<double>();
+                                if (!std::isfinite(wv) || wv < 0.0 || wv > 1.0) { bad("OUT_OF_RANGE", "face.detail expression_weight must be 'auto' or in [0, 1]"); return; }
+                                gFaceDetail.expressionOverride = float(wv);
+                            } else {
+                                bad("INVALID_ARGUMENTS", "face.detail expression_weight must be 'auto' or a number in [0, 1]");
+                                return;
+                            }
+                            mutated = true;
+                        }
+                        const auto skinIt = meshData.materials.find("Material_Skin");
+                        const std::string legacyPath = (skinIt != meshData.materials.end()) ? skinIt->second.normalTexPath : std::string();
+                        const bool legacyLoaded = !legacyPath.empty() && textures.find(legacyPath) != textures.end() &&
+                                                  textures[legacyPath] && textures[legacyPath]->isValid();
+                        const char* modeName = "combined";
+                        switch (gFaceDetail.mode) {
+                            case fb::FaceDetailMode::Disabled: modeName = "off"; break;
+                            case fb::FaceDetailMode::IdentityOnly: modeName = "identity"; break;
+                            case fb::FaceDetailMode::ExpressionOnly: modeName = "expression"; break;
+                            case fb::FaceDetailMode::Combined: modeName = "combined"; break;
+                        }
+                        const float activeW = gFaceDetail.valid() ? gFaceDetail.evalExprWeight(exprParams, controller.hasPhotoFlameExpression()) : 0.0f;
+                        gFaceDetail.lastActiveExprWeight = activeW;
+                        res["layered_loaded"] = gFaceDetail.valid();
+                        res["legacy_normal_loaded"] = legacyLoaded;
+                        res["legacy_normal_path"] = legacyPath;
+                        res["bundle_dir"] = gFaceDetail.bundleDir;
+                        res["head_path"] = gFaceDetail.headPath;
+                        res["resolution"] = {gFaceDetail.bundle.width, gFaceDetail.bundle.height};
+                        res["texel_mm"] = {gFaceDetail.bundle.texelMm[0], gFaceDetail.bundle.texelMm[1]};
+                        res["expression_driver"] = gFaceDetail.bundle.expressionDriver;
+                        res["metric_displacement_recovered"] = gFaceDetail.bundle.metricDisplacementRecovered;
+                        res["provenance_kind"] = gFaceDetail.bundle.provenanceKind;
+                        res["identity_max_abs_mm"] = gFaceDetail.bundle.identityMaxAbsMm;
+                        res["expression_max_abs_mm"] = gFaceDetail.bundle.expressionMaxAbsMm;
+                        res["mode"] = modeName;
+                        res["strength"] = gFaceDetail.strength;
+                        res["expression_override"] = gFaceDetail.expressionOverride;
+                        res["active_expression_weight"] = activeW;
+                        res["load_ms"] = gFaceDetail.loadMs;
+                        res["gpu_bytes"] = gFaceDetail.gpuBytes;
+                        res["last_error"] = gFaceDetail.lastError;
+                        if (!mutated) {
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
+                    } else if (op == "character.subject") {
+                        if (!ctx.studio || !act.switchSubject) { bad("UNAVAILABLE", "subject switching unavailable"); return; }
+                        const auto& reg = ctx.studio->registry();
+                        int target = -1;
+                        if (v.contains("index") && v["index"].is_number_integer()) {
+                            target = v["index"].get<int>();
+                        } else if (v.contains("id") && v["id"].is_string()) {
+                            const std::string want = v["id"].get<std::string>();
+                            for (size_t i = 0; i < reg.size(); ++i) if (reg[i].id == want) { target = int(i); break; }
+                        } else {
+                            nlohmann::json list = nlohmann::json::array();
+                            for (size_t i = 0; i < reg.size(); ++i) list.push_back({{"index", int(i)}, {"id", reg[i].id}, {"head_path", reg[i].headPath}});
+                            res["subjects"] = list;
+                            res["active_head_path"] = gHeadObjPath;
+                            res["face_detail_loaded"] = gFaceDetail.valid();
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
+                        if (target < 0 || size_t(target) >= reg.size()) { bad("OUT_OF_RANGE", "subject index/id not found in registry"); return; }
+                        act.switchSubject(target);
+                        res["index"] = target;
+                        res["id"] = reg[size_t(target)].id;
+                        res["head_path"] = gHeadObjPath;
+                        res["face_detail_loaded"] = gFaceDetail.valid();
                         ctx.dirtyGeometry = true;
                     } else if (op == "face.reset_morphs") {
                         if (!ctx.expr || !ctx.nose) { bad("UNAVAILABLE", "no head"); return; }

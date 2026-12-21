@@ -1589,6 +1589,12 @@
                         std::string pm = savePhotoHeadCopy(ccUi.bundleDir);
                         if (!pm.empty()) app["photo_head_meta"] = pm;
                     }
+                    app["face_detail"] = {
+                        {"mode", int(gFaceDetail.mode)},
+                        {"strength", gFaceDetail.strength},
+                        {"expression_override", gFaceDetail.expressionOverride},
+                        {"bundle_dir", gFaceDetail.bundleDir}
+                    };
                     gFBH->status = (hExp.success && gFBH->saveBundle(ccUi.bundleDir, app, e, cfg.commercialExport))
                                  ? std::string("Saved ") + ccUi.bundleDir : "Save failed: " + e;
                 };
@@ -1635,6 +1641,20 @@
                         exprParams.eyelidBlinkR = e.value("blinkR", 0.0f); exprParams.eyeYawDeg = e.value("eyeYaw", 0.0f);
                         exprParams.eyePitchDeg = e.value("eyePitch", 0.0f);
                         if (e.contains("facs") && e["facs"].size() == 20) for (int k = 0; k < 20; ++k) exprParams.facs[k] = e["facs"][size_t(k)];
+                    }
+                    if (app.contains("face_detail") && app["face_detail"].is_object()) {
+                        const auto& fd = app["face_detail"];
+                        const std::string savedDir = fd.value("bundle_dir", std::string());
+                        if (!gFaceDetail.valid() && !savedDir.empty() && fs::exists(savedDir)) {
+                            gFaceDetail.loadFromDir(savedDir, gHeadObjPath);
+                        }
+                        const int dm = fd.value("mode", int(gFaceDetail.mode));
+                        if (dm >= int(fb::FaceDetailMode::Disabled) && dm <= int(fb::FaceDetailMode::Combined))
+                            gFaceDetail.mode = static_cast<fb::FaceDetailMode>(dm);
+                        gFaceDetail.strength = std::clamp(fd.value("strength", gFaceDetail.strength), 0.0f, 1.0f);
+                        gFaceDetail.expressionOverride = fd.value("expression_override", gFaceDetail.expressionOverride);
+                        if (gFaceDetail.expressionOverride >= 0.0f)
+                            gFaceDetail.expressionOverride = std::clamp(gFaceDetail.expressionOverride, 0.0f, 1.0f);
                     }
                     int ap = app.value("skin_atlas_preset", gResearch.skinGrade.skinAtlasPreset);
                     std::string customAt = app.value("skin_atlas_override", std::string());

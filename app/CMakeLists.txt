@@ -90,6 +90,7 @@ add_executable(character_creator
     src/Mesh.cpp
     src/MeshLoader.cpp
     src/Texture.cpp
+    src/FaceDetail.cpp
     src/AnatomyController.cpp
     src/ExportManager.cpp
     src/HairRenderer.cpp
@@ -300,6 +301,17 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME perf_profiler COMMAND perf_profiler_test)
     set_tests_properties(perf_profiler PROPERTIES LABELS "unit")
+
+    add_executable(face_detail_test "${CC_ROOT}/tests/native/face_detail_test.cpp" src/FaceDetail.cpp src/Texture.cpp src/StbImageWrite.cpp)
+    target_include_directories(face_detail_test PRIVATE include "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/stb")
+    target_link_libraries(face_detail_test PRIVATE cc::glew OpenGL::GL)
+    cc_target_warnings(face_detail_test)
+    cc_target_platform_defs(face_detail_test)
+    if(MINGW)
+        target_link_options(face_detail_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME face_detail COMMAND face_detail_test)
+    set_tests_properties(face_detail PROPERTIES LABELS "unit" TIMEOUT 60)
 
     add_executable(photo_expression_test "${CC_ROOT}/tests/native/photo_expression_test.cpp" src/AnatomyController.cpp src/Mesh.cpp)
     target_include_directories(photo_expression_test PRIVATE include "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
