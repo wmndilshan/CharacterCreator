@@ -48,6 +48,29 @@ neutral identity.
 Measured on rendered ground-truth scans (two subjects × three views, similarity-aligned surface error, see
 [research/identity-accuracy.md](research/identity-accuracy.md)): mean 1.69 mm without the prior, 1.09 mm with it.
 
+## Photo views: pose check and routing
+
+Before anything is fitted, `pipeline/photo_view.py` checks every input photo: the face count and the head pose (the
+builder's own rigid-stage yaw from the MediaPipe landmarks, plus SCRFD keypoints when MediaPipe finds no face). It
+then classifies the photo as `frontal`, `three_quarter`, `high_yaw`, `profile_left`, `profile_right`, `uncertain` or
+`no_face`. The record (`cc_photo_view_v1`) and the decision are saved under `photo_views` in `character_meta.json`.
+
+| Photo | Given as | What happens |
+|---|---|---|
+| frontal / three-quarter | `--front` | fitted as before (bit-identical head) |
+| high-yaw three-quarter (rigid yaw ≥ 45°) | `--front` | fitted, with a warning |
+| side profile | `--front` | **refused**: exit 1, `character_meta.json` `{"ok": false, "code": "front_is_profile", "error": ...}` naming the slot it belongs in; the editor keeps the current character |
+| no face, several faces of similar size, occluded, rotated > 45°, tiny | `--front` | refused with the matching `code` |
+| profile | its own side | used |
+| profile | the other side | used (the side fit reads the facing from the image), reported as `slot_mismatch` |
+| frontal / three-quarter / no face | `--left`/`--right` | left out of the fit, reported (`side_not_profile`); a ±40° view in a side slot used to add 0.4–0.9 mm of error |
+| same side twice | both side slots | the one in the wrong slot is left out (`duplicate_side`) |
+
+Without the SCRFD weights the check runs on MediaPipe alone: side photos are then fitted unchecked, as before.
+`CC_VIEW_ROUTING=off` disables the check. A left profile is the photo of the subject's left side (nose toward image
+left); a right profile shows the right side. The measurements, the thresholds and their margins are in
+[research/pose-aware-photo-routing.md](research/pose-aware-photo-routing.md).
+
 ## Optional photo relief
 
 `CC_PHOTO_RELIEF_GAIN=0` is the default and preserves the existing build. A positive value up to 0.25 additionally writes

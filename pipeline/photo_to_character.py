@@ -806,8 +806,77 @@ def rodrigues(rv: np.ndarray) -> np.ndarray:
     return R
 
 
+VIEW_ROUTING = os.environ.get("CC_VIEW_ROUTING", "on")   # off: no pose check of the input photos (before phase 3)
+
+
+def flame_mean_landmarks() -> np.ndarray:
+    """the 68 landmarks of the generic FLAME mean face (the rigid pose of photo_view)"""
+    import pickle
+    install_chumpy_shim()
+    fd = pickle.load(open(flame_model("generic_model.pkl"), "rb"), encoding="latin1")
+    vt, F = np.asarray(fd["v_template"], np.float64), np.asarray(fd["f"], np.int64)
+    e = np.load(LMK_EMB, allow_pickle=True, encoding="latin1").item()
+    lf = np.asarray(e["full_lmk_faces_idx"]).reshape(-1).astype(np.int64)
+    return np.einsum("lk,lkc->lc", np.asarray(e["full_lmk_bary_coords"]).reshape(-1, 3), vt[F[lf]])
+
+
+def check_views(slots: dict) -> tuple[dict, dict | None]:
+    """photo_view on every input photo ({'front': path, 'left': path|None, ...}) -> (report, front rejection or None).
+    The report keeps each photo's cc_photo_view_v1 record and its route; a rejected side photo is marked unused."""
+    import time
+    import photo_view
+    t0 = time.perf_counter()
+    L3 = flame_mean_landmarks()
+    rep = {"schema": photo_view.SCHEMA, "views": {}, "warnings": []}
+    for slot, path in slots.items():
+        if path is None:
+            continue
+        t1 = time.perf_counter()
+        bgr, lms, _, err = detect_face(path)
+        t_mp = time.perf_counter() - t1
+        if bgr is None:
+            bgr = cv2.imread(str(path))
+        rec = photo_view.observe(bgr, lms[MP_TO_IBUG68, :2] if lms is not None else None, L3)
+        rec["source"] = str(path)
+        rec.setdefault("timing_s", {})["mediapipe"] = round(t_mp, 3)
+        r = photo_view.route(rec, slot)
+        rec["route"] = r
+        rep["views"][slot] = rec
+        if r["message"]:
+            (rep["warnings"] if r["accept"] else rep.setdefault("rejected", [])).append(f"{slot}: {r['message']}")
+            print(f"photo view [{slot}]: {r['code']}: {r['message']}", file=sys.stderr)
+        else:
+            print(f"photo view [{slot}]: {rec.get('view_class')} (yaw {rec.get('yaw_deg', float('nan')):+.1f} deg)",
+                  file=sys.stderr)
+    lv, rv = rep["views"].get("left"), rep["views"].get("right")
+    if lv and rv and lv["route"]["accept"] and rv["route"]["accept"] and lv.get("view_class") == rv.get("view_class") \
+            and lv.get("view_class", "").startswith("profile_"):
+        dup = "right" if lv["view_class"] == "profile_left" else "left"     # keep the photo that is in its own slot
+        msg = (f"Both side photos show the subject's {lv['view_class'][8:]} side; the {dup} profile photo is left out "
+               f"(a second photo of the same side adds no new view).")
+        rep["views"][dup]["route"] = {"accept": False, "code": "duplicate_side", "message": msg}
+        rep.setdefault("rejected", []).append(f"{dup}: {msg}")
+        print(f"photo view [{dup}]: duplicate_side: {msg}", file=sys.stderr)
+    rep["timing_s"] = round(time.perf_counter() - t0, 3)
+    fr = rep["views"].get("front", {}).get("route")
+    return rep, (fr if fr is not None and not fr["accept"] else None)
+
+
+def write_rejection(out_dir: Path, meta_name: str, rej: dict, rep: dict) -> dict:
+    """a refused input: an ok=false meta with the reason (the app shows 'error'; nothing is built or replaced)"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    res = {"ok": False, "error": rej["message"], "code": rej["code"], "photo_views": rep}
+    (out_dir / meta_name).write_text(json.dumps(res, indent=2))
+    print(json.dumps({"ok": False, "error": rej["message"], "code": rej["code"]}, indent=2), file=sys.stderr)
+    return res
+
+
 def detect_photo_only(front_path: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if VIEW_ROUTING != "off":
+        rep, rej = check_views({"front": front_path})
+        if rej is not None:
+            return write_rejection(out_dir, "detect_meta.json", rej, rep)
     bgr, lms, _, err = detect_face(front_path)
     if bgr is None:
         return {"ok": False, "error": err}
@@ -2158,6 +2227,18 @@ def main() -> int:
         res = detect_photo_only(front_p, Path(args.out)) if front_p else {"ok": False, "error": "Missing --front"}
         return 0 if res.get("ok") else 1
 
+    views_rep = None
+    if VIEW_ROUTING != "off" and front_p is not None:
+        views_rep, rej = check_views({"front": front_p, "left": Path(args.left) if args.left else None,
+                                      "right": Path(args.right) if args.right else None})
+        if rej is not None:
+            write_rejection(Path(args.out), "character_meta.json", rej, views_rep)
+            return 1
+        for slot in ("left", "right"):          # a side photo that is not a profile is left out, and reported
+            v = views_rep["views"].get(slot)
+            if v is not None and not v["route"]["accept"]:
+                setattr(args, slot, "")
+
     if al_dir is None and front_p is not None and (args.left or args.right):
         al_dir = auto_align(front_p, Path(args.left) if args.left else None, Path(args.right) if args.right else None, Path(args.out))
 
@@ -2178,10 +2259,13 @@ def main() -> int:
         Path(args.eye_render) if args.eye_render else None,
         prior_p,
     )
-    if prior_auto is not None and res.get("ok"):
+    if (prior_auto is not None or views_rep is not None) and res.get("ok"):
         meta_p = Path(args.out) / "character_meta.json"
         meta = json.loads(meta_p.read_text())
-        meta.setdefault("identity_prior", {})["auto"] = prior_auto
+        if prior_auto is not None:
+            meta.setdefault("identity_prior", {})["auto"] = prior_auto
+        if views_rep is not None:
+            meta["photo_views"] = views_rep
         meta_p.write_text(json.dumps(meta, indent=2))
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)

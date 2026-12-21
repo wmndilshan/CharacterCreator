@@ -46,8 +46,9 @@ def missing_assets() -> list[str]:
     return [k for k, p in need.items() if not Path(p).is_file()]
 
 
-def scrfd_detect(img: np.ndarray, size: int = 640):
-    """insightface SCRFD-10G-BNKPS (3 strides, 2 anchors per cell, 5 keypoints): best face as (box, score, kps)"""
+def scrfd_faces(img: np.ndarray, size: int = 640) -> list:
+    """insightface SCRFD-10G-BNKPS (3 strides, 2 anchors per cell, 5 keypoints): every face NMS keeps, as
+    (box xyxy, score, kps 5x2 [image-left eye, image-right eye, nose, mouth left, mouth right]), largest first"""
     import onnxruntime as ort
     so = ort.SessionOptions()
     so.intra_op_num_threads = 2
@@ -72,7 +73,7 @@ def scrfd_detect(img: np.ndarray, size: int = 640):
         scores.append(score[keep])
     scores = np.concatenate(scores)
     if not len(scores):
-        return None
+        return []
     boxes, kpss = np.concatenate(boxes) / sc, np.concatenate(kpss) / sc
     # NMS as insightface (IoU 0.4): each face keeps its highest-scoring anchor; a portrait = the largest face left
     area = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
@@ -85,8 +86,14 @@ def scrfd_detect(img: np.ndarray, size: int = 640):
         inter = np.clip(xx1 - xx0, 0, None) * np.clip(yy1 - yy0, 0, None)
         iou = inter / (area[i] + area[order] - inter + 1e-9)
         order = [j for j, o in zip(order, iou) if o <= 0.4]
-    i = max(keep, key=lambda k: area[k])
-    return boxes[i], float(scores[i]), kpss[i]
+    keep.sort(key=lambda k: -area[k])
+    return [(boxes[k], float(scores[k]), kpss[k]) for k in keep]
+
+
+def scrfd_detect(img: np.ndarray, size: int = 640):
+    """best face for a portrait (the largest NMS keeps) as (box, score, kps), or None"""
+    faces = scrfd_faces(img, size)
+    return faces[0] if faces else None
 
 
 def arcface_crop(img: np.ndarray, kps: np.ndarray) -> np.ndarray:
