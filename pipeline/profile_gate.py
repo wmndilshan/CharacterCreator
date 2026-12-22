@@ -123,7 +123,9 @@ def status(photo_views: dict | None, gate: dict | None, sides=("left", "right"),
              "status": "used", "step": "", "reason": "", "value": None, "limit": None}
         if route and not route.get("accept", True):
             v.update(status="left_out", step="pose_check", reason=route.get("message") or route.get("code") or "")
-        elif side not in gv:
+        elif side in gv and gv[side].get("points") and not gv[side]["points"].get("accept", True):
+            v.update(status="left_out", step="observation_check", reason=gv[side]["points"].get("reason") or "")
+        elif side not in gv or "observation" not in gv[side]:
             v.update(status="left_out", step="profile_outline", reason="no profile outline found")
         elif not enabled:
             v.update(status="used", step="gate_off", reason="quality gate off")

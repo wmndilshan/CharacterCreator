@@ -123,6 +123,20 @@ profile rows (all but one cropped-forehead profile). It is not the default: on t
 loses accuracy, where the stalled default barely moved. Details:
 [research/profile-silhouette-phase8.md](research/profile-silhouette-phase8.md).
 
+Two more research switches, both off by default:
+- **`CC_PROFILE_OBSERVATION_GATE=reject|correct`** (`pipeline/profile_observations.py`) checks the automatic side-profile points before any stage uses them. The checks are label evidence, agreement with the head outline, the profile's order and proportions, nose protrusion, facing and ear plausibility.
+  - A failing point gets no residual term.
+  - A failing nasion, pronasale or menton removes the whole profile. The profile status then says `left_out` at `observation_check`, with the reason.
+  - `correct` first re-derives the menton from the head outline.
+  - Each point is recorded with its source and checks, with confidence "unavailable (uncalibrated)".
+- **`CC_PROFILE_CAMERA_PRIOR=on`** (`pipeline/profile_camera.py`) softly holds each side camera at the front camera turned ±90° about the vertical, with σ = 10° and no scale prior.
+
+Phase 9 measured on the scan benchmark:
+- The gate cut the wrong required points the fit uses from 15 to 2, and the prior cut the median side-camera yaw error from 8° to 4°.
+- Neither improved the 3D face: a rejected profile falls back to the front-only path, and a better-observed profile lets Stage 2b move the face, which costs accuracy.
+
+Details: [research/profile-observation-phase9.md](research/profile-observation-phase9.md).
+
 ## Extra views (experimental)
 
 `--aux-view PATH` (repeatable) adds another photo of the same person, for example a three-quarter view. Stage 2d

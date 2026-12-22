@@ -1598,6 +1598,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     front_parse = None
     side_views_data: list[tuple[np.ndarray, np.ndarray | None, dict]] = []
     side_names: list[str] = []
+    import profile_observations as pobs
+    obs_reports: dict = {}       # side name -> observation record (phase 9; empty when the gate is off)
     if alignment_dir is not None and (alignment_dir / "alignment.json").exists():
         try:
             al = json.load(open(alignment_dir / "alignment.json"))
@@ -1623,6 +1625,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                     pm = np.array(Image.open(alignment_dir / sv["parsing"]))
                     sparse = pm[..., 0] if pm.ndim == 3 else pm
                 spts = {k: (float(pt["x"]), float(pt["y"])) for k, pt in sv.get("points", {}).items() if "x" in pt and "y" in pt}
+                if sbgr is not None and pobs.ENABLED:
+                    # phase 9 (profile_observations.py, opt-in): rejected points get no term; a rejected profile
+                    # takes no part in any stage, as if it had not been supplied
+                    spts, obs_reports[sname] = pobs.observe(sparse, spts)
+                    if not obs_reports[sname]["accept"] or not spts:
+                        print(f"side view {sname}: profile observations rejected - {obs_reports[sname].get('reason', '')}",
+                              file=sys.stderr)
+                        continue
                 if sbgr is not None:
                     side_views_data.append((sbgr, sparse, spts))
                     side_names.append(sname)
@@ -1960,6 +1970,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             want = -1.0 if sf["facing"] == "right" else 1.0
             sf["ear"] = "left_ear" if np.sign(ear_idx["left_ear"]["x"]) == want else "right_ear"
         import profile_silhouette as psil
+        import profile_camera as pcam
         if pg.SILHOUETTE_MODE.endswith("_anat"):
             # fixed per-vertex weights for the whole stage: midline height between the model nasion and menton of
             # the identity entering 2b, inside the image's trusted window (profile_silhouette.anatomical_weights)
@@ -2015,6 +2026,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 out.extend(psil.residual(pm, sf, wc, pg.SILHOUETTE_MODE))
             out.extend(0.06 * iod_px * psi_s)
             out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
+            if pcam.ENABLED:   # phase 9 (profile_camera.py): the side camera ~ the front camera turned +-90 deg
+                out.extend(pcam.residual(rodrigues(q[1:4]), R, sf["facing"]))
             return np.asarray(out, dtype=np.float64)
 
         def side_residuals(q):
@@ -2084,7 +2097,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         r_after = side_residuals(solm.x)
         mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
                      "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx)),
-                     "silhouette": psil.provenance(pg.SILHOUETTE_MODE)}
+                     "silhouette": psil.provenance(pg.SILHOUETTE_MODE), "camera_prior": pcam.provenance(),
+                     "side_cameras": {(sf["view"] or sf["name"]): pcam.relative_angles_deg(
+                         rodrigues(solm.x[1:4]), rodrigues(solm.x[base + k * n_side:base + k * n_side + 3]))
+                         for k, sf in enumerate(side_fits)}}
 
         # candidate gate (profile_gate.py): keep the profile-fitted identity only if the front stays explained, every view
         # is still explained after the joint fit, and the face moved a plausible amount; else the pre-2b head stands
@@ -2124,6 +2140,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                     cv2.circle(img, (int(sf["pts"][name][0]), int(sf["pts"][name][1])), 6, (0, 255, 0), -1)
             cv2.imwrite(str(out_dir / f"mv_fit_{sf['name']}.png"), img)
 
+    if obs_reports:
+        if gate_rep is None:
+            gate_rep = {"schema": pg.SCHEMA, "enabled": pg.ENABLED, "views": {}}
+        for sname_, orec_ in obs_reports.items():
+            gate_rep["views"].setdefault(sname_, {})["points"] = pobs.summary(orec_)
+        mv_report["observations"] = {k: v for k, v in obs_reports.items()}
     if gate_rep is not None:
         mv_report.setdefault("views", [])
         mv_report["profile_gate"] = gate_rep
@@ -2259,7 +2281,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     dump_stage("s2c_pre_hint", qx)
     # Legacy fallback left_path depth hint if no alignment.json side points were provided
-    if not side_ratios and left_path and left_path.exists():
+    if not side_ratios and left_path and left_path.exists() and not obs_reports:
         _, lms_l, _, _ = detect_face(left_path)
         if lms_l is not None:
             profile_span = abs(float(lms_l[4, 0] - lms_l[133, 0]))
