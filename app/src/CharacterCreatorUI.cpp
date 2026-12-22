@@ -3778,7 +3778,15 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
 
     if (ui.showPhotoModal) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(530.0f, 286.0f), ImGuiCond_Appearing);
+        // height 0 = fit the content (the old fixed 286 px hid the status line and the Generate button); re-fit for a
+        // couple of frames whenever a build result changes the content (ImGui measures content one frame late)
+        if (ui.photoModalRefit > 0) {
+            ImGui::SetNextWindowSize(ImVec2(std::max(530.0f, ui.photoDialogLayout.win[2]), 0.0f), ImGuiCond_Always);
+            --ui.photoModalRefit;
+        } else {
+            ImGui::SetNextWindowSize(ImVec2(530.0f, 0.0f), ImGuiCond_Appearing);
+        }
+        ui.photoDialogLayout.drawn = false;
         if (ImGui::Begin("Build Human from Photo (Headshot)", &ui.showPhotoModal, ImGuiWindowFlags_NoCollapse)) {
             ImGui::TextColored(kColAccent, "Generate neutral 3D character mesh + de-lighted skin from real photo(s)");
             ImGui::TextColored(kColTextMuted, "Tip: You can also drag and drop a portrait image onto the 3D viewport.");
@@ -3814,13 +3822,55 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             ImGui::RadioButton("Male",   &ui.photoGenderMode, 2);
             ImGui::Spacing();
 
-            if (!ui.photoStatusMsg.empty()) {   // wrapped: a refused photo's reason is a sentence or two
-                ImGui::PushStyleColor(ImGuiCol_Text, ui.photoBusy ? kColWarn : kColGood);
+            auto& lay = ui.photoDialogLayout;
+            auto rect = [](float* r) {
+                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                r[0] = a.x; r[1] = a.y; r[2] = b.x - a.x; r[3] = b.y - a.y;
+            };
+            lay.headline[0] = lay.headline[1] = lay.headline[2] = lay.headline[3] = 0.0f;
+            lay.detail[0] = lay.detail[1] = lay.detail[2] = lay.detail[3] = 0.0f;
+            lay.detailScrollMaxY = lay.detailContentH = 0.0f;
+            lay.detailLines = 0;
+            if (!ui.photoStatusMsg.empty()) {   // headline: one short sentence; the reasons go in the details box
+                ImGui::PushStyleColor(ImGuiCol_Text, (ui.photoBusy || ui.photoStatusError) ? kColWarn : kColGood);
                 ImGui::TextWrapped("%s", ui.photoStatusMsg.c_str());
                 ImGui::PopStyleColor();
+                rect(lay.headline);
+            }
+            if (!ui.photoBusy && !ui.photoStatusDetail.empty()) {
+                // compact details box: wrapped lines, at most ~6 lines tall, scrolls beyond that; never clipped sideways
+                const ImGuiStyle& st = ImGui::GetStyle();
+                const float wrapW = ImGui::GetContentRegionAvail().x - 2.0f * st.WindowPadding.x - st.ScrollbarSize;
+                float contentH = 0.0f;
+                for (const auto& line : ui.photoStatusDetail)
+                    contentH += ImGui::CalcTextSize(line.c_str(), nullptr, false, wrapW).y + st.ItemSpacing.y;
+                // up to ~10 lines (a typical two-profile result fits whole), never more than 35 % of the editor height
+                const float maxH = std::min(ImGui::GetTextLineHeightWithSpacing() * 10.5f + 2.0f * st.WindowPadding.y,
+                                            ImGui::GetMainViewport()->Size.y * 0.35f);
+                const float boxH = std::min(contentH + 2.0f * st.WindowPadding.y, maxH);
+                ImGui::BeginChild("##photoStatusDetail", ImVec2(0.0f, boxH), ImGuiChildFlags_Borders);
+                ImGui::PushTextWrapPos(0.0f);
+                for (const auto& line : ui.photoStatusDetail) {
+                    const bool head = !line.empty() && line[0] != ' ';
+                    if (head) ImGui::TextUnformatted(line.c_str());
+                    else ImGui::TextColored(kColTextMuted, "%s", line.c_str());
+                }
+                ImGui::PopTextWrapPos();
+                lay.detailScrollMaxY = ImGui::GetScrollMaxY();
+                lay.detailContentH = contentH;
+                lay.detailLines = int(ui.photoStatusDetail.size());
+                ImGui::EndChild();
+                rect(lay.detail);
+                if (ImGui::SmallButton("Copy details")) {
+                    ImGui::SetClipboardText(ui.photoStatusFull.c_str());
+                    setStudioToast(ui, "Photo build details copied");
+                }
+                ImGui::Spacing();
             }
             if (ui.photoBusy) ImGui::BeginDisabled();
-            if (studioTabBtn(ui.photoBusy ? "Reconstructing 3D Human..." : "Generate 3D Human", true, ImVec2(180.0f, 28.0f), ctx.fontSemibold)) {
+            const bool genClicked = studioTabBtn(ui.photoBusy ? "Reconstructing 3D Human..." : "Generate 3D Human", true, ImVec2(180.0f, 28.0f), ctx.fontSemibold);
+            rect(lay.generate);
+            if (genClicked) {
                 if (act.launchPhotoTo3D && ui.photoFrontPath[0] != '\0') {
                     act.launchPhotoTo3D(ui.photoFrontPath, ui.photoLeftPath, ui.photoRightPath, ui.photoGenderMode);
                 } else {
@@ -3840,6 +3890,10 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             }
             ImGui::SameLine();
             if (ImGui::Button("Close", ImVec2(78.0f, 28.0f))) ui.showPhotoModal = false;
+            const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+            lay.win[0] = wp.x; lay.win[1] = wp.y; lay.win[2] = ws.x; lay.win[3] = ws.y;
+            lay.winScrollMaxY = ImGui::GetScrollMaxY();
+            lay.drawn = true;
         }
         ImGui::End();
     }

@@ -2478,8 +2478,12 @@ def main() -> int:
         if args.left or args.right:
             # the editor's status line and photo.status: which side profiles shaped the head (profile_gate.py)
             import profile_gate as pg
-            meta["profile_summary"] = pg.summary(meta.get("photo_views"), (meta.get("multiview") or {}).get("profile_gate"),
-                                                 [s for s, p in (("left", args.left), ("right", args.right)) if p])
+            sides_ = [s for s, p in (("left", args.left), ("right", args.right)) if p]
+            gate_ = (meta.get("multiview") or {}).get("profile_gate")
+            meta["profile_summary"] = pg.summary(meta.get("photo_views"), gate_, sides_)
+            meta["profile_status"] = pg.status(meta.get("photo_views"), gate_, sides_,
+                                               {"left": str(Path(args.left).resolve()) if args.left else "",
+                                                "right": str(Path(args.right).resolve()) if args.right else ""})
         meta_p.write_text(json.dumps(meta, indent=2))
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)

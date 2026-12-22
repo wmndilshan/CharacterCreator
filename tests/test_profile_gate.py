@@ -166,6 +166,28 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(pg.summary(None, None), "")
         self.assertEqual(pg.summary({"views": {"front": {}}}, None), "")
 
+    def test_structured_status_matches_summary(self):
+        bad = pg.view_observation(0.9 * 400, 400)
+        pv = {"views": {"left": {"source": "/p/l.png", "route": {"accept": True}},
+                        "right": {"source": "/p/r.png", "route": {"accept": True}}}}
+        g = {"enabled": True, "views": {"left": self.OBS_OK, "right": {"observation": bad}}, "candidate": {"accept": True}}
+        st = pg.status(pv, g, ("left", "right"))
+        self.assertEqual(st["schema"], "cc_profile_status_v1")
+        self.assertEqual((st["supplied"], st["used"], st["geometry"]), (["left", "right"], ["left"], "front_and_profiles"))
+        r = st["views"][1]
+        self.assertEqual((r["status"], r["step"], r["path"], r["limit"]), ("left_out", "camera_check", "/p/r.png", pg.OBS_MAX_RESID))
+        self.assertAlmostEqual(r["value"], 0.9)
+        self.assertEqual(pg.summary(pv, g, ("left", "right")),
+                         "Side profiles - left: used; right: left out (" + bad["reason"] + ")")
+
+    def test_structured_status_fit_rejected_is_front_only(self):
+        g = {"enabled": True, "views": {"left": self.OBS_OK},
+             "candidate": {"accept": False, "reasons": ["a", "b"]}}
+        st = pg.status(None, g, ("left",), {"left": "/x/left.png"})
+        self.assertEqual((st["used"], st["geometry"]), ([], "front_only"))
+        self.assertEqual((st["views"][0]["status"], st["views"][0]["reason"], st["views"][0]["path"]),
+                         ("not_used", "a; b", "/x/left.png"))
+
     def test_candidate_reasons_are_readable(self):
         c = pg.profile_candidate(10.0, 10.2, [{"name": "left", "rms_px": 200.0, "face_h_px": 400.0}],
                                  {"rms_mm": 5.0, "max_mm": 11.2754})

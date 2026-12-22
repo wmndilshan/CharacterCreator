@@ -36,6 +36,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "nlohmann/json.hpp"
+#include "photo_status.hpp"
 
 #include "stb_image.h"
 #include "stb_image_write.h"
@@ -2571,11 +2572,15 @@ int main(int argc, char** argv) {
         std::string metaPath;
         std::string errMsg;
         std::string profileMsg;       // builder's profile_summary: which side profiles shaped the head (profile_gate.py)
+        std::string inFront, inLeft, inRight;   // the inputs this build actually used
+        std::string source;           // "dialog" or "agent" (bridge photo.build): shown with the inputs
         std::thread worker;
         ~PhotoWorkerState() {
             if (worker.joinable()) worker.join();
         }
     } photoWorker;
+    std::string photoNextSource = "dialog";   // set to "agent" by the bridge right before it starts a photo build
+    std::string startupPhotoMetaPath;         // --from-photo-meta: its result is described in the photo dialog
 
     struct LoadedPhotoPreview {
         bool valid = false;
@@ -3048,6 +3053,15 @@ int main(int argc, char** argv) {
         }
         return fallback;
     };
+    // a build's character_meta.json as JSON (null when missing or unreadable): input of cc::describePhotoResult
+    auto readPhotoMeta = [](const std::string& metaPath) -> nlohmann::json {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) return nlohmann::json::parse(mf);
+        } catch (...) {
+        }
+        return nullptr;
+    };
     // which side profiles a successful build used, and why any were left out (pipeline/profile_gate.py summary)
     auto photoMetaProfiles = [](const std::string& metaPath) -> std::string {
         try {
@@ -3117,6 +3131,8 @@ int main(int argc, char** argv) {
         } else if (!cfg.fromPhotoMetaPath.empty()) {
             if (!loadPhotoMetaResult(cfg.fromPhotoMetaPath)) {
                 std::cerr << "Warning: --from-photo-meta load failed for: " << cfg.fromPhotoMetaPath << "\n";
+            } else {
+                startupPhotoMetaPath = cfg.fromPhotoMetaPath;
             }
         } else if (!cfg.fromPhotoPath.empty()) {
             std::string cliMeta;

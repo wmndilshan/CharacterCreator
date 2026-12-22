@@ -194,7 +194,21 @@
         {
             std::lock_guard<std::mutex> plk(photoWorker.mtx);
             st["photo"] = {{"busy", photoWorker.running || photoWorker.completed}, {"head", gHeadObjPath},
-                           {"head_vertices", meshData.restPositions.size()}};
+                           {"head_vertices", meshData.restPositions.size()},
+                           {"last_inputs", {{"front", photoWorker.inFront}, {"left", photoWorker.inLeft},
+                                            {"right", photoWorker.inRight}, {"source", photoWorker.source}}}};
+        }
+        if (ccUiForDump) {   // what the photo dialog shows and where it drew it (clipping / overlap checks in tests)
+            const auto& u = *ccUiForDump;
+            const auto& l = u.photoDialogLayout;
+            auto r4 = [](const float* r) { return nlohmann::json::array({r[0], r[1], r[2], r[3]}); };
+            st["photo"]["status"] = {{"headline", u.photoStatusMsg}, {"detail", u.photoStatusDetail}, {"full", u.photoStatusFull},
+                                     {"error", u.photoStatusError}};
+            st["photo"]["fields"] = {{"front", u.photoFrontPath}, {"left", u.photoLeftPath}, {"right", u.photoRightPath}};
+            st["photo"]["dialog"] = {{"open", u.showPhotoModal}, {"drawn", l.drawn}, {"window", r4(l.win)}, {"headline", r4(l.headline)},
+                                     {"detail", r4(l.detail)}, {"generate", r4(l.generate)}, {"window_scroll_max_y", l.winScrollMaxY},
+                                     {"detail_scroll_max_y", l.detailScrollMaxY}, {"detail_content_h", l.detailContentH},
+                                     {"detail_lines", l.detailLines}};
         }
         st["previews"] = {{"pending", gPreviewStatus.pending}, {"hair_pending", gPreviewStatus.hairPending},
                           {"rendered", gPreviewStatus.rendered}, {"disk_hits", gPreviewStatus.diskHits},
@@ -511,6 +525,12 @@
     ccUi.showRefineFace = cfg.uiRefineFace;
     ccUi.showFaceHandles = cfg.uiFaceHandles;
     if (cfg.uiExprTab) ccUi.editFacialSubTab = 2;
+    if (!startupPhotoMetaPath.empty()) {   // --from-photo-meta: the dialog describes the loaded build (not opened)
+        const cc::PhotoResultView pv = cc::describePhotoResult(readPhotoMeta(startupPhotoMetaPath), cc::PhotoInputs{"", "", "", "loaded"});
+        ccUi.photoStatusMsg = pv.ok ? pv.headline : std::string();
+        ccUi.photoStatusDetail = pv.ok ? pv.detail : std::vector<std::string>{};
+        ccUi.photoStatusFull = pv.ok ? pv.fullText : std::string();
+    }
     if (photoPreview.valid) {
         std::snprintf(ccUi.photoFrontPath, sizeof(ccUi.photoFrontPath), "%s", photoPreview.frontPhoto.c_str());
         ccUi.refinePhotoTex = photoPreview.tex ? photoPreview.tex->id() : 0u;
@@ -1914,12 +1934,20 @@
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
                     photoWorker.profileMsg.clear();
+                    photoWorker.inFront = fPath; photoWorker.inLeft = lPath; photoWorker.inRight = rPath;
+                    photoWorker.source = photoNextSource.empty() ? std::string("dialog") : photoNextSource;
+                    photoNextSource = "dialog";
                     ccUi.photoBusy = true;
+                    ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                     ccUi.photoStatusMsg = lmkJsonPath.empty()
                         ? "Reconstructing 3D head & UV skin from photo..."
                         : "Refitting 3D head & UV skin to refined landmarks...";
                     const std::string gStr = (gMode == 1) ? "female" : ((gMode == 2) ? "male" : "auto");
-                    const std::string outD = (finalRoot / "artifacts/photo_builds/studio_photo").string();
+                    // CC_PHOTO_BUILD_DIR (tests only): build somewhere else than the shared studio_photo folder, which
+                    // holds the user's last photo character
+                    const char* outEnv = std::getenv("CC_PHOTO_BUILD_DIR");
+                    const std::string outD = (outEnv && *outEnv) ? std::string(outEnv)
+                                                                 : (finalRoot / "artifacts/photo_builds/studio_photo").string();
                     photoWorker.worker = std::thread([&, fPath, lPath, rPath, gStr, outD, lmkJsonPath]() {
                         std::string metaOut;
                         bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut);
@@ -1945,6 +1973,7 @@
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
                     ccUi.photoBusy = true;
+                    ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                     ccUi.photoStatusMsg = "Detecting 68 facial landmarks...";
                     const std::string outD = (finalRoot / "artifacts/photo_builds/studio_detect").string();
                     photoWorker.worker = std::thread([&, fPath, outD]() {
@@ -2036,6 +2065,7 @@
                     bool detectOnlyNow = false;
                     bool okNow = false;
                     std::string metaNow, errNow, profNow;
+                    cc::PhotoInputs inNow;
                     {
                         std::lock_guard<std::mutex> lk(photoWorker.mtx);
                         if (photoWorker.completed) {
@@ -2046,6 +2076,7 @@
                             metaNow = photoWorker.metaPath;
                             errNow = photoWorker.errMsg;
                             profNow = photoWorker.profileMsg;
+                            inNow = cc::PhotoInputs{photoWorker.inFront, photoWorker.inLeft, photoWorker.inRight, photoWorker.source};
                         }
                     }
                     if (loadNow) {
@@ -2077,19 +2108,38 @@
                             }
                         } else if (okNow && loadPhotoMetaResult(metaNow)) {
                             syncUiPhotoFields();
-                            // with side profiles the dialog stays (or opens) so its status shows which profiles shaped the
-                            // head and why any were left out (profile_gate.py summary); front-only builds close it as before
-                            ccUi.showPhotoModal = !profNow.empty();
-                            ccUi.photoStatusMsg = profNow.empty() ? std::string("3D Human built from photo!")
-                                                                  : "3D Human built from photo! " + profNow;
-                            const bool profDropped = profNow.find("left out") != std::string::npos ||
-                                                     profNow.find("not used") != std::string::npos;
+                            // with side profiles the dialog stays (or opens): a one-line headline plus a details box with
+                            // each profile's decision, reason, the geometry source and the inputs (photo_status.hpp);
+                            // front-only builds close it as before
+                            const cc::PhotoResultView pv = cc::describePhotoResult(readPhotoMeta(metaNow), inNow);
+                            // the profile slots show what this build used, like the front slot does, so "Generate" repeats
+                            // it; a path the user already typed is never replaced
+                            if (ccUi.photoLeftPath[0] == '\0' && !inNow.left.empty())
+                                std::snprintf(ccUi.photoLeftPath, sizeof(ccUi.photoLeftPath), "%s", inNow.left.c_str());
+                            if (ccUi.photoRightPath[0] == '\0' && !inNow.right.empty())
+                                std::snprintf(ccUi.photoRightPath, sizeof(ccUi.photoRightPath), "%s", inNow.right.c_str());
+                            ccUi.showPhotoModal = pv.hasProfiles;
+                            ccUi.photoStatusMsg = pv.headline;
+                            ccUi.photoStatusDetail = pv.detail;
+                            ccUi.photoStatusFull = pv.fullText;
+                            ccUi.photoStatusError = false;
+                            ccUi.photoModalRefit = 3;
                             std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "%s",
-                                          profDropped ? "Built 3D human from photo - a side profile was left out"
-                                                      : "Built 3D human from photo");
+                                          pv.profileDropped ? "Built 3D human from photo - a side profile was left out"
+                                                            : "Built 3D human from photo");
                             ccUi.toastTimer = 3.0f;
                         } else {
-                            ccUi.photoStatusMsg = errNow.empty() ? "Photo reconstruction failed" : errNow;
+                            nlohmann::json em = readPhotoMeta(metaNow);
+                            if (!em.is_object()) em = nlohmann::json::object();
+                            if (!em.contains("error") || !em["error"].is_string() || em["error"].get<std::string>().empty())
+                                em["error"] = errNow.empty() ? std::string("Photo reconstruction failed") : errNow;
+                            em["ok"] = false;
+                            const cc::PhotoResultView pv = cc::describePhotoResult(em, inNow);
+                            ccUi.photoStatusMsg = pv.headline;
+                            ccUi.photoStatusDetail = pv.detail;
+                            ccUi.photoStatusFull = pv.fullText;
+                            ccUi.photoStatusError = true;
+                            ccUi.photoModalRefit = 3;
                         }
                     }
                     if (istate.hasDroppedPath) {
@@ -2103,6 +2153,7 @@
                             std::snprintf(ccUi.photoFrontPath, sizeof(ccUi.photoFrontPath), "%s", istate.droppedPath.c_str());
                             ccUi.showPhotoModal = true;
                             ccUi.photoStatusMsg = "Photo loaded - click Generate 3D Human";
+                            ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                         }
                     }
                 }

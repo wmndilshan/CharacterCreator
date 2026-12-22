@@ -221,6 +221,16 @@ if(CC_BUILD_TESTS)
     add_test(NAME timeline_math COMMAND timeline_math_test)
     set_tests_properties(timeline_math PROPERTIES LABELS "unit")
 
+    # photo dialog result text: profile decisions, reasons, inputs, refusals, malformed metadata (photo_status.hpp)
+    add_executable(photo_status_test "${CC_ROOT}/tests/native/photo_status_test.cpp")
+    target_include_directories(photo_status_test PRIVATE include "${CC_THIRD_PARTY}/nlohmann" "${CC_THIRD_PARTY}")
+    cc_target_platform_defs(photo_status_test)
+    if(MINGW)
+        target_link_options(photo_status_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME photo_status COMMAND photo_status_test)
+    set_tests_properties(photo_status PROPERTIES LABELS "unit")
+
     # platform layer: project-root discovery, asset overlay resolution, process launch, bridge transport round trip
     add_executable(platform_test "${CC_ROOT}/tests/native/platform_test.cpp")
     target_link_libraries(platform_test PRIVATE cc_automation cc_platform)

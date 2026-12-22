@@ -43,7 +43,7 @@ def view_observation(rms_px: float, face_h_px: float) -> dict:
         return {"accept": False, "resid_over_face_h": None, "reason": "no usable profile scale (nasion-menton)"}
     r = float(rms_px / face_h_px)
     ok = r <= OBS_MAX_RESID
-    return {"accept": bool(ok), "resid_over_face_h": r,
+    return {"accept": bool(ok), "resid_over_face_h": r, "limit": OBS_MAX_RESID,
             "reason": "" if ok else f"profile not explained by any camera (residual {r:.3f} x face height > {OBS_MAX_RESID})"}
 
 
@@ -74,28 +74,50 @@ def cranium_candidate(forehead_disp: dict) -> dict:
                                     f" > {CRANIUM_MAX_FOREHEAD_MM}): the silhouette above the brows is not the skull"}
 
 
-def summary(photo_views: dict | None, gate: dict | None, sides=("left", "right")) -> str:
-    """one line for the editor's status and photo.status: which side profiles shaped the head and why any did not.
-    photo_views: character_meta photo_views (pose routing); gate: multiview.profile_gate. '' when no profile was given."""
+STATUS_SCHEMA = "cc_profile_status_v1"
+
+
+def status(photo_views: dict | None, gate: dict | None, sides=("left", "right"), paths: dict | None = None) -> dict:
+    """structured per-profile result for the editor (character_meta profile_status, photo.status): for each supplied
+    side whether it shaped the head, at which step it was left out, why, and the measured value against its limit;
+    plus where the final geometry came from. photo_views: pose routing; gate: multiview.profile_gate."""
     pv = (photo_views or {}).get("views") or {}
     gv = (gate or {}).get("views") or {}
     cand = (gate or {}).get("candidate") or {}
     enabled = bool((gate or {}).get("enabled", True))
-    parts = []
+    views = []
     for side in sides:
-        route = (pv.get(side) or {}).get("route") or {}
         if side not in pv and side not in gv:
             continue
+        route = (pv.get(side) or {}).get("route") or {}
+        v = {"side": side, "path": (paths or {}).get(side) or (pv.get(side) or {}).get("source") or "",
+             "status": "used", "step": "", "reason": "", "value": None, "limit": None}
         if route and not route.get("accept", True):
-            parts.append(f"{side}: left out ({route.get('message') or route.get('code')})")
+            v.update(status="left_out", step="pose_check", reason=route.get("message") or route.get("code") or "")
         elif side not in gv:
-            parts.append(f"{side}: left out (no profile outline found)")
+            v.update(status="left_out", step="profile_outline", reason="no profile outline found")
         elif not enabled:
-            parts.append(f"{side}: used (quality gate off)")
+            v.update(status="used", step="gate_off", reason="quality gate off")
         elif not gv[side].get("observation", {}).get("accept", False):
-            parts.append(f"{side}: left out ({gv[side]['observation'].get('reason')})")
+            o = gv[side].get("observation", {})
+            v.update(status="left_out", step="camera_check", reason=o.get("reason") or "",
+                     value=o.get("resid_over_face_h"), limit=o.get("limit", OBS_MAX_RESID))
         elif cand and not cand.get("accept", True):
-            parts.append(f"{side}: not used (" + "; ".join(cand.get("reasons") or ["fit rejected"]) + ")")
+            v.update(status="not_used", step="fit_check", reason="; ".join(cand.get("reasons") or ["fit rejected"]))
+        views.append(v)
+    used = [v["side"] for v in views if v["status"] == "used"]
+    return {"schema": STATUS_SCHEMA, "supplied": [v["side"] for v in views], "used": used, "views": views,
+            "geometry": "front_and_profiles" if used else "front_only"}
+
+
+def summary(photo_views: dict | None, gate: dict | None, sides=("left", "right")) -> str:
+    """one line for the editor's status and photo.status: which side profiles shaped the head and why any did not.
+    photo_views: character_meta photo_views (pose routing); gate: multiview.profile_gate. '' when no profile was given."""
+    parts = []
+    for v in status(photo_views, gate, sides)["views"]:
+        if v["status"] == "used":
+            parts.append(f"{v['side']}: used" + (" (quality gate off)" if v["step"] == "gate_off" else ""))
         else:
-            parts.append(f"{side}: used")
+            word = "left out" if v["status"] == "left_out" else "not used"
+            parts.append(f"{v['side']}: {word} ({v['reason']})")
     return ("Side profiles - " + "; ".join(p.replace(".)", ")") for p in parts)) if parts else ""

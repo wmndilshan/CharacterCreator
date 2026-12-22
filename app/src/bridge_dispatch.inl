@@ -2330,10 +2330,21 @@
             // ------------------------------------------------------------ explicit application commands
             // ------------------------------------------------------------ photo -> character pipeline (typed)
             } else if (m == "photo.status") {
-                std::lock_guard<std::mutex> plk(photoWorker.mtx);
-                ok({{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
-                    {"error", photoWorker.errMsg}, {"profiles", photoWorker.profileMsg}, {"meta", photoWorker.metaPath},
-                    {"head", gHeadObjPath}}, "read");
+                nlohmann::json rep;
+                std::string metaP;
+                {
+                    std::lock_guard<std::mutex> plk(photoWorker.mtx);
+                    rep = {{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
+                           {"error", photoWorker.errMsg}, {"profiles", photoWorker.profileMsg}, {"meta", photoWorker.metaPath},
+                           {"head", gHeadObjPath},
+                           {"inputs", {{"front", photoWorker.inFront}, {"left", photoWorker.inLeft}, {"right", photoWorker.inRight},
+                                       {"source", photoWorker.source}}}};
+                    if (photoWorker.finished && !photoWorker.running) metaP = photoWorker.metaPath;
+                }
+                // per-profile decisions as structured data (cc_profile_status_v1), when the finished build recorded them
+                const nlohmann::json mj = metaP.empty() ? nlohmann::json() : readPhotoMeta(metaP);
+                rep["profile_status"] = (mj.is_object() && mj.contains("profile_status")) ? mj["profile_status"] : nlohmann::json();
+                ok(rep, "read");
             } else if (m == "photo.build") {
                 // 1-4 local photos of one person -> FLAME head + photo skin + scan micro-detail (memory-capped steps).
                 // Local files only; the photos never leave the machine.
@@ -2355,6 +2366,7 @@
                 bridgeCtxQueue.push_back([&, r, front, left, right, gender, lmk](fb::CharacterCreatorContext&, fb::CharacterCreatorActions& act) {
                     if (bridgeReqDead(r)) return;
                     if (!act.launchPhotoTo3DWithLandmarks) { bridgeFailReq(r, "UI_UNAVAILABLE", "photo builder not available"); return; }
+                    photoNextSource = "agent";   // the dialog lists this build's inputs as started by the assistant / bridge
                     act.launchPhotoTo3DWithLandmarks(front, left, right, gender == "female" ? 1 : (gender == "male" ? 2 : 0), lmk);
                     auto& pp = bridgePending[r];
                     bridge.reply(pp.conn, pp.id, {{"started", true}, {"poll", "photo.status"}, {"path", "command"},

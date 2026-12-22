@@ -59,7 +59,7 @@ They write only inside `tempfile` directories. To add a module, check it for imp
 |---|---|---|
 | Native editor drivers (fixed output under `artifacts/`) | `test_animation`, `test_animation_ui`, `test_beard`, `test_capture`, `test_feature_editor`, `test_garment`, `test_groom_expression`, `test_hair_builder`, `test_internal_api`, `test_manual_groom`, `test_pattern_window`, `test_pose_hd`, `test_previews` (also clears `cache/previews`), `test_rig_cache`, `test_studio`, `test_appearance_editor`, `test_render_features`, `test_manual_conversion`, `bench_hair_scenes`, `bench_render_features`, `hair_style_sheet`, `render_matrix`, `render_compare`, `e2e_harness`, `run_all` | built-in default, replaced on each run |
 | Subject-name argument | `test_face_mesh [subject]`, `test_accessories [subject]` | `artifacts/tests/<name>/<subject>`; subject must match `[A-Za-z0-9_-]+` |
-| Output path argument | `test_photo_workflow <obs> <out> --allow-studio-photo-overwrite`, `test_recon_integration <subject_dir> <gender> <out>`, `test_photo_persistence <meta> [rig] [out]`, `test_photo_workspace <src>`, `capture_head_views <tag> <head> [out_root]`, `ui_review <head> <out>`, `test_assistant_launch <head> <out>` | must be new, or created earlier by the same driver |
+| Output path argument | `test_photo_workflow <obs> <out> --allow-studio-photo-overwrite`, `test_recon_integration <subject_dir> <gender> <out>`, `test_photo_persistence <meta> [rig] [out]`, `test_photo_dialog <out> <build_dir>[=name] ...` (or `<out> --bridge-build <front> <left> <right> [--prior <json>]`), `test_photo_workspace <src>`, `capture_head_views <tag> <head> [out_root]`, `ui_review <head> <out>`, `test_assistant_launch <head> <out>` | must be new, or created earlier by the same driver |
 | Helpers (no entry point of their own) | `bridge_client`, `bridge_inventory`, `cc_testenv`, `safe_paths` | none |
 | Native unit tests | `tests/native/*.cpp` | built and run by CMake |
 
@@ -68,6 +68,13 @@ They write only inside `tempfile` directories. To add a module, check it for imp
   `artifacts/photo_builds/studio_photo`. The workflow driver refuses to start without
   `--allow-studio-photo-overwrite`.
 - Every native driver opens a window and needs a display.
+
+`test_photo_dialog` never touches `studio_photo`:
+- fixture mode loads existing builds with `--from-photo-meta`;
+- `--bridge-build` runs one real bridge `photo.build` with `CC_PHOTO_BUILD_DIR` set inside its output directory, and
+  checks that the `studio_photo` hashes do not change.
+
+`CC_PHOTO_BUILD_DIR` (tests only) redirects the editor's photo builds away from the shared folder.
 
 Run drivers sequentially: each one starts the editor, and on this 8 GB machine two at once can exhaust memory.
 
