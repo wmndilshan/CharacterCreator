@@ -47,6 +47,11 @@ OUTLINE_ANCHOR_W = float(os.environ.get("CC_OUTLINE_ANCHOR_W", "2.0"))     # per
 # default unit scaling (the accepted behaviour), "jac" = scaled by the Jacobian column norms
 PROFILE_X_SCALE = "jac" if os.environ.get("CC_PROFILE_X_SCALE", "1").lower() == "jac" else 1.0
 SILHOUETTE_TAPER = float(os.environ.get("CC_PROFILE_SILHOUETTE_TAPER", "0"))
+# research (phase 8, docs/research/profile-silhouette-phase8.md, profile_silhouette.py): the Stage 2b silhouette
+# term. "row" = the accepted legacy term (default); smooth / smooth_anat / normal / normal_anat = the phase-8 reformulations
+SILHOUETTE_MODE = os.environ.get("CC_PROFILE_SILHOUETTE", "row").strip().lower() or "row"
+if SILHOUETTE_MODE not in ("row", "smooth", "smooth_anat", "normal", "normal_anat"):
+    raise ValueError(f"CC_PROFILE_SILHOUETTE={SILHOUETTE_MODE!r}: expected row, smooth, smooth_anat, normal or normal_anat")
 OUTLINE_RIDGE = float(os.environ.get("CC_OUTLINE_RIDGE", "2.0"))           # px per unit of beta change
 
 

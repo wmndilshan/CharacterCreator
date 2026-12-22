@@ -1959,6 +1959,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         for sf in side_fits:   # the visible ear: a profile facing right shows the subject's -x side (FLAME +x = subject's left)
             want = -1.0 if sf["facing"] == "right" else 1.0
             sf["ear"] = "left_ear" if np.sign(ear_idx["left_ear"]["x"]) == want else "right_ear"
+        import profile_silhouette as psil
+        if pg.SILHOUETTE_MODE.endswith("_anat"):
+            # fixed per-vertex weights for the whole stage: midline height between the model nasion and menton of
+            # the identity entering 2b, inside the image's trusted window (profile_silhouette.anatomical_weights)
+            L3a = L_T + L_S @ qx[idx_b0:idx_e0]
+            Ma = vt[mid_idx] + S50[mid_idx] @ qx[idx_b0:idx_e0]
+            for sf in side_fits:
+                sf["sil_anat_w"] = psil.anatomical_weights(Ma[:, 1], float(L3a[27, 1]), float(L3a[8, 1]), sf)
         PT_LMK = {"nasion": [27], "pronasale": [30], "subnasale": [33], "upper_lip": [51], "lower_lip": [57], "menton": [8], "stomion": [62, 66]}
         n_side = 6 + 10
         base = total_q
@@ -1996,15 +2004,15 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             if geometric:
                 out.extend((pm[:, 0] - cx)[inr])
                 return np.asarray(out, dtype=np.float64)
-            if pg.SILHOUETTE_TAPER > 0:
+            if pg.SILHOUETTE_TAPER > 0 and pg.SILHOUETTE_MODE == "row":
                 # continuous window (phase 7): weight ramps 0 -> 1 over the first / last taper rows inside the
                 # trusted range, so a midline vertex crossing its edge does not switch its residual on or off (the
                 # hard window made the solves stop on xtol at non-stationary points, path-dependent: numerics)
                 r_ = max(1.0, pg.SILHOUETTE_TAPER * face_h(sf))
                 ww = np.clip((pm[:, 1] - sf["y_lo"]) / r_, 0.0, 1.0) * np.clip((sf["y_hi"] - pm[:, 1]) / r_, 0.0, 1.0)
                 out.extend(wc * ww * (pm[:, 0] - cx))
-            else:
-                out.extend(np.where(inr, wc * (pm[:, 0] - cx), 0.0))
+            else:   # phase 8 (profile_silhouette.py): "row" is the legacy term, the other modes are research
+                out.extend(psil.residual(pm, sf, wc, pg.SILHOUETTE_MODE))
             out.extend(0.06 * iod_px * psi_s)
             out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
             return np.asarray(out, dtype=np.float64)
@@ -2075,7 +2083,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         qx = solm.x[:total_q]
         r_after = side_residuals(solm.x)
         mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
-                     "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx))}
+                     "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx)),
+                     "silhouette": psil.provenance(pg.SILHOUETTE_MODE)}
 
         # candidate gate (profile_gate.py): keep the profile-fitted identity only if the front stays explained, every view
         # is still explained after the joint fit, and the face moved a plausible amount; else the pre-2b head stands

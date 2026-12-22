@@ -114,6 +114,15 @@ On the scan benchmark (3 held-out subjects × 3 profile configurations) the gate
 +0.003 mm of the front-only result. The previous path made two subjects up to 1.0 mm worse. The mean gain over
 front-only was 0.07 mm. Details: [research/profile-gate.md](research/profile-gate.md).
 
+The profile-silhouette term itself is selectable for research (`CC_PROFILE_SILHOUETTE`, `pipeline/profile_silhouette.py`).
+The default `row` is the accepted term: the projected FLAME midline against the parsed contour's most forward pixel
+per image row, inside a row window. Phase 8 found that this term is kinked at every pixel row, so the Stage 2b solve
+stops early, at a point that depends on its start. `smooth_anat` (a smoothed contour spline, fixed per-vertex
+anatomical weights, a crop fade) converges and is insensitive to start and thread changes on 19 of the 21 benchmark
+profile rows (all but one cropped-forehead profile). It is not the default: on two profiles whose automatic points are wrong, it fits those points faithfully and
+loses accuracy, where the stalled default barely moved. Details:
+[research/profile-silhouette-phase8.md](research/profile-silhouette-phase8.md).
+
 ## Extra views (experimental)
 
 `--aux-view PATH` (repeatable) adds another photo of the same person, for example a three-quarter view. Stage 2d
