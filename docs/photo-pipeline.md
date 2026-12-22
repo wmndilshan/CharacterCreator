@@ -94,8 +94,8 @@ decides from observable data only; it never uses ground truth:
 
 `character_meta.json` records each decision under `multiview.profile_gate` and `multiview.cranium.profile_gate`.
 `profile_summary` holds a one-line result (for example "Side profiles - left: used; right: left out (profile not
-explained by any camera ...)"). The editor appends that line to its status after a build, and `photo.status` returns
-it as `profiles`. `CC_PROFILE_GATE=off` restores the previous behaviour. Front-only builds are unchanged.
+explained by any camera ...)"). After a build with profiles the editor keeps the photo dialog open with that line in its
+status (the toast says when a profile was left out), and `photo.status` returns it as `profiles`. `CC_PROFILE_GATE=off` restores the previous behaviour. Front-only builds are unchanged.
 
 On the scan benchmark (3 held-out subjects × 3 profile configurations) the gate kept every profile build within
 +0.003 mm of the front-only result. The previous path made two subjects up to 1.0 mm worse. The mean gain over

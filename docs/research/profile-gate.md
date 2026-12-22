@@ -253,9 +253,61 @@ trade-off and inside the 10 % bound.
 
   Checks cover the PhotoMatch delta, blink and smile composition, save/reload of expression and geometry, the
   copied head and skin, and a Neutral reload with no leaked state.
-- Not done: a live `photo.build` from the editor UI. That writes `artifacts/photo_builds/studio_photo`, which needs
-  the user's permission. The status text was therefore not observed on screen. The C++ change is a string read
-  through the same metadata path that phase 3 verified on screen.
+### J1. Live `photo.build` in the editor (one build, user-authorised, 2026-12-22)
+
+**Setup:**
+- `artifacts/photo_builds/studio_photo` did not exist before the test, so there was nothing to back up or overwrite;
+  the driver refuses to run if it does.
+- `git status` before and after was identical apart from the intended `main_loop.inl` change (`.gitignore` kept
+  unstaged).
+- One editor process, `MemoryMax=4500M`, no other heavy job, cached MICA prior via `CC_IDENTITY_PRIOR`.
+- Driver: `recon_research/src/p5_native_profile.py`. Evidence: `recon_research/bench/native/p5_profile_live/`
+  (`result.json`, `app.log`, full screenshots).
+- Input: the Washington (plaster) CC0 scan renders, front + left + right. The benchmark predicts left used and right
+  left out.
+
+**A first finding, fixed before the test.** A successful build closed the photo dialog, and the status line is drawn
+only inside that dialog. So the summary was invisible unless the user reopened it; the toast said only "Built 3D
+human from photo". The fix, in `main_loop.inl`:
+- when side profiles were given, the dialog stays or opens after the build;
+- the toast says "a side profile was left out" when one was;
+- front-only builds close the dialog as before.
+
+**Result: build 90 s, 11 of 12 checks pass.**
+
+| Check | Result |
+|---|---|
+| build ok (`photo.status.ok`, meta `ok`) | pass |
+| `photo.status.profiles` equals meta `profile_summary` | pass |
+| summary: left used / right left out | pass / pass |
+| meta gate: left observation and candidate accepted; right observation rejected (1.378) | pass / pass |
+| head adopted from `studio_photo/head.obj`; editor vertex count = OBJ (26 805) | pass / pass |
+| head changed from the startup head | pass |
+| `rig.json` has `photo_flame_expression` | pass |
+| identity prior used | pass |
+| summary text found in `studio.get_ui_tree` | **fail**: the UI tree lists controls, not wrapped text (the dialog title is found) |
+
+`photo.status.profiles`: "Side profiles - left: used; right: left out (profile not explained by any camera (residual
+1.378 x face height > 0.3))".
+
+The screenshot after adoption (the dialog, cropped, local path redacted):
+
+![photo dialog after the live profile build](img/p5-profile-live-dialog.png)
+
+On screen the status reads "3D Human built from photo! Side profiles - left: used; right: left out (profile not
+explained by". **The rest of the line is clipped** at the bottom of the dialog's default size; the user has to
+scroll or resize the dialog to read the reason. The editor behind the dialog shows the reconstructed head loaded
+with its skin. The dialog's Left and Right path fields are empty because `photo.build` from the bridge does not fill
+the UI fields. That predates this change.
+
+**What this verifies:**
+- the editor adopts the gated profile build with valid geometry and rig;
+- `photo.status` returns the summary exactly;
+- the dialog shows the decision ("left: used; right: left out").
+
+**What it does not verify:** the full reason text on screen, which is clipped, and the UI-tree check failed. Complete
+native UI verification is therefore not claimed. Showing the whole reason needs a taller dialog or wrapping into a
+scroll region, then another live build to verify it; that is not authorised and not done.
 
 ## K. Performance
 
@@ -295,7 +347,7 @@ Full suite: 105 passed. `test_test_safety` (13 tests) covers P0.
 - Two small harmful acceptances (Mills right): the gate cannot see a profile that is explained but misleading.
 - The cranium stage is in effect off in profile builds. Making it useful needs a skull-versus-hair/cast-edge
   silhouette classifier, not a threshold.
-- No on-screen check of the new status text (section J).
+- On screen, the status line is clipped after "left out (profile not explained by" at the dialog's default size, and the UI-tree text check failed (section J1). The full summary is verified through `photo.status` and the metadata.
 
 **Reproduce** (from `recon_research/`, one build at a time):
 

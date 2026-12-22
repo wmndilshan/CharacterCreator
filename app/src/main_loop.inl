@@ -2077,10 +2077,16 @@
                             }
                         } else if (okNow && loadPhotoMetaResult(metaNow)) {
                             syncUiPhotoFields();
-                            ccUi.showPhotoModal = false;
+                            // with side profiles the dialog stays (or opens) so its status shows which profiles shaped the
+                            // head and why any were left out (profile_gate.py summary); front-only builds close it as before
+                            ccUi.showPhotoModal = !profNow.empty();
                             ccUi.photoStatusMsg = profNow.empty() ? std::string("3D Human built from photo!")
                                                                   : "3D Human built from photo! " + profNow;
-                            std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "Built 3D human from photo");
+                            const bool profDropped = profNow.find("left out") != std::string::npos ||
+                                                     profNow.find("not used") != std::string::npos;
+                            std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "%s",
+                                          profDropped ? "Built 3D human from photo - a side profile was left out"
+                                                      : "Built 3D human from photo");
                             ccUi.toastTimer = 3.0f;
                         } else {
                             ccUi.photoStatusMsg = errNow.empty() ? "Photo reconstruction failed" : errNow;
