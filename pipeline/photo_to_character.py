@@ -1827,9 +1827,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     sol = least_squares(res_joint, q0, bounds=(lb, ub), max_nfev=95)
     qx = sol.x.copy()
     stage_dump = {}               # CC_STAGE_DUMP=1 (research): the neutral after each stage, stage_neutrals.npz
+    stage_q = {}                  # and the parameter vector (camera, shape, expression, jaw) after each stage
     def dump_stage(name, q_):
         if STAGE_DUMP:
             stage_dump[name] = (vt + S50 @ q_[idx_b0:idx_e0]).astype(np.float32)
+            stage_q[name] = np.asarray(q_[:total_q], np.float64).copy()
     dump_stage("s2_joint", qx)
 
     # Stage 2a: front face silhouette. The 68 landmarks' jaw contour is a 2D outline matched to fixed 3D points, and
@@ -1838,7 +1840,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     # between solves. Every later stage keeps this term (it lives in res_joint).
     outline_report = {}
     import profile_gate as pg
-    if pg.ENABLED and side_views_data and FACE_OUTLINE_FIT and front_parse is not None:
+    if pg.ENABLED and not pg.OUTLINE_IN_PROFILE and side_views_data and FACE_OUTLINE_FIT and front_parse is not None:
         # the front parse comes with the profile alignment; the outline stage it enables was harmful on 12/12 profile
         # builds (and on front-only builds in phase 1): profile_gate.py
         outline_report = {"skipped": "profile build (CC_PROFILE_GATE)"}
@@ -2080,6 +2082,96 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         mv_report["profile_gate"] = gate_rep
         print("profile gate:", json.dumps(gate_rep, default=float), file=sys.stderr)
     dump_stage("s2b_profile", qx)
+    # Stage 2e (research, CC_PROFILE_OUTLINE=anchored; profile_gate.py, docs/research/profile-geometry-phase6.md): the
+    # front outline after the profile fit. The phase-6 ablation found the pre-profile outline stage (2a) moving the
+    # forehead, nose and chin through the shared shape coefficients and the focal length, and fitting cast edges /
+    # beards as cheeks. Here the camera, expression and jaw stay at the profile fit; only beta moves; the regions the
+    # outline does not observe (forehead, nose, lips, eyes, the central face strip) are anchored to the profile fit;
+    # an outline no head contour can explain is left out; the result passes the same candidate bounds as Stage 2b.
+    if (pg.ENABLED and pg.OUTLINE_ANCHORED and side_views_data and FACE_OUTLINE_FIT and front_parse is not None
+            and front_parse.shape[:2] == bgr.shape[:2] and outline["idx"] is None):
+        import fit_silhouette as fsil
+        fh_px = float(obs2d[8, 1] - obs2d[27, 1])
+        tg = fsil.face_edge_targets(front_parse, float(obs2d[36:48, 1].mean()), float(obs2d[8, 1] - 0.08 * fh_px))
+        masks_a = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+        drop = np.zeros(len(vt), bool)
+        for k in ("left_ear", "right_ear", "neck", "left_eyeball", "right_eyeball"):
+            drop[np.asarray(masks_a[k])] = True
+        cand_a = np.nonzero(~drop)[0]
+        Rf, scf, txf, tyf, ff = rodrigues(qx[1:4]), np.exp(qx[0]), qx[4], qx[5], float(np.exp(qx[6]))
+        psi_f, jaw_f = qx[idx_e0:idx_e1], (float(qx[idx_e1]) if JAW_FIT else 0.0)
+        beta0 = qx[idx_b0:idx_e0].copy()
+        V0n = vt + S50 @ beta0
+        face_a = np.zeros(len(vt), bool); face_a[np.asarray(masks_a["face"])] = True
+        anch = np.zeros(len(vt), bool)
+        for k in ("forehead", "nose", "lips", "eye_region"):
+            anch[np.asarray(masks_a[k])] = True
+        L3n = L_T + L_S @ beta0
+        anch |= face_a & (np.abs(V0n[:, 0] - L3n[30, 0]) < 0.030)        # the central strip (nose to chin)
+        anch_ids = np.nonzero(anch & ~drop)[0]
+        free_ids = np.nonzero(face_a & ~anch)[0]
+        px_per_m = fh_px / max(abs(float(L3n[27, 1] - L3n[8, 1])), 1e-3)
+
+        def proj_a(beta_, ids):
+            Vo = posed(ids, beta_, psi_f, jaw_f)
+            return project_persp((Rf @ Vo.T).T, scf, ff, txf, tyf)[0]
+
+        def refresh_a(beta_):
+            P = np.zeros((len(vt), 2))
+            P[cand_a] = proj_a(beta_, cand_a)
+            idx = fsil.face_edge_vertices(P, cand_a, tg, max(3.0, 0.012 * fh_px))
+            sel = idx >= 0
+            return idx[sel], np.array([t["x"] for t, k in zip(tg, sel) if k])
+
+        def edge_rms_a(beta_, ids, xs):
+            return float(np.sqrt(np.mean((proj_a(beta_, ids)[:, 0] - xs) ** 2))) if len(ids) else float("inf")
+
+        def lmk_rms_a(q):
+            return float(np.sqrt(np.mean(np.sum((project_persp((rodrigues(q[1:4]) @ landmarks3d(q).T).T, np.exp(q[0]),
+                                                                float(np.exp(q[6])), q[4], q[5])[0] - obs2d) ** 2, axis=1))))
+        anchored_rep = {"stage": "2e_anchored", "targets": len(tg)}
+        if len(tg) >= 20:
+            ids_a, xs_a = refresh_a(beta0)
+            e_before = edge_rms_a(beta0, ids_a, xs_a)
+            obs_o = pg.outline_observation(e_before, fh_px)
+            anchored_rep.update(edge_rms_px_before=e_before, observation=obs_o, lmk_rms_px_before=lmk_rms_a(qx))
+            if obs_o["accept"]:
+                S_anch = S50[anch_ids]                                    # (n, 3, 50)
+                b = beta0.copy()
+                for _ in range(3):
+                    ids_a, xs_a = refresh_a(b)
+
+                    # no res_joint here: it lacks the profile terms that set beta0 in 2b and pulls beta back to
+                    # the pre-profile optimum (measured on scanstore: edge residual rose). The landmarks are held by
+                    # the anchor (eyes, nose, lips) and checked after the fit; a ridge keeps beta near beta0.
+                    def res_a(bb, ids_=ids_a, xs_=xs_a):
+                        r_edge = proj_a(bb, ids_)[:, 0] - xs_
+                        r_anch = pg.OUTLINE_ANCHOR_W * px_per_m * (S_anch @ (bb - beta0)).ravel()
+                        return np.concatenate([r_edge, r_anch, pg.OUTLINE_RIDGE * (bb - beta0)])
+                    b = least_squares(res_a, b, bounds=(lb[idx_b0:idx_e0], ub[idx_b0:idx_e0]), max_nfev=60).x
+                q_try = qx.copy(); q_try[idx_b0:idx_e0] = b
+                ids1, xs1 = refresh_a(b)
+                e_after = edge_rms_a(b, ids1, xs1)
+                V1n = vt + S50 @ b
+                fd = pg.displacement_mm(V1n, V0n, np.asarray(masks_a["face"]))
+                ad = pg.displacement_mm(V1n, V0n, anch_ids)
+                l_after = lmk_rms_a(q_try)
+                reasons = []
+                if not e_after < e_before:
+                    reasons.append(f"edge residual {e_before:.1f} -> {e_after:.1f} px")
+                if not l_after <= (1 + pg.FRONT_MAX_RISE) * anchored_rep["lmk_rms_px_before"] + pg.FRONT_MAX_RISE_PX:
+                    reasons.append(f"front landmark RMS {anchored_rep['lmk_rms_px_before']:.2f} -> {l_after:.2f} px")
+                if not fd["max_mm"] <= pg.FACE_MAX_DISP_MM:
+                    reasons.append(f"face moved {fd['max_mm']:.2f} mm (> {pg.FACE_MAX_DISP_MM})")
+                if not ad["max_mm"] <= pg.CRANIUM_MAX_FOREHEAD_MM:
+                    reasons.append(f"unobserved region moved {ad['max_mm']:.2f} mm (> {pg.CRANIUM_MAX_FOREHEAD_MM})")
+                anchored_rep.update(edge_rms_px_after=e_after, lmk_rms_px_after=l_after, face_disp=fd, anchored_disp=ad,
+                                    free_vertices=int(len(free_ids)), accepted=not reasons, reasons=reasons)
+                if not reasons:
+                    qx = q_try
+        outline_report = {**outline_report, "anchored": anchored_rep}
+        print("anchored outline:", json.dumps(anchored_rep, default=float), file=sys.stderr)
+    dump_stage("s2e_outline", qx)
     # Stage 2c: cranium silhouette. Landmarks stop at the brows, so without this the skull stays FLAME's mean skull.
     # The photo's head outline above the brows (front + each profile) pulls the skull where it shows skin and only
     # caps it where hair covers it. Kept only if the landmark and profile fits stay as good (closed-loop gate).
@@ -2216,6 +2308,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     np.save(out_dir / "flame_neutral.npy", V_neutral_5023.astype(np.float32))
     if STAGE_DUMP:
         np.savez(out_dir / "stage_neutrals.npz", final=V_neutral_5023.astype(np.float32), **stage_dump)
+        np.savez(out_dir / "stage_q.npz", idx=np.array([idx_b0, idx_e0, idx_e1]), **stage_q)
     np.save(out_dir / "flame_posed.npy", V_posed_5023.astype(np.float32))
     if DEBUG_STAGES:
         write_flame_obj(out_dir / "stage_flame_neutral.obj", V_neutral_5023, F)

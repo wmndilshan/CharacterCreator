@@ -35,6 +35,24 @@ FRONT_MAX_RISE = 0.10                                                          #
 FRONT_MAX_RISE_PX = 0.5
 FACE_MAX_DISP_MM = float(os.environ.get("CC_PROFILE_FACE_MAX_MM", "4.0"))       # max vertex move inside the face mask
 CRANIUM_MAX_FOREHEAD_MM = float(os.environ.get("CC_CRANIUM_MAX_FOREHEAD_MM", "1.0"))
+# research (phase 6 ablations): keep the front-outline stage in gated profile builds (default: skipped)
+OUTLINE_IN_PROFILE = os.environ.get("CC_PROFILE_OUTLINE", "skip").lower() in ("1", "on", "keep")
+# research candidate (phase 6): the front outline AFTER the profile fit, camera frozen, regions it cannot observe anchored
+OUTLINE_ANCHORED = os.environ.get("CC_PROFILE_OUTLINE", "skip").lower() == "anchored"
+OUTLINE_OBS_MAX = float(os.environ.get("CC_OUTLINE_OBS_MAX", "0.10"))      # edge residual RMS / face height before the fit
+OUTLINE_ANCHOR_W = float(os.environ.get("CC_OUTLINE_ANCHOR_W", "2.0"))     # per anchored vertex coordinate, px per px
+OUTLINE_RIDGE = float(os.environ.get("CC_OUTLINE_RIDGE", "2.0"))           # px per unit of beta change
+
+
+def outline_observation(edge_rms_px: float, face_h_px: float) -> dict:
+    """can FLAME's contour explain the parsed face edge at all (before any shape change)? A cast edge, a beard or a
+    collar gives an edge no face contour reaches; such an outline is left out like an unexplained profile"""
+    if not np.isfinite(edge_rms_px) or not np.isfinite(face_h_px) or face_h_px <= 1.0:
+        return {"accept": False, "resid_over_face_h": None, "limit": OUTLINE_OBS_MAX, "reason": "no usable face height"}
+    r = float(edge_rms_px / face_h_px)
+    ok = r <= OUTLINE_OBS_MAX
+    return {"accept": bool(ok), "resid_over_face_h": r, "limit": OUTLINE_OBS_MAX,
+            "reason": "" if ok else f"face outline not explained by the head (edge residual {r:.3f} x face height > {OUTLINE_OBS_MAX})"}
 
 
 def view_observation(rms_px: float, face_h_px: float) -> dict:

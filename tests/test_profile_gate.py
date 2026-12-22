@@ -50,6 +50,32 @@ class ObservationGateTest(unittest.TestCase):
         self.assertFalse(pg.view_observation(20.0, 50.0)["accept"])
 
 
+class OutlineObservationTest(unittest.TestCase):
+    # docs/research/profile-geometry-phase6.md: research option CC_PROFILE_OUTLINE=anchored, default off
+    def test_default_is_off(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CC_PROFILE", "CC_OUTLINE"))}
+        with mock.patch.dict(os.environ, env, clear=True):
+            m = importlib.reload(pg)
+            self.assertFalse(m.OUTLINE_ANCHORED)
+            self.assertFalse(m.OUTLINE_IN_PROFILE)
+            self.assertEqual(m.OUTLINE_OBS_MAX, 0.10)
+        with mock.patch.dict(os.environ, {"CC_PROFILE_OUTLINE": "anchored"}):
+            self.assertTrue(importlib.reload(pg).OUTLINE_ANCHORED)
+        importlib.reload(pg)
+
+    def test_dev_observability_split(self):
+        # dev edge residual / face height: lps 0.071 (real contour) vs lincoln_volk 0.12 / mills 0.13 (cast edge, beard)
+        self.assertTrue(pg.outline_observation(0.071 * 500, 500)["accept"])
+        r = pg.outline_observation(0.12 * 500, 500)
+        self.assertFalse(r["accept"])
+        self.assertIn("not explained", r["reason"])
+
+    def test_degenerate_inputs_reject(self):
+        self.assertFalse(pg.outline_observation(float("nan"), 500)["accept"])
+        self.assertFalse(pg.outline_observation(10.0, 0.0)["accept"])
+        self.assertFalse(pg.outline_observation(float("inf"), 500)["accept"])
+
+
 class CandidateGateTest(unittest.TestCase):
     ok_views = [{"name": "left", "rms_px": 10.0, "face_h_px": 400.0}]
 

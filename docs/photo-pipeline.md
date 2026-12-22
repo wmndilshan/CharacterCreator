@@ -91,6 +91,11 @@ decides from observable data only; it never uses ground truth:
   (`CC_CRANIUM_MAX_FOREHEAD_MM`). On the benchmark every accepted cranium fit was harmful or neutral, so in practice
   profile builds no longer reshape the forehead.
 - **front outline (Stage 2a):** skipped in profile builds when the gate is on.
+- Research options, off by default and not for production use (`docs/research/profile-geometry-phase6.md`):
+  - `CC_PROFILE_OUTLINE=keep` runs the old Stage 2a in profile builds.
+  - `CC_PROFILE_OUTLINE=anchored` runs a bounded outline stage after the profile fit (Stage 2e, recorded in
+    `face_outline.anchored`). It showed no gain on the benchmark.
+  - `CC_STAGE_DUMP=1` also saves the parameter vector after each stage (`stage_q.npz`).
 
 `character_meta.json` records each decision under `multiview.profile_gate` and `multiview.cranium.profile_gate`.
 `profile_summary` holds a one-line result (for example "Side profiles - left: used; right: left out (profile not
