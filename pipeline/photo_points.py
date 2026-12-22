@@ -15,7 +15,11 @@ usage: photo_points.py reference
        photo_points.py <obs_dir>
 """
 import json, math, os, sys
-import numpy as np
+# numerical execution contract (numerics.py): fixed before the numerical libraries load
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numerics  # noqa: E402
+numerics.configure(strict=__name__ == "__main__")   # strict when run as a program
+import numpy as np  # noqa: E402
 from PIL import Image
 from scipy.ndimage import median_filter
 

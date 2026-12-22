@@ -161,6 +161,32 @@ Stages 5 and 6 are the heavy ones (wrap peaks at ~1.8 GB, bake at ~2.1 GB), so t
 
 When either happens, the build keeps the photo-only skin and records why in `character_meta.json`.
 
+## Numerical execution contract
+
+`pipeline/numerics.py` fixes the maths thread count for the builder and every process it starts: face parsing,
+profile points, the MICA prior and the safe_run jobs. The Photo Workspace's own Detect step applies the same contract.
+- **One knob.** `CC_NUM_THREADS`, default **2**, valid 1–64. An invalid value stops the build (exit 2). It is applied
+  to OpenBLAS (NumPy's and SciPy's copies), OpenMP and MKL before they load. An inherited `OMP_NUM_THREADS` /
+  `OPENBLAS_NUM_THREADS` no longer changes a build.
+- **Why it matters.** The profile solves (Stage 2b) are sensitive to floating-point summation order. 2 and 4 threads
+  gave up to 1.04 mm different heads on 3 of 21 benchmark rows. At one thread count, builds are byte-identical
+  (`docs/research/numerical-reproducibility-phase7.md`). Front-only builds are thread-invariant to < 0.0001 mm.
+- **Scope.** Byte-identical results hold for the same machine, interpreter and library builds. Across CPUs or library
+  versions the profile path can differ by similar amounts.
+- **Meta.** `character_meta.json` → `numerics`: the requested and effective thread counts (read from the loaded
+  libraries), library versions, `consistent`, and `solver`. `solver` records, for every nonlinear solve, its status,
+  evaluations, cost and optimality.
+- **Prior provenance.** `identity_prior.coeff_sha256` hashes the coefficient vector. `sha256` is the file, which also
+  holds timings.
+- **Strict prior mode.** `CC_IDENTITY_PRIOR_REQUIRED=1` refuses a build without a prior (`ok=false`, code
+  `identity_prior_missing`, exit 3). The research benchmark sets it. The default keeps the documented fallback: no
+  prior → fit without it, recorded in the meta.
+- **Research only, off by default.**
+  - `CC_PROFILE_SILHOUETTE_TAPER`: a continuous silhouette window;
+  - `CC_PROFILE_X_SCALE=jac`: Jacobian-scaled profile solves.
+
+  Neither removed the sensitivity.
+
 ## Data it needs
 
 FLAME 2020, the MediaPipe face landmarker and BiSeNet face parsing are required; the MICA identity prior, the scanned

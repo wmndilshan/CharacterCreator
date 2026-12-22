@@ -71,6 +71,18 @@ class PriorTest(unittest.TestCase):
         self.assertEqual(rep["n_coeffs"], 300)
         self.assertEqual(len(rep["sha256"]), 64)
 
+    def test_coefficient_hash_ignores_timings(self):
+        # numerical-reproducibility-phase7.md: the file hash changes with MICA's timing fields, the coefficient hash
+        # only with the coefficients
+        vt, S = self.basis(self.gen)
+        a = pc.load_identity_prior(self.write({**self.good(), "timing_s": {"infer": 15.5}}, "a.json"), vt, S, self.gen)[2]
+        b = pc.load_identity_prior(self.write({**self.good(), "timing_s": {"infer": 16.1}}, "b.json"), vt, S, self.gen)[2]
+        c2 = self.c.copy(); c2[5] += 1e-9
+        c = pc.load_identity_prior(self.write(self.good(c2), "c.json"), vt, S, self.gen)[2]
+        self.assertNotEqual(a["sha256"], b["sha256"])
+        self.assertEqual(a["coeff_sha256"], b["coeff_sha256"])
+        self.assertNotEqual(a["coeff_sha256"], c["coeff_sha256"])
+
     def test_gender_basis_rebuilds_the_prior_mesh(self):
         vt, S = self.basis(self.fem)
         beta, D, rep = pc.load_identity_prior(self.write(self.good()), vt, S, self.gen)
@@ -128,6 +140,49 @@ class PriorYawGainTest(unittest.TestCase):
         for yaw in (-60, -20, 0, 35, 70):
             R = pc.rodrigues(np.array([0.0, np.radians(yaw), 0.0])) @ pc.rodrigues(np.array([np.radians(8), 0.0, 0.0]))
             self.assertAlmostEqual(np.degrees(np.arctan2(R[0, 2], R[2, 2])), yaw, delta=1.0)
+
+
+class StrictPriorTest(unittest.TestCase):
+    """CC_IDENTITY_PRIOR_REQUIRED=1 (research, benchmarks): no silent no-prior fit; the default keeps the fallback"""
+
+    def run_main(self, required, prior_arg="auto", auto=(None, {"estimator": "mica", "exit": 75, "skipped": "not enough free memory"}),
+                 fit_meta=None):
+        from unittest import mock
+        import os
+        fit_meta = fit_meta if fit_meta is not None else {"ok": True, "identity_prior": {"used": True}}
+        env = {"CC_IDENTITY_PRIOR_REQUIRED": "1" if required else "0"}
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, env), \
+                mock.patch.object(pc, "VIEW_ROUTING", "off"), \
+                mock.patch.object(pc, "make_identity_prior", return_value=auto), \
+                mock.patch.object(pc, "fit_photo_3d", side_effect=lambda *a, **k: (     # writes its meta like the real fit
+                    (Path(a[4]) / "character_meta.json").write_text(json.dumps(fit_meta)), fit_meta)[1]) as fit, \
+                mock.patch.object(sys, "argv", ["photo_to_character.py", "--front", "x.png", "--out", td,
+                                                "--identity-prior", prior_arg, "--ears", "flame", "--scan-detail", "off"]):
+            rc = pc.main()
+            meta = Path(td) / "character_meta.json"
+            return rc, (json.loads(meta.read_text()) if meta.exists() else None), fit.called
+
+    def test_required_and_unavailable_is_refused_before_the_fit(self):
+        for arg in ("auto", "off"):
+            rc, meta, fitted = self.run_main(True, arg)
+            self.assertEqual(rc, 3, arg)
+            self.assertFalse(fitted)
+            self.assertEqual((meta["ok"], meta["code"]), (False, "identity_prior_missing"))
+        self.assertIn("not enough free memory", self.run_main(True)[1]["error"])
+
+    def test_required_but_rejected_by_the_fit_is_refused(self):
+        rc, meta, fitted = self.run_main(True, auto=(Path("p.json"), {}),
+                                         fit_meta={"ok": True, "identity_prior": {"used": False, "fallback": "invalid identity prior: schema"}})
+        self.assertEqual(rc, 3)
+        self.assertTrue(fitted)
+        self.assertIn("invalid identity prior", meta["error"])
+
+    def test_default_keeps_the_documented_fallback(self):
+        rc, meta, fitted = self.run_main(False, fit_meta={"ok": True, "identity_prior": {"used": False}})
+        self.assertTrue(fitted)
+        self.assertNotEqual(rc, 3)
+        self.assertTrue(meta["ok"])
+        self.assertEqual(meta["identity_prior"]["auto"]["skipped"], "not enough free memory")   # recorded, not hidden
 
 
 if __name__ == "__main__":

@@ -41,6 +41,12 @@ OUTLINE_IN_PROFILE = os.environ.get("CC_PROFILE_OUTLINE", "skip").lower() in ("1
 OUTLINE_ANCHORED = os.environ.get("CC_PROFILE_OUTLINE", "skip").lower() == "anchored"
 OUTLINE_OBS_MAX = float(os.environ.get("CC_OUTLINE_OBS_MAX", "0.10"))      # edge residual RMS / face height before the fit
 OUTLINE_ANCHOR_W = float(os.environ.get("CC_OUTLINE_ANCHOR_W", "2.0"))     # per anchored vertex coordinate, px per px
+# research (phase 7, docs/research/numerical-reproducibility-phase7.md): taper of the profile-silhouette row window,
+# as a fraction of the profile's face height; 0 = the hard window (default)
+# research (phase 7): trust-region variable scaling of the profile solves (side cameras, Stage 2b): "1" = scipy's
+# default unit scaling (the accepted behaviour), "jac" = scaled by the Jacobian column norms
+PROFILE_X_SCALE = "jac" if os.environ.get("CC_PROFILE_X_SCALE", "1").lower() == "jac" else 1.0
+SILHOUETTE_TAPER = float(os.environ.get("CC_PROFILE_SILHOUETTE_TAPER", "0"))
 OUTLINE_RIDGE = float(os.environ.get("CC_OUTLINE_RIDGE", "2.0"))           # px per unit of beta change
 
 

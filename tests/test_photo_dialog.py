@@ -213,8 +213,9 @@ def bridge_build(out: Path, front: str, left: str, right: str, prior: str | None
                  "Geometry: front photo + left profile",
                  "Inputs (started by the assistant / bridge):", "    left: left.png", "    right: right.png"):
         check(f"bridge: detail {line.strip()!r}", line in (ui.get("detail") or []), ui.get("detail"))
-    # the rejected view's residual is not reproducible across BLAS thread counts (1.378 at 2 threads, 4.559 at 4: no
-    # camera explains it, so the rigid fit lands in different minima); only "well above the limit" is stable
+    # the rejected view's residual depends on the maths thread count (1.378 at 2 threads, 4.559 at 4: no camera
+    # explains it, so the rigid fit lands in different minima). The builder now pins the count (pipeline/numerics.py,
+    # 1.378 at the default); the check stays "above the limit" so an explicit CC_NUM_THREADS still passes
     import re
     rv = [float(m.group(1)) for x in (ui.get("detail") or []) for m in [re.match(r"    Residual ([0-9.]+) x face height \(allowed 0\.30\)$", x)] if m]
     check("bridge: rejected view's residual shown above its 0.30 limit", len(rv) == 1 and rv[0] > 0.30, ui.get("detail"))

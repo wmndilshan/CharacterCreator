@@ -26,8 +26,12 @@ import sys
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
+# numerical execution contract (numerics.py): fixed before the numerical libraries load
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import numerics  # noqa: E402
+numerics.configure(strict=__name__ == "__main__")   # strict when run as a program
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cc_paths import EXTERNAL   # noqa: E402
@@ -51,7 +55,7 @@ def scrfd_faces(img: np.ndarray, size: int = 640) -> list:
     (box xyxy, score, kps 5x2 [image-left eye, image-right eye, nose, mouth left, mouth right]), largest first"""
     import onnxruntime as ort
     so = ort.SessionOptions()
-    so.intra_op_num_threads = 2
+    so.intra_op_num_threads = numerics.requested_threads()
     sess = ort.InferenceSession(str(MICA_SCRFD), so, providers=["CPUExecutionProvider"])
     h, w = img.shape[:2]
     sc = size / max(h, w)
@@ -106,7 +110,7 @@ def arcface_crop(img: np.ndarray, kps: np.ndarray) -> np.ndarray:
 
 def mica_shape(crop112: np.ndarray) -> np.ndarray:
     import torch
-    torch.set_num_threads(2)
+    torch.set_num_threads(numerics.requested_threads())
     try:                                   # MICA's modules log through loguru; a stub keeps it optional
         import loguru  # noqa: F401
     except ImportError:

@@ -63,6 +63,17 @@ class OutlineObservationTest(unittest.TestCase):
             self.assertTrue(importlib.reload(pg).OUTLINE_ANCHORED)
         importlib.reload(pg)
 
+    def test_phase7_solver_switches_default_off(self):
+        # numerical-reproducibility-phase7.md: the silhouette taper and Jacobian scaling were not promoted
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CC_PROFILE")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            m = importlib.reload(pg)
+            self.assertEqual((m.SILHOUETTE_TAPER, m.PROFILE_X_SCALE), (0.0, 1.0))
+        with mock.patch.dict(os.environ, {"CC_PROFILE_SILHOUETTE_TAPER": "0.03", "CC_PROFILE_X_SCALE": "jac"}):
+            m = importlib.reload(pg)
+            self.assertEqual((m.SILHOUETTE_TAPER, m.PROFILE_X_SCALE), (0.03, "jac"))
+        importlib.reload(pg)
+
     def test_dev_observability_split(self):
         # dev edge residual / face height: lps 0.071 (real contour) vs lincoln_volk 0.12 / mills 0.13 (cast edge, beard)
         self.assertTrue(pg.outline_observation(0.071 * 500, 500)["accept"])

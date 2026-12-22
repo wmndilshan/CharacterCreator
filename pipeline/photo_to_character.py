@@ -15,19 +15,44 @@ import sys
 import types
 from pathlib import Path
 
-import cv2
-import numpy as np
-from PIL import Image
-from scipy.ndimage import gaussian_filter
-from scipy.optimize import least_squares
-import scipy.sparse as sp
-import scipy.sparse.linalg as spla
+# numerical execution contract (pipeline/numerics.py): thread counts are fixed before numpy / scipy / cv2 load, for
+# this process and every child it starts (face parsing, profile points, identity prior)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import numerics  # noqa: E402
+try:
+    numerics.configure(strict=__name__ == "__main__")
+except numerics.NumericsError as _e:
+    print(f"photo_to_character: {_e}", file=sys.stderr)
+    raise SystemExit(2)
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+from scipy.ndimage import gaussian_filter  # noqa: E402
+from scipy.optimize import least_squares as _scipy_least_squares  # noqa: E402
+import scipy.sparse as sp  # noqa: E402
+import scipy.sparse.linalg as spla  # noqa: E402
 
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cc_paths import ROOT as P13, FACE_LANDMARKER as MP_MODEL, FLAME_DIR, asset, flame_model   # noqa: E402
 from face_detail import install_normal_map, mesh_texel_size_mm, write_photo_relief  # noqa: E402
+
+
+# every nonlinear solve of the fit, in order: whether it converged (status > 0) or stopped at its evaluation cap
+# (status 0), how many evaluations, the final cost and first-order optimality. Recorded in the meta (numerics.solver);
+# docs/research/numerical-reproducibility-phase7.md
+SOLVER_TRACE: list[dict] = []
+
+
+def least_squares(fun, x0, *a, **k):
+    sol = _scipy_least_squares(fun, x0, *a, **k)
+    f = sys._getframe(1)
+    SOLVER_TRACE.append({"at": f"{f.f_code.co_name}:{f.f_lineno}", "n": int(np.size(sol.x)), "status": int(sol.status),
+                         "nfev": int(sol.nfev), "max_nfev": k.get("max_nfev"), "cost": float(sol.cost),
+                         "optimality": float(sol.optimality)})
+    return sol
 LMK_EMB = FLAME_DIR / "landmark_embedding.npy"
 FLAME_MASKS = FLAME_DIR / "FLAME_masks.pkl"
 TRANSFER_NPZ = asset("parametric/studio_transfer.npz")
@@ -1223,7 +1248,10 @@ def load_identity_prior(path: Path, vt: np.ndarray, S: np.ndarray, gen_fd) -> tu
     A = S.reshape(-1, S.shape[2])
     beta_p = np.linalg.lstsq(A, (V_p - vt).ravel(), rcond=None)[0]
     D = V_p - vt - S @ beta_p
+    # sha256 = the file; coeff_sha256 = the coefficient vector alone (the file also holds timings, so two runs with
+    # identical coefficients have different file hashes)
     rep.update({"used": True, "source": str(d.get("source", ""))[:200], "sha256": hashlib.sha256(raw).hexdigest(),
+                "coeff_sha256": hashlib.sha256(np.ascontiguousarray(c, dtype="<f8").tobytes()).hexdigest(),
                 "n_coeffs": int(len(c)), "weight": PRIOR_WEIGHT, "beta_prior_norm": float(np.linalg.norm(beta_p)),
                 "offset_rms_mm": float(np.sqrt(np.mean(np.sum(D ** 2, axis=1))) * 1000.0)})
     return beta_p, D, rep
@@ -1968,7 +1996,15 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             if geometric:
                 out.extend((pm[:, 0] - cx)[inr])
                 return np.asarray(out, dtype=np.float64)
-            out.extend(np.where(inr, wc * (pm[:, 0] - cx), 0.0))
+            if pg.SILHOUETTE_TAPER > 0:
+                # continuous window (phase 7): weight ramps 0 -> 1 over the first / last taper rows inside the
+                # trusted range, so a midline vertex crossing its edge does not switch its residual on or off (the
+                # hard window made the solves stop on xtol at non-stationary points, path-dependent: numerics)
+                r_ = max(1.0, pg.SILHOUETTE_TAPER * face_h(sf))
+                ww = np.clip((pm[:, 1] - sf["y_lo"]) / r_, 0.0, 1.0) * np.clip((sf["y_hi"] - pm[:, 1]) / r_, 0.0, 1.0)
+                out.extend(wc * ww * (pm[:, 0] - cx))
+            else:
+                out.extend(np.where(inr, wc * (pm[:, 0] - cx), 0.0))
             out.extend(0.06 * iod_px * psi_s)
             out.extend(0.5 * iod_px * np.asarray(q[o:o + 3]) * np.array([1.0, 0.0, 1.0]) * 0.2)   # pitch / roll stay small
             return np.asarray(out, dtype=np.float64)
@@ -2010,7 +2046,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             def res_cam(c):
                 q = qm.copy(); q[cam_mask] = c
                 return side_residuals(q)
-            qm[cam_mask] = least_squares(res_cam, qm[cam_mask], loss="soft_l1", f_scale=6.0, max_nfev=200).x
+            qm[cam_mask] = least_squares(res_cam, qm[cam_mask], loss="soft_l1", f_scale=6.0, max_nfev=200,
+                                         x_scale=pg.PROFILE_X_SCALE).x
             return qm
 
         qm = init_cameras()
@@ -2033,7 +2070,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         qm = np.clip(qm, lb2 + 1e-9, ub2 - 1e-9)
         r_before = side_residuals(qm)
         qx_pre = qx.copy()
-        solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220)
+        solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220,
+                             x_scale=pg.PROFILE_X_SCALE)
         qx = solm.x[:total_q]
         r_after = side_residuals(solm.x)
         mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
@@ -2435,6 +2473,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "face_outline": outline_report,
         "observations": observations,
         "identity_prior": prior_report,
+        "numerics": {**numerics.report(), "solver": list(SOLVER_TRACE)},
         "camera": {"R": R_cam.tolist(), "sc": sc, "f_px": f_px, "tx": tx, "ty": ty, "model": "project_persp"},
         "expression_psi": [float(x) for x in psi],
         "jaw_pose_deg": float(np.degrees(jaw_rad)),
@@ -2548,6 +2587,15 @@ def main() -> int:
         prior_p, prior_auto = make_identity_prior(front_p, Path(args.out))
     elif args.identity_prior not in ("", "off", "auto"):
         prior_p = Path(args.identity_prior)
+    # strict mode (research, benchmarks): a build without the identity prior is refused, never silently fitted from
+    # the mean face. The default stays the documented fallback: no prior -> fit without it, recorded in the meta.
+    prior_required = os.environ.get("CC_IDENTITY_PRIOR_REQUIRED", "0") == "1"
+    if prior_required and prior_p is None:
+        why = (prior_auto or {}).get("skipped") or f"--identity-prior {args.identity_prior}"
+        write_rejection(Path(args.out), "character_meta.json",
+                        {"code": "identity_prior_missing", "message": f"identity prior required but not available ({why})"},
+                        views_rep or {})
+        return 3
 
     res = fit_photo_3d(
         front_p,
@@ -2561,6 +2609,13 @@ def main() -> int:
         prior_p,
         aux,
     )
+    if prior_required and res.get("ok") and not (res.get("identity_prior") or {}).get("used"):
+        ip = res.get("identity_prior") or {}
+        write_rejection(Path(args.out), "character_meta.json",
+                        {"code": "identity_prior_missing",
+                         "message": f"identity prior required but not used ({ip.get('fallback', 'unknown reason')})"},
+                        views_rep or {})
+        return 3
     if (prior_auto is not None or views_rep is not None or args.left or args.right) and res.get("ok"):
         meta_p = Path(args.out) / "character_meta.json"
         meta = json.loads(meta_p.read_text())

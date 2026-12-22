@@ -33,10 +33,10 @@ def parse_size(s: str) -> int:
 
 
 def thread_env() -> dict:
-    env = dict(os.environ)
-    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        env[k] = "2"  # keep the editor and the IDE responsive while the step runs
-    return env
+    # the numerical contract's thread count (numerics.py, default 2: keeps the editor and the IDE responsive)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import numerics
+    return numerics.child_env()
 
 
 def run_windows(cmd: list[str], cap: int) -> int:
