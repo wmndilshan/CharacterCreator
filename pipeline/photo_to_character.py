@@ -1198,6 +1198,7 @@ CRANIUM_FIT = __import__("os").environ.get("FB_CRANIUM_FIT", "1") != "0"
 FACE_OUTLINE_FIT = __import__("os").environ.get("FB_FACE_OUTLINE_FIT", "1") != "0"
 W_OUTLINE = 0.35        # per row target, px; the 68 landmarks weigh ~1 each
 # Learned identity prior (--identity-prior): the shape regulariser pulls toward the prior instead of the mean face.
+IDENTITY_FUSION = os.environ.get("CC_IDENTITY_FUSION", "on") != "off"     # several photos -> one identity (identity_fusion.py)
 PRIOR_WEIGHT = float(os.environ.get("CC_IDENTITY_PRIOR_WEIGHT", "4.0"))
 PRIOR_MAX_COEFF = 8.0
 JAW_FIT_MODE = os.environ.get("CC_JAW_FIT", "auto").lower()     # auto (open-mouth photos), on, off
@@ -2605,7 +2606,8 @@ def main() -> int:
         res = detect_photo_only(front_p, Path(args.out)) if front_p else {"ok": False, "error": "Missing --front"}
         return 0 if res.get("ok") else 1
 
-    views_rep = None
+    given = {s: getattr(args, s) for s in ("left", "right") if getattr(args, s)}       # before the photo check
+    views_rep, spare = None, []      # spare: side photos that turned out to be three-quarter views
     if VIEW_ROUTING != "off" and front_p is not None:
         views_rep, rej = check_views({"front": front_p, "left": Path(args.left) if args.left else None,
                                       "right": Path(args.right) if args.right else None,
@@ -2616,6 +2618,9 @@ def main() -> int:
         for slot in ("left", "right"):          # a side photo that is not a profile is left out, and reported
             v = views_rep["views"].get(slot)
             if v is not None and not v["route"]["accept"]:
+                if IDENTITY_FUSION and v["route"]["code"] == "side_not_profile":
+                    spare.append((Path(getattr(args, slot)), v))
+                    use_as_extra_view(slot, v, views_rep)
                 setattr(args, slot, "")
 
     if views_rep is not None:     # extra views that passed the photo check, with their records (observed yaw)
@@ -2623,13 +2628,14 @@ def main() -> int:
                if views_rep["views"].get(f"aux{k + 1}", {}).get("route", {}).get("accept")]
     else:
         aux = [(Path(a), None) for a in args.aux_view]
+    aux += spare
 
     if al_dir is None and front_p is not None and (args.left or args.right):
         al_dir = auto_align(front_p, Path(args.left) if args.left else None, Path(args.right) if args.right else None, Path(args.out))
 
     prior_p, prior_auto = None, None
     if args.identity_prior == "auto" and front_p is not None:
-        prior_p, prior_auto = make_identity_prior(front_p, Path(args.out))
+        prior_p, prior_auto = make_identity_prior(front_p, Path(args.out), prior_photos(args, aux, views_rep))
     elif args.identity_prior not in ("", "off", "auto"):
         prior_p = Path(args.identity_prior)
     # strict mode (research, benchmarks): a build without the identity prior is refused, never silently fitted from
@@ -2661,22 +2667,20 @@ def main() -> int:
                          "message": f"identity prior required but not used ({ip.get('fallback', 'unknown reason')})"},
                         views_rep or {})
         return 3
-    if (prior_auto is not None or views_rep is not None or args.left or args.right) and res.get("ok"):
+    if (prior_auto is not None or views_rep is not None or given) and res.get("ok"):
         meta_p = Path(args.out) / "character_meta.json"
         meta = json.loads(meta_p.read_text())
         if prior_auto is not None:
             meta.setdefault("identity_prior", {})["auto"] = prior_auto
         if views_rep is not None:
             meta["photo_views"] = views_rep
-        if args.left or args.right:
+        if given:
             # the editor's status line and photo.status: which side profiles shaped the head (profile_gate.py)
             import profile_gate as pg
-            sides_ = [s for s, p in (("left", args.left), ("right", args.right)) if p]
             gate_ = (meta.get("multiview") or {}).get("profile_gate")
-            meta["profile_summary"] = pg.summary(meta.get("photo_views"), gate_, sides_)
-            meta["profile_status"] = pg.status(meta.get("photo_views"), gate_, sides_,
-                                               {"left": str(Path(args.left).resolve()) if args.left else "",
-                                                "right": str(Path(args.right).resolve()) if args.right else ""})
+            meta["profile_summary"] = pg.summary(meta.get("photo_views"), gate_, list(given))
+            meta["profile_status"] = pg.status(meta.get("photo_views"), gate_, list(given),
+                                               {s: str(Path(given[s]).resolve()) if s in given else "" for s in ("left", "right")})
         meta_p.write_text(json.dumps(meta, indent=2))
     if res.get("ok") and args.ears == "real":
         attach_real_ears(Path(args.out), front_p)
@@ -2685,9 +2689,31 @@ def main() -> int:
     return 0 if res.get("ok") else 1
 
 
-def make_identity_prior(front: Path, out_dir: Path) -> tuple[Path | None, dict]:
-    """--identity-prior auto: MICA on the front photo (pipeline/identity_prior.py), memory-capped in its own process
-    (~1.1 GB peak, ~20 s on a 4-core CPU). Returns (prior JSON or None, report); never fails the build."""
+def use_as_extra_view(slot: str, rec: dict, views_rep: dict) -> None:
+    """a three-quarter photo given as a side profile: useless for the profile outline, but the best kind of extra photo
+    for the identity (docs/research/high-fidelity-identity-phase12.md), so it joins as an extra view and says so"""
+    old = f"{slot}: {rec['route']['message']}"
+    msg = (f"The {slot} photo is a {rec['view_class'].replace('_', '-')} view, not a side profile: it is used as an "
+           f"extra view of the face, not for the profile outline.")
+    rec["route"] = {"accept": False, "code": "side_used_as_extra_view", "message": msg}
+    views_rep["rejected"] = [r for r in views_rep.get("rejected", []) if r != old]
+    views_rep["warnings"].append(f"{slot}: {msg}")
+    print(f"photo view [{slot}]: side_used_as_extra_view", file=sys.stderr)
+
+
+def prior_photos(args, aux: list, views_rep: dict | None) -> list:
+    """the side and extra photos the photo check kept, as [(slot, head yaw in degrees, path)] for the identity prior"""
+    out = []
+    for slot, nominal in (("left", -90.0), ("right", 90.0)):
+        if getattr(args, slot):
+            rec = ((views_rep or {}).get("views") or {}).get(slot) or {}
+            out.append((slot, float(rec.get("yaw_deg", nominal)), Path(getattr(args, slot))))
+    return out + [(f"aux{k + 1}", float((rec or {}).get("yaw_deg", 45.0)), p) for k, (p, rec) in enumerate(aux)]
+
+
+def make_identity_prior(front: Path, out_dir: Path, extras: list | None = None) -> tuple[Path | None, dict]:
+    """--identity-prior auto: MICA on the photos (pipeline/identity_prior.py), memory-capped in its own process
+    (~1.1 GB peak). Returns (prior JSON or None, report); never fails the build."""
     import time
     out_dir.mkdir(parents=True, exist_ok=True)
     dst = out_dir / "identity_prior.json"
@@ -2695,11 +2721,21 @@ def make_identity_prior(front: Path, out_dir: Path) -> tuple[Path | None, dict]:
     tools = Path(__file__).resolve().parent
     env = dict(os.environ, FB_MEM_MAX=os.environ.get("CC_IDENTITY_PRIOR_MEM", "1800M"))
     rc = subprocess.run([sys.executable, str(tools / "safe_run.py"), sys.executable, str(tools / "identity_prior.py"),
-                         str(front), str(dst)], env=env, check=False).returncode
+                         str(front), str(dst)] + [str(v) for n, y, p in extras or [] for v in ("--extra", n, f"{y:.2f}", p)],
+                        env=env, check=False).returncode
     why = {3: "MICA assets not installed (see assets/external/README.md)", 4: "no face found by the prior's detector",
            75: "not enough free memory", 137: "stopped at its memory cap"}
     rep = {"estimator": "mica", "exit": rc, "time_s": round(time.time() - t0, 2)}
     if rc == 0 and dst.exists():
+        fusion = json.loads(dst.read_text()).get("fusion")
+        if fusion is not None:
+            rep["fusion"] = fusion
+            for r in fusion["extras"]:
+                if r.get("reason") == "different_person":
+                    rep.setdefault("warnings", []).append(
+                        f"The {r['name']} photo does not look like the person in the front photo; it was not used for the identity.")
+        for w in rep.get("warnings", []):
+            print("identity prior:", w, file=sys.stderr)
         return dst, rep
     rep["skipped"] = why.get(rc, f"identity_prior.py exited {rc}")
     print("identity prior (auto):", rep["skipped"], file=sys.stderr)

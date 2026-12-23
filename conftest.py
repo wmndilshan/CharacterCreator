@@ -15,6 +15,7 @@ PYTEST_MODULES = frozenset({
     "test_aux_views.py",
     "test_hair_envelope.py",
     "test_hairline_continuity.py",
+    "test_identity_fusion.py",
     "test_identity_prior.py",
     "test_numerics.py",
     "test_photo_expression.py",

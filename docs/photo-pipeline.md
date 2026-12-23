@@ -21,7 +21,7 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | Stage | What happens | Code |
 |---|---|---|
 | 1. Landmarks | MediaPipe 478 points → iBUG 68; optional hand-corrected points from the Photo workspace (`--landmarks-json`) | `photo_to_character.py`, `photo_points.py` |
-| 1b. Identity prior (`--identity-prior`) | MICA (ArcFace → FLAME shape) estimates the identity from the front photo; the fit starts at it and is regularised toward it instead of the mean face. Optional assets; skipped and recorded when missing | `identity_prior.py`, `photo_to_character.py` |
+| 1b. Identity prior (`--identity-prior`) | MICA (ArcFace → FLAME shape) estimates the identity from all accepted photos and their mirror images ([fusion](#identity-from-several-photos)); the fit starts at it and is regularised toward it instead of the mean face. Optional assets; skipped and recorded when missing | `identity_prior.py`, `identity_fusion.py`, `photo_to_character.py` |
 | 2. FLAME fit | shape + expression + jaw opening + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth; a quality gate drops profiles no camera can explain and reverts a fit that degrades the front or moves the face too far (see [Side profiles](#side-profiles-quality-gate)) | `photo_to_character.py` (`build_side_targets`), `profile_gate.py` |
 | 2d. Extra views (`--aux-view`, experimental) | extra photos of the same person (three-quarters, a second front) fitted as perspective cameras on the shared identity, with per-view expression and visibility; gated, else ignored | `aux_views.py`, `photo_to_character.py` (`fit_aux_stage`) |
@@ -40,7 +40,8 @@ neutral identity.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~20 s, ~1.1 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1800M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
+| `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~10–20 s, ~1.1 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1800M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
+| `CC_IDENTITY_FUSION=on\|off` | `on` | `on`: the identity comes from every accepted photo. `off`: from the front photo alone, as before phase 12. |
 | `CC_IDENTITY_PRIOR_WEIGHT` | `4.0` | Multiplies the shape regulariser when a prior is used (1 lets the landmarks pull the shape 5–6 mm away from the prior and made it worse; 4 and 16 are within 0.03 mm of each other). |
 | `CC_PRIOR_YAW_GAIN` | `4.0` | Scales the prior weight by 1 + gain·sin²(head yaw), so a turned head relies more on the learned identity and less on 2D landmarks that MediaPipe guesses on the far side. Frontal photos are unchanged; 0 restores the fixed weight. Recorded as `view_weights` in `character_meta.json`. |
 | `CC_JAW_FIT=auto\|on\|off` | `auto` | Fits the FLAME jaw rotation (LBS + pose correctives) when MediaPipe's `jawOpen` ≥ 0.08, so an open mouth no longer lengthens the neutral chin. Recorded as `jaw_pose_deg` / `jaw_fit`. |
@@ -48,6 +49,19 @@ neutral identity.
 
 Measured on rendered ground-truth scans (two subjects × three views, similarity-aligned surface error, see
 [research/identity-accuracy.md](research/identity-accuracy.md)): mean 1.69 mm without the prior, 1.09 mm with it.
+
+## Identity from several photos
+
+`pipeline/identity_fusion.py` averages the identity embeddings of the photos before MICA turns them into a face shape:
+
+- the front photo and its mirror image always count, with weight 1;
+- side photos and extra views, each with its mirror, count with cos(yaw), at least 0.3;
+- a photo that does not look like the person in the front photo (cosine below 0.15), a second copy of a photo, or one without a
+  detectable face is left out. The reasons are in `identity_prior.auto.fusion` in `character_meta.json`; a different person also
+  gives a warning in the photo dialog.
+
+**Which extra photos help most?** A half-turned face (about 45°), then full profiles. Measured on real people and on unseen
+synthetic people in [research/high-fidelity-identity-phase12.md](research/high-fidelity-identity-phase12.md).
 
 ## Photo views: pose check and routing
 
@@ -64,7 +78,8 @@ then classifies the photo as `frontal`, `three_quarter`, `high_yaw`, `profile_le
 | no face, several faces of similar size, occluded, rotated > 45°, tiny | `--front` | refused with the matching `code` |
 | profile | its own side | used |
 | profile | the other side | used (the side fit reads the facing from the image), reported as `slot_mismatch` |
-| frontal / three-quarter / no face | `--left`/`--right` | left out of the fit, reported (`side_not_profile`); a ±40° view in a side slot used to add 0.4–0.9 mm of error |
+| frontal / three-quarter | `--left`/`--right` | not fitted as a profile (that used to add 0.4–0.9 mm of error); used as an extra view and for the identity, reported as `side_used_as_extra_view`. With `CC_IDENTITY_FUSION=off` it is left out (`side_not_profile`) |
+| no face | `--left`/`--right` | left out of the fit, reported |
 | same side twice | both side slots | the one in the wrong slot is left out (`duplicate_side`) |
 | any face view but a profile | `--aux-view` | fitted as an extra camera (Stage 2d) if it passes the fit gate |
 | side profile / no face | `--aux-view` | left out (`aux_is_profile` points to `--left`/`--right`) |

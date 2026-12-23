@@ -121,7 +121,9 @@ def status(photo_views: dict | None, gate: dict | None, sides=("left", "right"),
         route = (pv.get(side) or {}).get("route") or {}
         v = {"side": side, "path": (paths or {}).get(side) or (pv.get(side) or {}).get("source") or "",
              "status": "used", "step": "", "reason": "", "value": None, "limit": None}
-        if route and not route.get("accept", True):
+        if route.get("code") == "side_used_as_extra_view":
+            v.update(status="extra_view", step="pose_check", reason=route.get("message") or "")
+        elif route and not route.get("accept", True):
             v.update(status="left_out", step="pose_check", reason=route.get("message") or route.get("code") or "")
         elif side in gv and gv[side].get("points") and not gv[side]["points"].get("accept", True):
             v.update(status="left_out", step="observation_check", reason=gv[side]["points"].get("reason") or "")
@@ -148,6 +150,8 @@ def summary(photo_views: dict | None, gate: dict | None, sides=("left", "right")
     for v in status(photo_views, gate, sides)["views"]:
         if v["status"] == "used":
             parts.append(f"{v['side']}: used" + (" (quality gate off)" if v["step"] == "gate_off" else ""))
+        elif v["status"] == "extra_view":
+            parts.append(f"{v['side']}: not a side profile, used as an extra view of the face")
         else:
             word = "left out" if v["status"] == "left_out" else "not used"
             parts.append(f"{v['side']}: {word} ({v['reason']})")

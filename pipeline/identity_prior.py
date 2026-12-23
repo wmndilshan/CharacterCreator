@@ -16,10 +16,15 @@ Not redistributable research assets (MPG non-commercial licence for MICA; FLAME 
   CC_MICA_SCRFD    scrfd_10g_bnkps.onnx (insightface antelopev2)                  default assets/external/mica/scrfd_10g_bnkps.onnx
 Missing assets or a failure are reported, never raised into the build: the fit then uses the mean-face prior.
 
-usage: identity_prior.py <image> <out.json>     (exit 0 = prior written; 3 = assets missing; 4 = no face; 1 = error)
+Several photos (CC_IDENTITY_FUSION=on, the default): the front photo, its mirror image and any --extra photo with its
+mirror are fused into one embedding before decoding (identity_fusion.py). CC_IDENTITY_FUSION=off uses the front photo
+alone, exactly as before phase 12.
+
+usage: identity_prior.py <image> <out.json> [--extra <name> <yaw_deg> <image>]...     (exit 0 = prior written; 3 = assets missing; 4 = no face; 1 = error)
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
@@ -42,6 +47,8 @@ MICA_SCRFD = Path(os.environ.get("CC_MICA_SCRFD", EXTERNAL / "mica" / "scrfd_10g
 ARCFACE_DST = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                         [41.5493, 92.3655], [70.7299, 92.2041]], dtype=np.float32)
 MIN_DET_SCORE = 0.5
+RETRY_BORDER = 0.25         # border of the second detection attempt, as a fraction of the longer image side
+FUSION = os.environ.get("CC_IDENTITY_FUSION", "on") != "off"
 
 
 def missing_assets() -> list[str]:
@@ -50,13 +57,18 @@ def missing_assets() -> list[str]:
     return [k for k, p in need.items() if not Path(p).is_file()]
 
 
+@functools.lru_cache(maxsize=1)
+def _scrfd_session(path: str, threads: int):
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = threads
+    return ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+
+
 def scrfd_faces(img: np.ndarray, size: int = 640) -> list:
     """insightface SCRFD-10G-BNKPS (3 strides, 2 anchors per cell, 5 keypoints): every face NMS keeps, as
     (box xyxy, score, kps 5x2 [image-left eye, image-right eye, nose, mouth left, mouth right]), largest first"""
-    import onnxruntime as ort
-    so = ort.SessionOptions()
-    so.intra_op_num_threads = numerics.requested_threads()
-    sess = ort.InferenceSession(str(MICA_SCRFD), so, providers=["CPUExecutionProvider"])
+    sess = _scrfd_session(str(MICA_SCRFD), numerics.requested_threads())
     h, w = img.shape[:2]
     sc = size / max(h, w)
     nh, nw = int(round(h * sc)), int(round(w * sc))
@@ -108,31 +120,85 @@ def arcface_crop(img: np.ndarray, kps: np.ndarray) -> np.ndarray:
     return cv2.warpAffine(img, t.params[0:2], (112, 112), borderValue=0.0)
 
 
-def mica_shape(crop112: np.ndarray) -> np.ndarray:
-    import torch
-    torch.set_num_threads(numerics.requested_threads())
-    try:                                   # MICA's modules log through loguru; a stub keeps it optional
-        import loguru  # noqa: F401
-    except ImportError:
-        import logging
-        import types
-        sys.modules["loguru"] = types.SimpleNamespace(logger=logging.getLogger("mica"))
-    sys.path.insert(0, str(MICA_SRC))
-    from models.arcface import Arcface
-    from models.generator import MappingNetwork
-    ck = torch.load(MICA_WEIGHTS, map_location="cpu", weights_only=False)
-    arc = Arcface().eval()
-    arc.load_state_dict(ck["arcface"])
-    mapping = MappingNetwork(512, 300, 300, hidden=3).eval()
-    mapping.load_state_dict({k[len("regressor."):]: v for k, v in ck["flameModel"].items() if k.startswith("regressor.")})
-    del ck
-    blob = cv2.dnn.blobFromImages([crop112], 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
-    with torch.no_grad():
-        feat = torch.nn.functional.normalize(arc(torch.from_numpy(blob)))
-        return mapping(feat)[0].numpy().astype(np.float64)
+def detect_portrait(img: np.ndarray):
+    """scrfd_detect, and when nothing is found once more with a border around the picture: SCRFD misses a face that
+    fills about 70 % or more of the frame (close selfies, tight headshots). Returns (detection or None, bordered?)"""
+    det = scrfd_detect(img)
+    if det is not None:
+        return det, False
+    d = int(RETRY_BORDER * max(img.shape[:2]))
+    det = scrfd_detect(cv2.copyMakeBorder(img, d, d, d, d, cv2.BORDER_CONSTANT))
+    if det is None:
+        return None, True
+    box, score, kps = det
+    return (box - d, score, kps - d), True
 
 
-def estimate(image: Path, out_json: Path) -> int:
+class Mica:
+    """MICA's two networks, loaded once: ArcFace crop -> raw 512-D embedding, unit embedding -> 300 shape coefficients"""
+
+    def __init__(self):
+        import torch
+        torch.set_num_threads(numerics.requested_threads())
+        try:                                   # MICA's modules log through loguru; a stub keeps it optional
+            import loguru  # noqa: F401
+        except ImportError:
+            import logging
+            import types
+            sys.modules["loguru"] = types.SimpleNamespace(logger=logging.getLogger("mica"))
+        sys.path.insert(0, str(MICA_SRC))
+        from models.arcface import Arcface
+        from models.generator import MappingNetwork
+        ck = torch.load(MICA_WEIGHTS, map_location="cpu", weights_only=False)
+        self.torch = torch
+        self.arc = Arcface().eval()
+        self.arc.load_state_dict(ck["arcface"])
+        # the published weights hold ~5 million denormals (< 1.2e-38): too small to change any float32 result, but the
+        # CPU handles them in microcode. Zeroing them makes a photo take ~0.7 s instead of ~6 s, bit-identical output.
+        tiny = torch.finfo(torch.float32).tiny
+        with torch.no_grad():
+            for w in self.arc.parameters():
+                w[w.abs() < tiny] = 0.0
+        self.mapping = MappingNetwork(512, 300, 300, hidden=3).eval()
+        self.mapping.load_state_dict({k[len("regressor."):]: v for k, v in ck["flameModel"].items() if k.startswith("regressor.")})
+
+    def embed(self, crop112: np.ndarray):
+        blob = cv2.dnn.blobFromImages([crop112], 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
+        with self.torch.no_grad():
+            return self.arc(self.torch.from_numpy(blob))
+
+    def decode(self, feat) -> np.ndarray:
+        with self.torch.no_grad():
+            return self.mapping(feat)[0].numpy().astype(np.float64)
+
+    def shape(self, crop112: np.ndarray) -> np.ndarray:
+        return self.decode(self.torch.nn.functional.normalize(self.embed(crop112)))
+
+
+def photo_embeddings(mica: Mica, img: np.ndarray) -> list[np.ndarray]:
+    """raw embeddings of a photo and of its mirror image (each detected and aligned on its own); [] without a face"""
+    out = []
+    for im in (img, np.ascontiguousarray(img[:, ::-1])):
+        det, _ = detect_portrait(im)
+        if det is not None:
+            out.append(mica.embed(arcface_crop(im, det[2]))[0].numpy())
+    return out
+
+
+def fused_shape(mica: Mica, front: np.ndarray, extras: list) -> tuple[np.ndarray, dict]:
+    """extras: [(name, yaw_deg, path)]; an unreadable or faceless extra photo is reported, never an error"""
+    import hashlib
+    import identity_fusion as fus
+    rows = []
+    for name, yaw, path in extras:
+        img = cv2.imread(str(path))
+        rows.append({"name": name, "yaw_deg": yaw, "embeddings": photo_embeddings(mica, img) if img is not None else [],
+                     "digest": hashlib.sha256(img.tobytes()).hexdigest() if img is not None else None})
+    u, rep = fus.fuse(photo_embeddings(mica, front), rows)
+    return mica.decode(mica.torch.from_numpy(u[None].astype(np.float32))), rep
+
+
+def estimate(image: Path, out_json: Path, extras: list | None = None) -> int:
     t0 = time.time()
     miss = missing_assets()
     if miss:
@@ -142,13 +208,18 @@ def estimate(image: Path, out_json: Path) -> int:
     if img is None:
         print(f"identity prior: cannot read {image}", file=sys.stderr)
         return 1
-    det = scrfd_detect(img)
+    det, bordered = detect_portrait(img)
     if det is None:
         print("identity prior: no face detected", file=sys.stderr)
         return 4
     box, score, kps = det
     t1 = time.time()
-    shape = mica_shape(arcface_crop(img, kps))
+    fusion = None
+    mica = Mica()
+    if FUSION:
+        shape, fusion = fused_shape(mica, img, extras or [])
+    else:
+        shape = mica.shape(arcface_crop(img, kps))
     st = MICA_WEIGHTS.stat()
     out = {"schema": "cc_identity_prior_v1", "model": "generic_flame2020", "shape": shape.tolist(),
            "source": "MICA (Zielon et al. 2022), CPU test-time path, pipeline/identity_prior.py",
@@ -156,13 +227,26 @@ def estimate(image: Path, out_json: Path) -> int:
            "licence": "MICA: MPG non-commercial research licence; FLAME 2020: non-commercial",
            "detection": {"score": score, "box": [float(v) for v in box], "kps": np.asarray(kps).tolist()},
            "timing_s": {"detect": round(t1 - t0, 3), "infer": round(time.time() - t1, 3)}}
+    if bordered:
+        out["detection"]["retried_with_border"] = True
+    if fusion is not None:
+        out["fusion"] = fusion
     Path(out_json).write_text(json.dumps(out))
-    print(f"identity prior: MICA |shape| {np.linalg.norm(shape):.2f}, det {score:.2f}, {time.time() - t0:.1f} s", file=sys.stderr)
+    n = 1 + sum(r["used"] for r in fusion["extras"]) if fusion else 1
+    print(f"identity prior: MICA |shape| {np.linalg.norm(shape):.2f}, det {score:.2f}, {n} photo(s), {time.time() - t0:.1f} s", file=sys.stderr)
     return 0
 
 
+def main(argv: list[str]) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("image", type=Path)
+    ap.add_argument("out_json", type=Path)
+    ap.add_argument("--extra", nargs=3, action="append", default=[], metavar=("NAME", "YAW_DEG", "IMAGE"),
+                    help="another photo of the same person, with its head yaw in degrees")
+    a = ap.parse_args(argv)
+    return estimate(a.image, a.out_json, [(n, float(y), p) for n, y, p in a.extra])
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print(__doc__)
-        raise SystemExit(2)
-    raise SystemExit(estimate(Path(sys.argv[1]), Path(sys.argv[2])))
+    raise SystemExit(main(sys.argv[1:]))

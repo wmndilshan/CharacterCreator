@@ -32,7 +32,7 @@ whole tests directory and permanently lost uncommitted work. Three layers now pr
 ### Unit tests (safe to run with pytest)
 
 ```
-python -m pytest -q tests/                       # the allowlist only (~182 tests, ~1-3 min)
+python -m pytest -q tests/                       # the allowlist only (~200 tests, ~1-3 min)
 python -m pytest -q tests/test_photo_view.py     # one module
 ```
 
@@ -41,6 +41,7 @@ The allowlist:
 - `test_aux_views`
 - `test_hair_envelope`
 - `test_hairline_continuity`
+- `test_identity_fusion` (several photos to one identity: weights, order, duplicates, a different person, the fusion switch, three-quarter photos in a side slot; no model is loaded)
 - `test_identity_prior`
 - `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
 - `test_photo_expression`
