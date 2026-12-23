@@ -137,6 +137,24 @@ Phase 9 measured on the scan benchmark:
 
 Details: [research/profile-observation-phase9.md](research/profile-observation-phase9.md).
 
+Phase 10 research switches. All are off or neutral by default, and a default build is byte-identical to Phase 9:
+- **`pipeline/profile_routing.py`** decouples routing from fitting for experiments:
+  - `CC_ROUTE_OUTLINE=auto|on|off`: the front-outline stage and the front-only cheek-width fallback;
+  - `CC_ROUTE_PROFILE_FIT=on|off`: the Stage 2b solve;
+  - `CC_ROUTE_SIDE_RATIOS=on|off`: the Stage 1/2 side depth ratios;
+  - `CC_ROUTE_LEGACY_HINT=auto|off`;
+  - `CC_ROUTE_FORCE_REJECT=on`: treat every side photo as rejected.
+  - Non-default choices are recorded in `meta.routing`.
+- **`CC_LMK_EMBEDDING=<file.npz>`** (`pipeline/landmark_embedding.py`) loads a validated research landmark embedding (FLAME face indices plus barycentrics) in place of the default iBUG embedding. Its provenance goes in `meta.landmark_embedding`.
+
+Phase 10 measured on the scan benchmark:
+- The current routing (outline skipped on profile builds, 2b on, ratios on) is the best of 11 routings.
+- The whole profile path is worth only −0.03 mm, mostly on one subject. A rejected profile that falls into the outline stage costs +0.06 mm.
+- The builder stays within about 0.05 mm of the MICA prior, although its own 50-coefficient space can reach 0.87 mm against 1.57 achieved. The front-landmark term and the prior anchor the identity.
+- A learned landmark embedding did not transfer across identities.
+
+Details: [research/profile-objective-phase10.md](research/profile-objective-phase10.md).
+
 ## Extra views (experimental)
 
 `--aux-view PATH` (repeatable) adds another photo of the same person, for example a three-quarter view. Stage 2d
