@@ -1599,6 +1599,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     side_views_data: list[tuple[np.ndarray, np.ndarray | None, dict]] = []
     side_names: list[str] = []
     import profile_observations as pobs
+    import profile_routing as proute       # phase 10 research routing switches (defaults = current behaviour)
     obs_reports: dict = {}       # side name -> observation record (phase 9; empty when the gate is off)
     if alignment_dir is not None and (alignment_dir / "alignment.json").exists():
         try:
@@ -1625,6 +1626,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                     pm = np.array(Image.open(alignment_dir / sv["parsing"]))
                     sparse = pm[..., 0] if pm.ndim == 3 else pm
                 spts = {k: (float(pt["x"]), float(pt["y"])) for k, pt in sv.get("points", {}).items() if "x" in pt and "y" in pt}
+                if sbgr is not None and proute.FORCE_REJECT:
+                    obs_reports[sname] = proute.forced_rejection(pobs.SCHEMA)
+                    print(f"side view {sname}: {obs_reports[sname]['reason']}", file=sys.stderr)
+                    continue
                 if sbgr is not None and pobs.ENABLED:
                     # phase 9 (profile_observations.py, opt-in): rejected points get no term; a rejected profile
                     # takes no part in any stage, as if it had not been supplied
@@ -1664,9 +1669,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     gen_fd = fd if model_name == "generic_model.pkl" else pickle.load(open(flame_model("generic_model.pkl"), "rb"), encoding="latin1")
     vt_gen = np.asarray(gen_fd["v_template"], dtype=np.float64)
 
-    lm_emb = np.load(LMK_EMB, allow_pickle=True, encoding="latin1").item()
-    lmk_f = np.asarray(lm_emb["full_lmk_faces_idx"]).reshape(-1).astype(np.int64)
-    lmk_b = np.asarray(lm_emb["full_lmk_bary_coords"]).reshape(-1, 3)
+    import landmark_embedding as lmk_embed      # CC_LMK_EMBEDDING (phase 10, research); default file otherwise
+    lmk_f, lmk_b, lmk_report = lmk_embed.load(LMK_EMB, len(F))
 
     # Learned identity prior: the template absorbs the prior's fixed remainder (every stage below, the side views and
     # the cranium included, sees the same template), the fit starts at the prior and is regularised toward it.
@@ -1750,7 +1754,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     # Collect multi-view Z-depth & cranial aspect constraints from side/back points when present
     side_ratios = []  # (nose_z_ratio, chin_z_ratio)
-    for _, _, spts in side_views_data:
+    for _, _, spts in (side_views_data if proute.SIDE_RATIOS else []):
         if all(k in spts for k in ("nasion", "pronasale", "tragus", "menton")):
             fh = max(1e-3, abs(spts["nasion"][1] - spts["menton"][1]))
             sgn = -1.0 if spts["pronasale"][0] < spts["tragus"][0] else 1.0
@@ -1878,10 +1882,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     # between solves. Every later stage keeps this term (it lives in res_joint).
     outline_report = {}
     import profile_gate as pg
-    if pg.ENABLED and not pg.OUTLINE_IN_PROFILE and side_views_data and FACE_OUTLINE_FIT and front_parse is not None:
-        # the front parse comes with the profile alignment; the outline stage it enables was harmful on 12/12 profile
-        # builds (and on front-only builds in phase 1): profile_gate.py
-        outline_report = {"skipped": "profile build (CC_PROFILE_GATE)"}
+    # the front parse comes with the profile alignment; the outline stage it enables was harmful on 12/12 profile
+    # builds (and on front-only builds in phase 1): profile_gate.py. CC_ROUTE_OUTLINE (phase 10) overrides the rule.
+    outline_skip = proute.outline_skip_reason(bool(pg.ENABLED and not pg.OUTLINE_IN_PROFILE and side_views_data),
+                                              "profile build (CC_PROFILE_GATE)")
+    if outline_skip and FACE_OUTLINE_FIT and front_parse is not None:
+        outline_report = {"skipped": outline_skip}
     elif FACE_OUTLINE_FIT and front_parse is not None and front_parse.shape[:2] == bgr.shape[:2]:
         import fit_silhouette as fsil
         fh_px = float(obs2d[8, 1] - obs2d[27, 1])
@@ -2091,9 +2097,13 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         qm = np.clip(qm, lb2 + 1e-9, ub2 - 1e-9)
         r_before = side_residuals(qm)
         qx_pre = qx.copy()
-        solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220,
-                             x_scale=pg.PROFILE_X_SCALE)
+        if proute.PROFILE_FIT:
+            solm = least_squares(res_mv, qm, bounds=(lb2, ub2), loss="soft_l1", f_scale=8.0, max_nfev=220,
+                                 x_scale=pg.PROFILE_X_SCALE)
+        else:                            # CC_ROUTE_PROFILE_FIT=off (phase 10): cameras only, the identity stays
+            solm = proute.unsolved(qm)
         qx = solm.x[:total_q]
+        dump_stage("s2b_raw", qx)        # research dump: the 2b solution before the candidate gate
         r_after = side_residuals(solm.x)
         mv_report = {"views": [sf["name"] for sf in side_fits], "side_residual_rms_before_px": float(np.sqrt(np.mean(r_before ** 2))),
                      "side_residual_rms_after_px": float(np.sqrt(np.mean(r_after ** 2))), "midline_vertices": int(len(mid_idx)),
@@ -2281,7 +2291,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     dump_stage("s2c_pre_hint", qx)
     # Legacy fallback left_path depth hint if no alignment.json side points were provided
-    if not side_ratios and left_path and left_path.exists() and not obs_reports:
+    if not side_ratios and left_path and left_path.exists() and not obs_reports and proute.LEGACY_HINT:
         _, lms_l, _, _ = detect_face(left_path)
         if lms_l is not None:
             profile_span = abs(float(lms_l[4, 0] - lms_l[133, 0]))
@@ -2353,7 +2363,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     # The cheek-width residual is the front-only fallback for the parsed outline stage: it runs when that stage did not
     # run or was rejected. Multi-view and Workspace fits stay under their own silhouette gates.
     if (FACE_OUTLINE_FIT and not outline_report.get("accepted") and not side_views_data and not left_path
-            and not right_path and not al_views and landmarks_json is None):
+            and not right_path and not al_views and landmarks_json is None and proute.cheek_fallback_allowed()):
         dx, report = fit_cheek_width(V_posed_5023, masks, obs2d, R_cam, sc, f_px, tx, ty, W_img)
         if report:
             # Transfer the same residual to the editable head after the central landmark warp.
@@ -2521,6 +2531,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     }
     hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px, lms)
     meta.update(hints)
+    if not proute.is_default():            # research routing (phase 10) is recorded; the default meta is unchanged
+        meta["routing"] = proute.provenance()
+    if not lmk_report["default"]:
+        meta["landmark_embedding"] = lmk_report
     with open(out_dir / "character_meta.json", "w") as f:
         json.dump(meta, f, indent=2)
     print(json.dumps(meta, indent=2))

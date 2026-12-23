@@ -32,7 +32,7 @@ whole tests directory and permanently lost uncommitted work. Three layers now pr
 ### Unit tests (safe to run with pytest)
 
 ```
-python -m pytest -q tests/                       # the allowlist only (~165 tests, ~1-3 min)
+python -m pytest -q tests/                       # the allowlist only (~182 tests, ~1-3 min)
 python -m pytest -q tests/test_photo_view.py     # one module
 ```
 
@@ -49,6 +49,8 @@ The allowlist:
 - `test_photo_view`
 - `test_profile_gate`
 - `test_profile_observations` (the side-profile point validator, menton re-derivation, side-camera prior and profile status on a synthetic parse; no reconstruction)
+- `test_profile_routing` (phase-10 research routing switches: defaults reproduce the current decisions, parsing, forced rejection record, builder hook sites; no reconstruction)
+- `test_landmark_embedding` (phase-10 optional FLAME landmark embedding: default load unchanged, alternative round-trip, invalid files raise; needs the FLAME asset)
 - `test_profile_silhouette` (the Stage 2b silhouette term on synthetic contours; no reconstruction)
 - `test_reconstruction_fit`
 - `test_test_safety`

@@ -23,6 +23,8 @@ PYTEST_MODULES = frozenset({
     "test_photo_view.py",
     "test_profile_gate.py",
     "test_profile_observations.py",
+    "test_profile_routing.py",
+    "test_landmark_embedding.py",
     "test_profile_silhouette.py",
     "test_reconstruction_fit.py",
     "test_test_safety.py",
