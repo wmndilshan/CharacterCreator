@@ -144,9 +144,15 @@ inline PhotoResultView describePhotoResult(const nlohmann::json& meta, const Pho
                 sides = d::fromStatus(meta["profile_status"]);
             if (sides.empty()) sides = d::fromSummary(d::str(meta, "profile_summary"));
             v.hasProfiles = !sides.empty();
-            std::string shortList, usedList;
+            std::string shortList, usedList, extraList;
             for (const auto& s : sides) {
                 const bool used = s.status == "used";
+                if (s.status == "extra_view") {      // a three-quarter photo in a side slot: shapes the identity, not the outline
+                    extraList += (extraList.empty() ? "" : " + ") + s.side;
+                    shortList += (shortList.empty() ? "" : ", ") + s.side + " used as extra view";
+                    v.detail.push_back(d::cap(s.side) + " photo: used as an extra view of the face (it is not a side profile)");
+                    continue;
+                }
                 if (!used) v.profileDropped = true;
                 if (used) usedList += (usedList.empty() ? "" : " + ") + s.side;
                 shortList += (shortList.empty() ? "" : ", ") + s.side + (used ? " used" : (s.status == "not_used" ? " not used" : " left out"));
@@ -163,10 +169,17 @@ inline PhotoResultView describePhotoResult(const nlohmann::json& meta, const Pho
             v.headline = "3D Human built from photo";
             if (v.hasProfiles) {
                 v.headline += " - " + shortList;
-                v.detail.push_back(usedList.empty() ? "Geometry: front photo only (no side profile was used)"
-                                                    : "Geometry: front photo + " + usedList + " profile" +
-                                                          (usedList.find('+') != std::string::npos ? "s" : ""));
+                const std::string plus = extraList.empty() ? "" : " + " + extraList + " extra view" + (extraList.find('+') != std::string::npos ? "s" : "");
+                if (usedList.empty()) v.detail.push_back(plus.empty() ? "Geometry: front photo only (no side profile was used)" : "Geometry: front photo" + plus);
+                else v.detail.push_back("Geometry: front photo + " + usedList + " profile" + (usedList.find('+') != std::string::npos ? "s" : "") + plus);
             }
+        }
+        // photos the identity estimate refused (someone else's face): identity_prior.auto.warnings
+        if (v.ok && meta.contains("identity_prior") && meta["identity_prior"].is_object()) {
+            const auto& ip = meta["identity_prior"];
+            if (ip.contains("auto") && ip["auto"].is_object() && ip["auto"].contains("warnings") && ip["auto"]["warnings"].is_array())
+                for (const auto& w : ip["auto"]["warnings"])
+                    if (w.is_string()) v.detail.push_back("Warning: " + w.get<std::string>());
         }
         // inputs: what this build actually used, and who started it (the dialog's editable fields are separate)
         std::string l = in.left, r = in.right;

@@ -109,6 +109,24 @@ int main() {
     r = describePhotoResult(json{{"ok", true}, {"profile_summary", "Side profiles - left: used; right: used"}}, PhotoInputs{});
     check("both used: plural geometry", has(r.detail, "Geometry: front photo + left + right profiles"), join(r.detail));
 
+    // 10. a three-quarter photo in a side slot (phase 12): an extra view, not a dropped profile
+    json em = {{"ok", true}, {"profile_status", {{"views", json::array({
+        {{"side", "left"}, {"status", "extra_view"}, {"step", "pose_check"}, {"reason", "The left photo is a three-quarter view"}}})}}}};
+    r = describePhotoResult(em, PhotoInputs{});
+    check("extra view: headline", r.headline == "3D Human built from photo - left used as extra view", r.headline);
+    check("extra view: detail, geometry, not dropped", has(r.detail, "Left photo: used as an extra view of the face (it is not a side profile)") &&
+          has(r.detail, "Geometry: front photo + left extra view") && !r.profileDropped, join(r.detail));
+    em["profile_status"]["views"].push_back({{"side", "right"}, {"status", "used"}});
+    r = describePhotoResult(em, PhotoInputs{});
+    check("extra view + profile: both named", has(r.detail, "Geometry: front photo + right profile + left extra view"), join(r.detail));
+
+    // 11. a photo of someone else, refused by the identity estimate
+    json im = {{"ok", true}, {"identity_prior", {{"auto", {{"warnings", json::array({"The left photo does not look like the person in the front photo.", 3})}}}}}};
+    r = describePhotoResult(im, PhotoInputs{});
+    check("identity warning shown, non-text ignored", has(r.detail, "Warning: The left photo does not look like the person in the front photo."), join(r.detail));
+    r = describePhotoResult(json{{"ok", true}, {"identity_prior", {{"auto", "x"}}}}, PhotoInputs{});
+    check("malformed identity_prior: no throw", r.ok, r.headline);
+
     std::printf("{\"pass\": %d, \"fail\": %d}\n", gPass, gFail);
     return gFail ? 1 : 0;
 }

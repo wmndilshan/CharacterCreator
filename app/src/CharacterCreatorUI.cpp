@@ -3811,8 +3811,11 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             };
 
             pathRow("Front Portrait (Required):", ui.photoFrontPath, sizeof(ui.photoFrontPath), 0);
-            pathRow("Left Profile (Optional):", ui.photoLeftPath, sizeof(ui.photoLeftPath), 1);
-            pathRow("Right Profile (Optional):", ui.photoRightPath, sizeof(ui.photoRightPath), 2);
+            pathRow("Left Side (Optional):", ui.photoLeftPath, sizeof(ui.photoLeftPath), 1);
+            pathRow("Right Side (Optional):", ui.photoRightPath, sizeof(ui.photoRightPath), 2);
+            ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+            ImGui::TextWrapped("Extra photos of the same person improve the likeness: a half-turned face (about 45\xC2\xB0) or a full profile.");
+            ImGui::PopStyleColor();
             ImGui::Spacing();
 
             ImGui::TextColored(kColTextPrimary, "Gender Prior:");
