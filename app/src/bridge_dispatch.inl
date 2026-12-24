@@ -212,6 +212,7 @@
         why = nlohmann::json::array();
         if (replayPc < replay.size() || !replayDrag.empty() || !replayTyping.empty() || replayReleasePending) why.push_back("ui_events_pending");
         if (gFBH && gFBH->busy()) why.push_back("hair_generating");
+        if (dirtyGeometry) why.push_back("geometry_evaluation_pending");
         if (!bridgeCtxQueue.empty()) why.push_back("commands_pending");
         return why.empty();
     };
@@ -657,6 +658,7 @@
                 for (const auto& f : apply19::hairFields()) hf.push_back({{"name", f.name}, {"min", f.lo}, {"max", f.hi}, {"regenerates", f.geometry}});
                 for (const auto& f : apply19::morphFields()) mf.push_back({{"name", f.name}, {"group", f.group}, {"min", f.lo}, {"max", f.hi}});
                 for (const auto& e : fb::kExprStyleLibrary) ex.push_back(e.label);
+                if (controller.hasPhotoFlameExpression()) ex.push_back("photo_flame");
                 nlohmann::json body = nlohmann::json::object();
                 if (gBody) {
                     nlohmann::json meas = nlohmann::json::array(), clips = nlohmann::json::array(), acc = nlohmann::json::array();
@@ -691,7 +693,7 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.reset_morphs", "face.landmarks.report", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -817,6 +819,12 @@
                         int idx = -1;
                         for (size_t i = 0; i < fb::kExprStyleLibrary.size(); ++i) if (apply19::lc(fb::kExprStyleLibrary[i].label) == apply19::lc(name)) idx = int(i);
                         if (apply19::lc(name) == "neutral") { if (act.applyExpressionPreset) act.applyExpressionPreset(fb::ExpressionPreset::Neutral); res["after"] = "Neutral"; }
+                        else if (apply19::lc(name) == "photo_flame") {
+                            if (!controller.hasPhotoFlameExpression()) { bad("UNAVAILABLE", "this head has no fitted FLAME photo expression"); return; }
+                            if (act.applyExpressionPreset) act.applyExpressionPreset(fb::ExpressionPreset::PhotoMatchFLAME);
+                            ctx.expr->photoFlameWeight = float(std::clamp(num("intensity", 1.0), 0.0, 1.0));
+                            res["after"] = "Photo FLAME fit";
+                        }
                         else if (idx < 0) { bad("UNKNOWN_EXPRESSION", "unknown expression '" + name + "' (cmd.catalog expressions)"); return; }
                         else {
                             const float w = float(std::clamp(num("intensity", 1.0), 0.0, 1.0));
@@ -866,11 +874,12 @@
                         const bool photoExpr = v.value("photo_expression", true);
                         const fb::ExpressionParams savedExprLm = exprParams;
                         if (photoExpr) {
-                            controller.applyPreset(fb::ExpressionPreset::PhotoMatchN15, exprParams);
+                            const auto fitPreset = controller.hasPhotoFlameExpression() ? fb::ExpressionPreset::PhotoMatchFLAME : fb::ExpressionPreset::PhotoMatchN15;
+                            controller.applyPreset(fitPreset, exprParams);
                             double dms = 0.0, ums = 0.0;
                             evaluateAndUpload(dms, ums);
                         }
-                        res["expression"] = photoExpr ? "photo fit (PhotoMatchN15)" : "current";
+                        res["expression"] = photoExpr ? (controller.hasPhotoFlameExpression() ? "photo fit (FLAME)" : "photo fit (PhotoMatchN15)") : "current";
                         const float aspect = camera.photoAspect();
                         const glm::mat4 vp = camera.projectionMatrix(aspect) * camera.viewMatrix();
                         static const char* kGroup[8] = {"", "Jaw contour", "Brows", "Nose bridge", "Nostrils / nose base", "Eyes", "Outer lips", "Inner lips"};
@@ -927,6 +936,10 @@
                     } else if (op == "face.beard") {   // facial hair: preset, on/off and fields (same table as the Hair panel)
                         if (!ctx.beard) { bad("UNAVAILABLE", "facial hair unavailable"); return; }
                         fb::FBBeardParams nb = *ctx.beard;
+                        if (v.value("photo", false)) {   // back to the beard the photos show
+                            if (!ctx.beardPhoto) { bad("UNAVAILABLE", "this head has no photographed beard"); return; }
+                            nb = *ctx.beardPhoto;
+                        }
                         if (v.contains("preset")) {
                             const int pi = v["preset"].is_number_integer() ? v["preset"].get<int>()
                                          : fb::FBBeardRenderer::presetIndex(v["preset"].is_string() ? v["preset"].get<std::string>() : std::string());
@@ -937,7 +950,10 @@
                             }
                             fb::FBBeardRenderer::applyPreset(pi, nb);
                         }
-                        if (v.contains("enabled")) nb.enabled = v["enabled"].get<bool>();
+                        if (v.contains("enabled")) {
+                            nb.enabled = v["enabled"].get<bool>();
+                            if (!nb.enabled) nb.photoSkin = 0.0f;   // off means shaved, in the skin too
+                        }
                         nlohmann::json applied = nlohmann::json::object();
                         if (v.contains("values")) {
                             if (!v["values"].is_object()) { bad("INVALID_PARAMS", "values must be {field: number}"); return; }
@@ -956,6 +972,23 @@
                         res["applied"] = applied;
                         res["enabled"] = nb.enabled;
                         res["preset"] = fb::FBBeardRenderer::presetName(nb.preset);
+                    } else if (op == "face.muscle") {   // the muscles of Edit Facial: pull by an amount, set a control, or let go
+                        if (!ctx.expr) { bad("UNAVAILABLE", "no head"); return; }
+                        const int z = fb::faceMuscleIndex(v.value("muscle", std::string()));
+                        if (z < 0) {
+                            std::string names;
+                            for (int i = 0; i < fb::kFaceMuscleCount; ++i) names += std::string(i ? ", " : "") + fb::kFaceMuscles[i].name;
+                            bad("UNKNOWN_MUSCLE", "muscles: " + names); return;
+                        }
+                        const bool sym = v.value("symmetric", true);
+                        const double up = num("up", 0.0), side = num("side", 0.0);
+                        if (std::abs(up) > 2.0 || std::abs(side) > 2.0) { bad("OUT_OF_RANGE", "up and side lie in [-2, 2] (1 = the muscle's full range)"); return; }
+                        if (v.value("reset", false)) fb::resetFaceMuscle(*ctx.expr, z, sym);
+                        if (up != 0.0 || side != 0.0) fb::moveFaceMuscle(*ctx.expr, z, float(up), float(side), sym);
+                        nlohmann::json cs = nlohmann::json::array();
+                        for (const auto& c : fb::faceMuscleControls(*ctx.expr, z, sym).own) cs.push_back({{"control", c.label}, {"value", *c.value}, {"lo", c.lo}, {"hi", c.hi}});
+                        res["muscle"] = fb::kFaceMuscles[z].name; res["motion"] = fb::kFaceMuscles[z].motion; res["controls"] = cs;
+                        ctx.dirtyGeometry = true;
                     } else if (op == "face.morph_preset") {   // the morph browser's shape presets (same function as the cards)
                         if (!ctx.expr || !ctx.nose) { bad("UNAVAILABLE", "no head"); return; }
                         const int fi = fb::featureMorphIndex(v.value("name", std::string()));
@@ -966,6 +999,115 @@
                         fb::setFeatureMorphWeight(fi, w, *ctx.expr, *ctx.nose);
                         res["after"] = w;
                         res["category"] = fb::kFeatureMorphPresets[size_t(fi)].category;
+                        ctx.dirtyGeometry = true;
+                    } else if (op == "face.detail") {
+                        bool mutated = false;
+                        if (v.value("clear", false)) {
+                            gFaceDetail.clearBundle();
+                            mutated = true;
+                        }
+                        if (v.contains("load_dir") && v["load_dir"].is_string()) {
+                            const std::string ldir = v["load_dir"].get<std::string>();
+                            if (!ldir.empty()) {
+                                gFaceDetail.loadFromDir(ldir, gHeadObjPath);
+                            }
+                            mutated = true;
+                        }
+                        if (v.contains("mode")) {
+                            if (!v["mode"].is_string()) { bad("INVALID_ARGUMENTS", "face.detail mode must be off|identity|expression|combined"); return; }
+                            const std::string ms = apply19::lc(v["mode"].get<std::string>());
+                            if (ms == "off" || ms == "disabled") gFaceDetail.mode = fb::FaceDetailMode::Disabled;
+                            else if (ms == "identity") gFaceDetail.mode = fb::FaceDetailMode::IdentityOnly;
+                            else if (ms == "expression") gFaceDetail.mode = fb::FaceDetailMode::ExpressionOnly;
+                            else if (ms == "combined") gFaceDetail.mode = fb::FaceDetailMode::Combined;
+                            else { bad("INVALID_ARGUMENTS", "face.detail mode must be off|identity|expression|combined"); return; }
+                            mutated = true;
+                        }
+                        if (v.contains("strength")) {
+                            if (!v["strength"].is_number()) { bad("INVALID_ARGUMENTS", "face.detail strength must be a number in [0, 1]"); return; }
+                            const double sv = v["strength"].get<double>();
+                            if (!std::isfinite(sv) || sv < 0.0 || sv > 1.0) { bad("OUT_OF_RANGE", "face.detail strength must be in [0, 1]"); return; }
+                            gFaceDetail.strength = float(sv);
+                            mutated = true;
+                        }
+                        if (v.contains("expression_weight")) {
+                            const auto& ew = v["expression_weight"];
+                            if (ew.is_string() && apply19::lc(ew.get<std::string>()) == "auto") {
+                                gFaceDetail.expressionOverride = -1.0f;
+                            } else if (ew.is_number()) {
+                                const double wv = ew.get<double>();
+                                if (!std::isfinite(wv) || wv < 0.0 || wv > 1.0) { bad("OUT_OF_RANGE", "face.detail expression_weight must be 'auto' or in [0, 1]"); return; }
+                                gFaceDetail.expressionOverride = float(wv);
+                            } else {
+                                bad("INVALID_ARGUMENTS", "face.detail expression_weight must be 'auto' or a number in [0, 1]");
+                                return;
+                            }
+                            mutated = true;
+                        }
+                        const auto skinIt = meshData.materials.find("Material_Skin");
+                        const std::string legacyPath = (skinIt != meshData.materials.end()) ? skinIt->second.normalTexPath : std::string();
+                        const bool legacyLoaded = !legacyPath.empty() && textures.find(legacyPath) != textures.end() &&
+                                                  textures[legacyPath] && textures[legacyPath]->isValid();
+                        const char* modeName = "combined";
+                        switch (gFaceDetail.mode) {
+                            case fb::FaceDetailMode::Disabled: modeName = "off"; break;
+                            case fb::FaceDetailMode::IdentityOnly: modeName = "identity"; break;
+                            case fb::FaceDetailMode::ExpressionOnly: modeName = "expression"; break;
+                            case fb::FaceDetailMode::Combined: modeName = "combined"; break;
+                        }
+                        const float activeW = gFaceDetail.valid() ? gFaceDetail.evalExprWeight(exprParams, controller.hasPhotoFlameExpression()) : 0.0f;
+                        gFaceDetail.lastActiveExprWeight = activeW;
+                        res["layered_loaded"] = gFaceDetail.valid();
+                        res["legacy_normal_loaded"] = legacyLoaded;
+                        res["legacy_normal_path"] = legacyPath;
+                        res["bundle_dir"] = gFaceDetail.bundleDir;
+                        res["head_path"] = gFaceDetail.headPath;
+                        res["resolution"] = {gFaceDetail.bundle.width, gFaceDetail.bundle.height};
+                        res["texel_mm"] = {gFaceDetail.bundle.texelMm[0], gFaceDetail.bundle.texelMm[1]};
+                        res["expression_driver"] = gFaceDetail.bundle.expressionDriver;
+                        res["metric_displacement_recovered"] = gFaceDetail.bundle.metricDisplacementRecovered;
+                        res["provenance_kind"] = gFaceDetail.bundle.provenanceKind;
+                        res["identity_max_abs_mm"] = gFaceDetail.bundle.identityMaxAbsMm;
+                        res["expression_max_abs_mm"] = gFaceDetail.bundle.expressionMaxAbsMm;
+                        res["mode"] = modeName;
+                        res["strength"] = gFaceDetail.strength;
+                        res["expression_override"] = gFaceDetail.expressionOverride;
+                        res["active_expression_weight"] = activeW;
+                        res["load_ms"] = gFaceDetail.loadMs;
+                        res["gpu_bytes"] = gFaceDetail.gpuBytes;
+                        res["last_error"] = gFaceDetail.lastError;
+                        if (!mutated) {
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
+                    } else if (op == "character.subject") {
+                        if (!ctx.studio || !act.switchSubject) { bad("UNAVAILABLE", "subject switching unavailable"); return; }
+                        const auto& reg = ctx.studio->registry();
+                        int target = -1;
+                        if (v.contains("index") && v["index"].is_number_integer()) {
+                            target = v["index"].get<int>();
+                        } else if (v.contains("id") && v["id"].is_string()) {
+                            const std::string want = v["id"].get<std::string>();
+                            for (size_t i = 0; i < reg.size(); ++i) if (reg[i].id == want) { target = int(i); break; }
+                        } else {
+                            nlohmann::json list = nlohmann::json::array();
+                            for (size_t i = 0; i < reg.size(); ++i) list.push_back({{"index", int(i)}, {"id", reg[i].id}, {"head_path", reg[i].headPath}});
+                            res["subjects"] = list;
+                            res["active_head_path"] = gHeadObjPath;
+                            res["face_detail_loaded"] = gFaceDetail.valid();
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
+                        if (target < 0 || size_t(target) >= reg.size()) { bad("OUT_OF_RANGE", "subject index/id not found in registry"); return; }
+                        act.switchSubject(target);
+                        res["index"] = target;
+                        res["id"] = reg[size_t(target)].id;
+                        res["head_path"] = gHeadObjPath;
+                        res["face_detail_loaded"] = gFaceDetail.valid();
                         ctx.dirtyGeometry = true;
                     } else if (op == "face.reset_morphs") {
                         if (!ctx.expr || !ctx.nose) { bad("UNAVAILABLE", "no head"); return; }
@@ -2212,9 +2354,21 @@
             // ------------------------------------------------------------ explicit application commands
             // ------------------------------------------------------------ photo -> character pipeline (typed)
             } else if (m == "photo.status") {
-                std::lock_guard<std::mutex> plk(photoWorker.mtx);
-                ok({{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
-                    {"error", photoWorker.errMsg}, {"meta", photoWorker.metaPath}, {"head", gHeadObjPath}}, "read");
+                nlohmann::json rep;
+                std::string metaP;
+                {
+                    std::lock_guard<std::mutex> plk(photoWorker.mtx);
+                    rep = {{"busy", bool(photoWorker.running)}, {"completed", bool(photoWorker.finished)}, {"ok", bool(photoWorker.ok)},
+                           {"error", photoWorker.errMsg}, {"profiles", photoWorker.profileMsg}, {"meta", photoWorker.metaPath},
+                           {"head", gHeadObjPath},
+                           {"inputs", {{"front", photoWorker.inFront}, {"left", photoWorker.inLeft}, {"right", photoWorker.inRight},
+                                       {"source", photoWorker.source}}}};
+                    if (photoWorker.finished && !photoWorker.running) metaP = photoWorker.metaPath;
+                }
+                // per-profile decisions as structured data (cc_profile_status_v1), when the finished build recorded them
+                const nlohmann::json mj = metaP.empty() ? nlohmann::json() : readPhotoMeta(metaP);
+                rep["profile_status"] = (mj.is_object() && mj.contains("profile_status")) ? mj["profile_status"] : nlohmann::json();
+                ok(rep, "read");
             } else if (m == "photo.build") {
                 // 1-4 local photos of one person -> FLAME head + photo skin + scan micro-detail (memory-capped steps).
                 // Local files only; the photos never leave the machine.
@@ -2225,17 +2379,19 @@
                     for (auto& c : ext) c = char(std::tolower(c));
                     return (fs::is_regular_file(v) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png")) ? v : std::string("!");
                 };
-                const std::string front = img("front"), left = img("left"), right = img("right");
+                const std::string front = img("front"), left = img("left"), right = img("right"), back = img("back");
                 const std::string gender = a.value("gender", std::string("auto"));
                 const std::string lmk = a.value("landmarks_json", std::string());
-                if (front.empty() || front == "!" || left == "!" || right == "!") { fail("INVALID_PARAMS", "front (required), left, right: existing .jpg/.png files"); return; }
+                if (front.empty() || front == "!" || left == "!" || right == "!" || back == "!") { fail("INVALID_PARAMS", "front (required), left, right, back: existing .jpg/.png files"); return; }
                 if (gender != "auto" && gender != "female" && gender != "male") { fail("INVALID_PARAMS", "gender must be auto|female|male"); return; }
                 if (!lmk.empty() && !fs::is_regular_file(lmk)) { fail("INVALID_PARAMS", "landmarks_json not found"); return; }
                 if (useLegacyUiGlobal || istate.hideUi) { fail("UI_UNAVAILABLE", "the studio UI is not active"); return; }
                 { std::lock_guard<std::mutex> plk(photoWorker.mtx); if (photoWorker.running) { fail("BUSY", "a photo build is already running (poll photo.status)"); return; } }
-                bridgeCtxQueue.push_back([&, r, front, left, right, gender, lmk](fb::CharacterCreatorContext&, fb::CharacterCreatorActions& act) {
+                bridgeCtxQueue.push_back([&, r, front, left, right, back, gender, lmk](fb::CharacterCreatorContext&, fb::CharacterCreatorActions& act) {
                     if (bridgeReqDead(r)) return;
                     if (!act.launchPhotoTo3DWithLandmarks) { bridgeFailReq(r, "UI_UNAVAILABLE", "photo builder not available"); return; }
+                    photoNextSource = "agent";   // the dialog lists this build's inputs as started by the assistant / bridge
+                    if (ccUiForDump) std::snprintf(ccUiForDump->photoBackPath, sizeof(ccUiForDump->photoBackPath), "%s", back.c_str());
                     act.launchPhotoTo3DWithLandmarks(front, left, right, gender == "female" ? 1 : (gender == "male" ? 2 : 0), lmk);
                     auto& pp = bridgePending[r];
                     bridge.reply(pp.conn, pp.id, {{"started", true}, {"poll", "photo.status"}, {"path", "command"},
@@ -2348,7 +2504,7 @@
                             const int si = op == "add_strip" ? tl.addStrip(params.value("clip", -1), float(params.value("start", 0.0)), params.value("layer", 0))
                                                              : params.value("strip", -1);
                             if (si < 0 || si >= int(tl.strips.size())) { bridgeFailReq(r, "NOT_FOUND", "no such strip/clip"); return; }
-                            if (op == "remove_strip") { tl.strips.erase(tl.strips.begin() + si); tl.apply(chans); ctx.dirtyGeometry = true; done({{"strips", tl.strips.size()}}); return; }
+                            if (op == "remove_strip") { tl.removeStrip(si); tl.apply(chans); ctx.dirtyGeometry = true; done({{"strips", tl.strips.size()}}); return; }
                             fb::NlaStrip& s = tl.strips[size_t(si)];
                             s.start = std::max(0.0f, float(params.value("start", double(s.start))));
                             s.speed = std::clamp(float(params.value("speed", double(s.speed))), 0.05f, 20.0f);
@@ -2359,11 +2515,59 @@
                             if (params.contains("blend")) s.blend = params["blend"].get<std::string>() == "add" ? 1 : 0;
                             if (params.contains("layer")) s.layer = std::max(0, params["layer"].get<int>());
                             s.muted = params.value("muted", s.muted);
+                            if (params.contains("clip_in") || params.contains("clip_out")) {
+                                const float len = tl.clips[size_t(s.clip)].length;
+                                const float a = float(params.value("clip_in", double(s.clipIn))), b = float(params.value("clip_out", double(s.clipOut)));
+                                if (a < 0.0f || a >= len || (b >= 0.0f && (b <= a || b > len + 1e-3f))) { bridgeFailReq(r, "OUT_OF_RANGE", "clip_in / clip_out must lie in [0, " + std::to_string(len) + "], in before out"); return; }
+                                s.clipIn = a; s.clipOut = b;
+                            }
                             tl.duration = std::max(tl.duration, s.end(tl.clips));
                             tl.apply(chans);
                             ctx.dirtyGeometry = true;
                             done({{"strip", si}, {"start", s.start}, {"end", s.end(tl.clips)}, {"speed", s.speed}, {"repeats", s.repeats}});
-                        } else { bridgeFailReq(r, "INVALID_PARAMS", "op must be set_time|play|pause|set_range|insert_key|delete_key|move_key|set_interp|evaluate|push_down|add_strip|set_strip|remove_strip"); }
+                        } else if (op == "list_motions") {
+                            nlohmann::json mo = nlohmann::json::array(), ex = nlohmann::json::array();
+                            for (const auto& it : fb::motionLibrary(ctx.body)) (it.face ? ex : mo).push_back({{"name", it.name}, {"category", it.category}, {"duration", it.duration}});
+                            bridge.reply(pp.conn, pp.id, {{"path", "read"}, {"motions", mo}, {"expressions", ex}});
+                            bridgePending.erase(r);
+                        } else if (op == "add_motion" || op == "add_expression" || op == "from_live") {
+                            // the library function behind the Animation panel's tiles; a taken place moves the strip behind its neighbour
+                            int si = -1;
+                            const float sec = float(std::clamp(params.value("seconds", 0.0), 0.0, 120.0));
+                            if (op == "from_live") {
+                                if (!fb::liveMotionActive(ctx.body)) { bridgeFailReq(r, "NOTHING_PLAYING", "no live motion or motion graph is active"); return; }
+                                si = fb::liveToTimeline(tl, *ctx.body, sec, std::max(0.0f, t));
+                            } else {
+                                if (ctx.body && op == "add_motion") { ctx.body->useMotionGraph = false; ctx.body->motion.setClip(-1); ctx.body->motion.playing = false; ctx.body->enabled = true; }
+                                const std::string name = params.value("name", std::string());
+                                bool known = false;
+                                for (const auto& it : fb::motionLibrary(ctx.body)) known |= it.face == (op == "add_expression") && apply19::lc(it.name).find(apply19::lc(name)) != std::string::npos;
+                                if (name.empty() || !known) { bridgeFailReq(r, "UNKNOWN_MOTION", "'" + name + "' is not in the library (cmd.timeline op=list_motions)"); return; }
+                                si = fb::addLibraryStrip(tl, ctx.body, name, std::max(0.0f, t), params.value("layer", -1), float(std::clamp(params.value("crossfade", 0.35), 0.0, 5.0)), sec);
+                            }
+                            if (si < 0) { bridgeFailReq(r, "FAILED", "the motion could not be placed"); return; }
+                            tl.nlaEnabled = true;
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            const fb::NlaStrip& s = tl.strips[size_t(si)];
+                            done({{"strip", si}, {"name", s.name}, {"layer", s.layer}, {"start", s.start}, {"end", s.end(tl.clips)}, {"crossfade", tl.fadeIn(size_t(si))}, {"duration", tl.duration}});
+                        } else if (op == "split_strip" || op == "duplicate_strip" || op == "unpack_strip") {
+                            const int si = params.value("strip", -1);
+                            if (si < 0 || si >= int(tl.strips.size())) { bridgeFailReq(r, "NOT_FOUND", "no such strip"); return; }
+                            const int n = op == "split_strip" ? tl.splitStrip(si, t) : op == "duplicate_strip" ? tl.duplicateStrip(si) : (tl.unpackStrip(si) ? 0 : -1);
+                            if (n < 0) { bridgeFailReq(r, "OUT_OF_RANGE", "the time is not inside the strip"); return; }
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            if (op == "unpack_strip") done({{"tracks", tl.tracks.size()}, {"strips", tl.strips.size()}});
+                            else done({{"strip", n}, {"start", tl.strips[size_t(n)].start}, {"end", tl.strips[size_t(n)].end(tl.clips)}, {"strips", tl.strips.size()}});
+                        } else if (op == "clear") {
+                            tl.tracks.clear(); tl.strips.clear(); tl.clips.clear();
+                            tl.playing = false; tl.time = tl.rangeStart = 0.0f; tl.rangeEnd = -1.0f;
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            done({{"strips", 0}, {"tracks", 0}});
+                        } else { bridgeFailReq(r, "INVALID_PARAMS", "op must be set_time|play|pause|set_range|insert_key|delete_key|move_key|set_interp|evaluate|push_down|add_strip|set_strip|remove_strip|"
+                                                                    "list_motions|add_motion|add_expression|from_live|split_strip|duplicate_strip|unpack_strip|clear"); }
                     } else if (m == "cmd.camera") {
                         const std::string view = params.value("view", std::string());
                         static const std::map<std::string, int> kViews = {{"full", 0}, {"upper", 1}, {"back", 2}, {"face", 3}, {"three_quarter", 4}};

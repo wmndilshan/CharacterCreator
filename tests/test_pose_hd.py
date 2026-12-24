@@ -3,6 +3,7 @@
 regional detail morphs) through real GUI input. -> artifacts/tests/pose_hd/report.json + captures"""
 import json, math, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,7 +17,7 @@ def check(name, ok, detail=None):
 
 
 def main():
-    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_pose_hd", default=True)
     p, b = launch(OUT)
     b.s.settimeout(600)
     ap = lambda op, **a: b.call("cmd.apply", op=op, args=a, timeout_ms=120000)

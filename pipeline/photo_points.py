@@ -15,7 +15,11 @@ usage: photo_points.py reference
        photo_points.py <obs_dir>
 """
 import json, math, os, sys
-import numpy as np
+# numerical execution contract (numerics.py): fixed before the numerical libraries load
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numerics  # noqa: E402
+numerics.configure(strict=__name__ == "__main__")   # strict when run as a program
+import numpy as np  # noqa: E402
 from PIL import Image
 from scipy.ndimage import median_filter
 
@@ -145,6 +149,8 @@ def profile_points(lab):
         P["ear_bottom"] = [float(ex[np.argmax(ey)]), float(ey.max())]
         mid = (ey.min() + ey.max()) / 2
         band = np.abs(ey - mid) < 0.15 * (ey.max() - ey.min() + 1)
+        if not band.any():               # an ear mask with a gap at mid height: the rows nearest it
+            band = np.abs(ey - mid) <= np.abs(ey - mid).min()
         j = np.argmax(u(ex[band]))
         P["tragus"] = [float(ex[band][j]), float(ey[band][j])]
         ear_bot = ey.max()
@@ -283,7 +289,11 @@ def photos(obs_dir):
         pts, method = {}, ""
         kind = "front" if view == "front" else ("back" if view == "back" else "profile")
         if kind == "profile":
-            r = profile_points(lab)
+            try:                         # one unreadable profile must not take the other views down with it
+                r = profile_points(lab)
+            except Exception as ex:
+                print(f"{view}: no profile points ({type(ex).__name__}: {ex})", file=sys.stderr)
+                r = None
             if r:
                 pts, method = r["points"], "silhouette"
                 e["ref"] = "profile_r" if r["facing"] == "right" else "profile_l"

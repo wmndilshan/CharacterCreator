@@ -9,8 +9,12 @@ import json
 import sys
 from pathlib import Path
 
-import cv2
-import numpy as np
+# numerical execution contract (numerics.py): fixed before the numerical libraries load
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import numerics  # noqa: E402
+numerics.configure(strict=__name__ == "__main__")   # strict when run as a program
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cc_paths import ROOT, FACE_PARSING_DIR   # noqa: E402

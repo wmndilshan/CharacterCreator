@@ -5,6 +5,7 @@ shutdown with captures in flight, and frame pacing while capturing.   -> artifac
 """
 import json, os, socket, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import Bridge, BridgeError, _connect
 import numpy as np
@@ -51,7 +52,7 @@ def send_raw(path, reqs):
 
 def main():
     import shutil
-    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_capture", default=True)
     p, b = launch(OUT, extra=["--vsync", "0"])
     try:
         b.call("session.open", client="capture-test", lock_input=True)

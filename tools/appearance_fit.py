@@ -13,6 +13,7 @@ Per subject:
                for missing hair, and never touches the face shape or the camera.
 Every candidate is kept in the history with its score and status (best / rejected).
 
+    appearance_fit.py <out_dir> --hair-meta <character_meta.json> --initial-style <native_style_id>
     appearance_fit.py <out_dir> S1 S2 ... [--max-beard 6] [--max-hair 12] [--no-fit]   (--no-fit: measure only)
 """
 import argparse, json, sys, time
@@ -210,6 +211,72 @@ class Fitter:
         return rep
 
     # ---- hair
+    def fit_front_envelope(self, meta, budget):
+        """Refine an existing short groom on a cached single frontal photo build."""
+        import hair_envelope as he
+
+        state = self.ed.call("studio.get_character_state")["state"]["hair"]
+        spec = state["spec"]
+        if state["groom"]["manual"] or spec.get("ties") or not state["visible"]:
+            raise ValueError("Need an editable, visible loose style")
+        cam = meta["camera"]
+        R = np.asarray(cam["R"])
+        if R[2, 2] < np.cos(np.deg2rad(12)):
+            raise ValueError("Need a near-frontal reference")
+        # Match the fitted perspective distance. The physical crop includes
+        # the crown, with image translation, scale and roll removed by frame().
+        dist = cam["f_px"] / cam["sc"]
+        view = dict(yaw=float(np.degrees(np.arctan2(R[2, 0], R[2, 2]))),
+                    pitch=float(np.degrees(np.arcsin(R[2, 1]))), dist=dist,
+                    fov=float(np.degrees(2 * np.arctan(.19 / dist))), target=[0., .023, 0.])
+        self.ed.camera(**view, settle=1.)
+        image = cv2.imread(meta["front_photo"])
+        pts = ae.landmarks(image)
+        if pts is None:
+            raise ValueError("No reference face")
+        target = he.measure(ae.parse_face(image, pts), he.frame(pts))
+        fixed = None
+        paths = []
+
+        def apply(fields):
+            self.ed.apply("hair.set", values=fields)
+            self.ed.call("studio.wait_for_idle", timeout_ms=300000)
+
+        def observe(fields):
+            nonlocal fixed
+            if paths:
+                apply(fields)
+            name = f"groom_{len(paths):02}"
+            for attempt in range(3):
+                self.ed.camera(**view, settle=.6)
+                path = self.ed.capture(name, self.out / (name + ".png"))
+                im = cv2.imread(str(path))
+                detected = ae.landmarks(im)
+                if detected is None:
+                    continue
+                if fixed is None:
+                    fixed = detected
+                # Reject motion of the face relative to the frozen frame.
+                # Use inner facial features, never hair or face-outline points.
+                ids = [33, 263, 1, 61, 291]
+                drift = np.linalg.norm(detected[ids] - fixed[ids], axis=1)
+                if np.median(drift) <= .02 * np.linalg.norm(fixed[33] - fixed[263]):
+                    break
+            else:
+                raise ValueError("Native face moved during groom fitting")
+            paths.append(str(path))
+            return he.measure(ae.parse_face(im, fixed), he.frame(fixed))
+
+        selected = None
+        try:
+            report = he.fit(spec, observe, target, budget)
+            selected = report["fields"]
+        finally:
+            if paths:
+                apply(selected or {k: spec[k] for k in he.CONTROLS})
+        report.update(captures=paths, camera=view, target=he.serialise(target))
+        return report
+
     def fit_hair(self, sid, meta_file, meta, budget):
         hp = meta.get("hair_photo", {})
         photo = {"front": hp.get("front"), "sides": [hp[k] for k in ("left", "right") if k in hp]}
@@ -269,10 +336,69 @@ class Fitter:
         return rep
 
 
+def fit_cached_groom(args, out):
+    """Fit one existing photo head, keeping all generated assets outside its directory."""
+    import subprocess
+    import cc_testenv
+    import hair_envelope as he
+
+    meta_path = Path(args.hair_meta).resolve()
+    meta = json.loads(meta_path.read_text())
+    editor = Path(cc_testenv.editor_bin()).resolve()
+    cli = editor.with_name("hair_cli" + editor.suffix)
+    if not cli.is_file():
+        raise FileNotFoundError(f"Build the hair_cli target alongside the editor: {cli}")
+    if any((out / name).exists() for name in ("baseline", "candidate", "report.json")):
+        raise FileExistsError("Choose a fresh fit output directory")
+
+    def audit(folder):
+        result = folder / "audit.json"
+        subprocess.run([str(cli), "--head", meta["head_obj"], "--sdf-cache", str(HERE.parent / "cache/sdf"),
+                        "--audit-project", str(folder), "--audit-json", str(result)], check=True)
+        return json.loads(result.read_text())
+
+    extra = ["--from-photo-meta", str(meta_path), "--fbh-style", args.initial_style,
+             "--fbh-strands", str(args.strands)]
+    if args.allow_research_assets:
+        extra.append("--allow-research-assets")
+    ed = Editor(out / "editor", extra)
+    try:
+        ed.call("session.open", client="appearance", lock_input=True)
+        ed.apply("body.enable", on=False)
+        ed.call("studio.wait_for_idle", timeout_ms=300000)
+        base = out / "baseline"
+        if ed.call("studio.get_character_state")["state"]["hair"]["spec"]["name"] != args.initial_style:
+            raise ValueError("Photo adoption changed the requested initial style")
+        ed.call("studio.save_project", dir=str(base), timeout_ms=120000)
+        t0 = time.monotonic()
+        report = Fitter(ed, out).fit_front_envelope(meta, args.max_hair)
+        report["seconds"] = time.monotonic() - t0
+        report["project"] = str(base)
+        report["baseline_audit"] = audit(base)
+        if report["accepted"]:
+            candidate = out / "candidate"
+            ed.call("studio.save_project", dir=str(candidate), timeout_ms=120000)
+            report["candidate_audit"] = audit(candidate)
+            if he.safe_groom(report["baseline_audit"], report["candidate_audit"]):
+                report["project"] = str(candidate)
+            else:
+                report.update(accepted=False, selected=0, fields=report["history"][0]["fields"],
+                              rejection="Strand or attachment audit failed")
+        (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
+        print("Selected project", report["project"])
+        return 0
+    finally:
+        ed.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("sids", nargs="+")
+    ap.add_argument("sids", nargs="*")
+    ap.add_argument("--hair-meta", help="Refine a cached single frontal photo build (character_meta.json)")
+    ap.add_argument("--initial-style", help="Starting native loose hairstyle ID for --hair-meta")
+    ap.add_argument("--strands", type=int, default=24000, help="Strand budget for --hair-meta")
+    ap.add_argument("--allow-research-assets", action="store_true")
     ap.add_argument("--max-beard", type=int, default=6)
     ap.add_argument("--max-hair", type=int, default=16)
     ap.add_argument("--max-hair-colour", type=int, default=7)
@@ -280,6 +406,12 @@ def main():
     ap.add_argument("--lighting", default="Studio Key")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    if a.hair_meta:
+        if a.sids or not a.initial_style or a.no_fit or a.max_hair < 2 or a.strands < 1:
+            ap.error("--hair-meta needs --initial-style, positive strands and at least two trials, without subject IDs")
+        return fit_cached_groom(a, out.resolve())
+    if not a.sids:
+        ap.error("Provide subject IDs or --hair-meta")
     ed = Editor(out / "editor")
     allres = {}
     try:

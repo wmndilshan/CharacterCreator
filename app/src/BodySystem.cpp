@@ -1025,7 +1025,8 @@ void BodySystem::captureNeckBase(const FaceMeshData& mesh) {
         weld_.key = key;
         weld_.meshVerts = nv;
         weldMesh_ = &mesh;
-        prepareNeckWeld(P);
+        // attachments come from the unmorphed head, so they do not depend on the sculpt active at the rebuild
+        prepareNeckWeld(mesh.restPositions.size() == nv ? mesh.restPositions : P);
         weldDirty_ = false;
     }
     for (size_t k = 0; k < weld_.idx.size(); ++k) weld_.base[k] = P[weld_.idx[k]];
@@ -1151,12 +1152,17 @@ void BodySystem::prepareNeckWeld(const std::vector<glm::vec3>& P) {
     lastWeldMs = msSince(t0);
 }
 
+static constexpr float kCoverReach = 0.006f;   // a neck vertex this far below a garment can still surface through it
+static constexpr float kTuck = 0.003f;          // the neck goes this far below a garment that covers it
+static constexpr float kCoverFront = 0.025f;   // skin more than this in front of the cloth is left alone
+
 bool BodySystem::applyNeckWeld(FaceMeshData& mesh) {
     if (!ready_ || !enabled || weld_.idx.empty() || mesh.currentPositions.size() != weld_.meshVerts) return false;
     auto t0 = Clock::now();
     const glm::mat4 inv = glm::inverse(headWorld_);
     const auto& J = smpl_.joints;
     const float kOut = 0.0006f;   // the FLAME seam sits 0.6 mm outside the body surface
+    std::vector<glm::vec3> welded(weld_.idx.size());
     #pragma omp parallel for schedule(static)
     for (long k = 0; k < long(weld_.idx.size()); ++k) {
         const glm::vec3 s = weld_.base[size_t(k)] + headAlign_;
@@ -1182,9 +1188,16 @@ bool BodySystem::applyNeckWeld(FaceMeshData& mesh) {
             float sd = glm::dot(p - P, N);
             if (sd < kOut) p += N * ((kOut - sd) * weld_.pushW[size_t(k)]);
         }
-        const glm::vec4 local = inv * glm::vec4(p - headAlign_, 1.0f);
-        mesh.currentPositions[weld_.idx[size_t(k)]] = glm::vec3(local);
+        welded[size_t(k)] = p;
     }
+    if (weldNeck) {
+        for (glm::vec3& p : welded) p -= headAlign_;      // garments live in world space
+        tuckUnderCloth(welded);
+        for (glm::vec3& p : welded) p += headAlign_;
+    }
+    weldOut_.resize(welded.size());
+    for (size_t k = 0; k < welded.size(); ++k)
+        mesh.currentPositions[weld_.idx[k]] = weldOut_[k] = glm::vec3(inv * glm::vec4(welded[k] - headAlign_, 1.0f));
     lastWeldMs = msSince(t0);
     return true;
 }
@@ -1217,6 +1230,187 @@ void BodySystem::blendNeckWeldNormals(FaceMeshData& mesh) const {
     for (const auto& [gi, wi] : weld_.gpuIdxMap) {
         mesh.gpuVertices[gi].normal = mesh.currentNormals[weld_.idx[wi]];
     }
+}
+
+uint64_t BodySystem::garmentSetKey() const {
+    uint64_t key = zdskin::fnv1a(&weld_.key, sizeof(weld_.key));
+    for (size_t i = 0; i < garments_.size(); ++i) {
+        const BodyGarment& g = garments_[i];
+        if (!g.visible || g.procedural || g.fitPos.empty()) continue;      // fitPos: placed at least once
+        const size_t q[3] = {i, g.pos.size(), g.idx.size()};
+        key = zdskin::fnv1a(q, sizeof(q), key);
+    }
+    return key;
+}
+
+bool BodySystem::coverMoved(const std::vector<glm::vec3>& since, float limit) const {
+    if (coverKey_ != garmentSetKey() || since.size() != coverVerts_.size()) return true;
+    for (size_t k = 0; k < coverVerts_.size(); ++k) {   // the cloth settled or was dragged since
+        const std::vector<glm::vec3>& f = garments_[coverVerts_[k][0]].fitPos;
+        if (coverVerts_[k][1] >= f.size() || glm::distance(f[coverVerts_[k][1]] - posed_.T[12], since[k]) > limit) return true;
+    }
+    return false;
+}
+
+bool BodySystem::coverStale() const { return enabled && !weld_.idx.empty() && coverMoved(coverPos_, 0.00002f); }     // cloth at rest is exactly at rest
+
+// Neck vertices over, or just under, the cloth go below it. Every triangle close to a vertex pulls with a weight that fades with
+// its distance, so the result follows cloth and neck continuously and does not depend on earlier frames: an undone edit gives
+// the same neck again. The candidate list only saves searching the whole garment.
+void BodySystem::tuckUnderCloth(std::vector<glm::vec3>& p) {
+    constexpr float kMoved = 0.008f, kFar = kCoverFront, kBeside = 0.004f;
+    const glm::vec3 at = posed_.T[12];
+    bool search = candP_.size() != p.size() || coverMoved(candPos_, kMoved);
+    for (size_t k = 0; !search && k < p.size(); ++k) search = glm::distance(p[k] - at, candP_[k]) > kMoved;
+    auto measure = [](const glm::vec3& q, const glm::vec3& A, const glm::vec3& B, const glm::vec3& C, const glm::vec3& n, float& h) {
+        h = glm::dot(q - A, n);
+        const glm::vec3 f = q - n * h, bc = closestBary(f, A, B, C);
+        return glm::length(f - (bc.x * A + bc.y * B + bc.z * C));                  // distance beside the triangle
+    };
+    if (search) {
+        cand_.clear(); coverVerts_.clear(); candPos_.clear(); candP_.clear();
+        coverKey_ = garmentSetKey();
+        glm::vec3 lo(1e9f), hi(-1e9f);
+        for (const auto& q : p) { lo = glm::min(lo, q); hi = glm::max(hi, q); candP_.push_back(q - at); }
+        const float reach = kFar + 2.0f * kMoved, beside = kBeside + 2.0f * kMoved;
+        lo -= reach; hi += reach;
+        for (size_t gi = 0; gi < garments_.size(); ++gi) {
+            const BodyGarment& g = garments_[gi];
+            if (!g.visible || g.procedural || g.fitPos.empty() || g.fitPos.size() != g.pos.size()) continue;
+            std::vector<char> used(g.pos.size(), 0);
+            for (size_t t = 0; t + 2 < g.idx.size(); t += 3) {
+                const glm::vec3 &A = g.fitPos[g.idx[t]], &B = g.fitPos[g.idx[t + 1]], &C = g.fitPos[g.idx[t + 2]];
+                const glm::vec3 tl = glm::min(A, glm::min(B, C)), th = glm::max(A, glm::max(B, C));
+                if (glm::any(glm::lessThan(th, lo)) || glm::any(glm::greaterThan(tl, hi))) continue;
+                glm::vec3 n = glm::cross(B - A, C - A);
+                const float l = glm::length(n);
+                if (l < 1e-10f) continue;
+                n /= l;
+                bool near = false;
+                for (size_t k = 0; k < p.size(); ++k) {
+                    if (glm::any(glm::lessThan(th + reach, p[k])) || glm::any(glm::greaterThan(tl - reach, p[k]))) continue;
+                    float h;
+                    if (measure(p[k], A, B, C, n, h) > beside || h < -kCoverReach - 2.0f * kMoved || h > reach) continue;
+                    cand_.push_back({uint32_t(k), int(gi), uint32_t(t)});
+                    near = true;
+                }
+                for (int k = 0; near && k < 3; ++k) {
+                    const uint32_t v = g.idx[t + size_t(k)];
+                    if (used[v]) continue;
+                    used[v] = 1;
+                    coverVerts_.push_back({uint32_t(gi), v});
+                    candPos_.push_back(g.fitPos[v] - at);
+                }
+            }
+        }
+    }
+    coverPos_.resize(coverVerts_.size());
+    for (size_t k = 0; k < coverVerts_.size(); ++k) coverPos_[k] = garments_[coverVerts_[k][0]].fitPos[coverVerts_[k][1]] - at;
+    std::vector<glm::vec4> pull(p.size(), glm::vec4(0.0f));
+    std::vector<float> under(p.size(), 0.0f);          // 1 = inside the cloth's outline, 0 = kBeside or more past its hem
+    for (const NeckCover& c : cand_) {
+        const BodyGarment& g = garments_[size_t(c.garment)];
+        const glm::vec3 &A = g.fitPos[g.idx[c.tri]], &B = g.fitPos[g.idx[c.tri + 1]], &C = g.fitPos[g.idx[c.tri + 2]];
+        glm::vec3 n = glm::cross(B - A, C - A);        // fitPos, not pos: the neck itself pushes pos
+        const float l = glm::length(n);
+        if (l < 1e-10f) continue;
+        n /= l;
+        float h;
+        const float off = measure(p[c.slot], A, B, C, n, h);
+        if (off >= kBeside || h <= -kCoverReach || h >= kFar) continue;
+        const float d = 0.001f + std::abs(h) + off;
+        const float w = (1.0f - off / kBeside) * std::min(1.0f, (h + kCoverReach) / (kCoverReach - kTuck)) / (d * d * d * d);
+        const float fade = glm::clamp((kFar - h) / (0.4f * kFar), 0.0f, 1.0f);      // skin well in front of the cloth stays
+        under[c.slot] = std::max(under[c.slot], 1.0f - off / kBeside);
+        pull[c.slot] += glm::vec4(n * (std::max(0.0f, h + kTuck) * fade * w), w);
+    }
+    for (size_t k = 0; k < p.size(); ++k)
+        if (pull[k].w > 0.0f) p[k] -= glm::vec3(pull[k]) * (under[k] / pull[k].w);
+}
+
+void BodySystem::updateNeckClearance(const FaceMeshData& mesh) {
+    if (!ready_ || !enabled || weld_.idx.empty() || mesh.currentPositions.size() != weld_.meshVerts ||
+        mesh.currentNormals.size() != weld_.meshVerts) { neckP_.clear(); neckN_.clear(); return; }
+    const glm::mat3 R(headWorld_);
+    neckP_.resize(weld_.idx.size());
+    neckN_.resize(weld_.idx.size());
+    for (size_t k = 0; k < weld_.idx.size(); ++k) {
+        const uint32_t v = weld_.idx[k];
+        neckP_[k] = glm::vec3(headWorld_ * glm::vec4(mesh.currentPositions[v], 1.0f));      // world space, like garments
+        neckN_[k] = R * mesh.currentNormals[v];
+    }
+}
+
+bool BodySystem::refreshNeckClearance() {
+    bool moved = neckUsed_.size() != neckP_.size();
+    for (size_t k = 0; !moved && k < neckP_.size(); ++k) moved = glm::distance(neckP_[k], neckUsed_[k]) > 0.0003f;
+    bool any = false, waiting = false;
+    for (BodyGarment& g : garments_) {
+        const bool fresh = g.uploaded;      // placed this frame (motion, simulation): one frame old at most, settled later
+        g.uploaded = false;
+        if (!moved || !g.visible || g.procedural || g.fitPos.empty() || (g.neckNearKey == weld_.key && g.neckNear.empty())) continue;
+        if (fresh) { waiting = true; continue; }
+        const std::vector<glm::vec3> P = g.fitPos;
+        uploadGarment(g, P);
+        g.uploaded = false;
+        any = true;
+    }
+    if (moved && !waiting) neckUsed_ = neckP_;
+    return any || waiting;
+}
+
+void BodySystem::clearNeck(BodyGarment& g, std::vector<glm::vec3>& P) const {
+    if (neckP_.empty() || neckP_.size() != weld_.idx.size() || g.procedural) return;
+    if (g.neckNearKey != weld_.key) {
+        g.neckNearKey = weld_.key;
+        g.neckNear.clear();
+        glm::vec3 lo(1e9f), hi(-1e9f);
+        for (const auto& p : neckP_) { lo = glm::min(lo, p); hi = glm::max(hi, p); }
+        lo -= 0.03f; hi += 0.03f;
+        for (size_t i = 0; i < P.size(); ++i) {
+            const glm::vec3& p = P[i];
+            if (glm::any(glm::lessThan(p, lo)) || glm::any(glm::greaterThan(p, hi))) continue;
+            float d[3] = {1e9f, 1e9f, 1e9f};
+            std::array<uint32_t, 4> e{uint32_t(i), 0, 0, 0};
+            for (size_t k = 0; k < neckP_.size(); ++k) {
+                const glm::vec3 q = p - neckP_[k];
+                const float dd = glm::dot(q, q);
+                for (int s = 0; s < 3; ++s)
+                    if (dd < d[s]) {
+                        for (int r = 2; r > s; --r) { d[r] = d[r - 1]; e[size_t(r) + 1] = e[size_t(r)]; }
+                        d[s] = dd; e[size_t(s) + 1] = uint32_t(k);
+                        break;
+                    }
+            }
+            if (d[0] < 0.030f * 0.030f) g.neckNear.push_back(e);
+        }
+    }
+    const float gap = 0.0025f + 0.001f * float(std::max(0, g.layer));
+    for (const auto& e : g.neckNear) {
+        if (e[0] >= P.size()) continue;
+        glm::vec3& p = P[e[0]];
+        const glm::vec3 p0 = p;
+        for (int s = 1; s <= 3; ++s) {
+            const glm::vec3 d = p - neckP_[e[size_t(s)]];
+            const glm::vec3& n = neckN_[e[size_t(s)]];
+            const float h = glm::dot(d, n);
+            // only where the garment lies over this patch of skin: past the neck's lower edge there is nothing to clear
+            if (h >= gap || h < -0.020f || glm::length(d - h * n) > 0.012f) continue;
+            p += n * (gap - h);
+        }
+        const glm::vec3 move = p - p0;
+        const float l = glm::length(move);
+        if (l > 0.020f) p = p0 + move * (0.020f / l);
+    }
+}
+
+bool BodySystem::neckOverwritten(const FaceMeshData& mesh) const {
+    if (!ready_ || !enabled) return false;
+    if (mesh.currentPositions.size() != weld_.meshVerts) return true;
+    if (weldOut_.size() != weld_.idx.size()) return !weld_.idx.empty();
+    for (size_t k = 0; k < weldOut_.size(); ++k)
+        if (mesh.currentPositions[weld_.idx[k]] != weldOut_[k]) return true;
+    return false;
 }
 
 void BodySystem::restoreNeckBase(FaceMeshData& mesh) const {
@@ -2051,10 +2245,14 @@ void BodySystem::updateGarments() {
     lastGarmentMs = msSince(t0);
 }
 
-void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& P) {
-    const size_t nv = P.size();
+void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& fit) {
+    const size_t nv = fit.size();
     if (nv == 0 || g.vboDyn == 0) return;
-    g.pos = P;
+    g.fitPos = fit;
+    g.uploaded = true;
+    g.pos = fit;
+    clearNeck(g, g.pos);
+    const std::vector<glm::vec3>& P = g.pos;
     if (g.nrm.size() != nv) g.nrm.assign(nv, glm::vec3(0.0f));
     else std::fill(g.nrm.begin(), g.nrm.end(), glm::vec3(0.0f));
     for (size_t t = 0; t + 2 < g.idx.size(); t += 3) {

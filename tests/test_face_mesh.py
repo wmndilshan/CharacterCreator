@@ -10,14 +10,15 @@ the fold guard, morph + expression combinations, save and reload in a new proces
 -> artifacts/tests/face_mesh/<subject>/report.json + captures
 Usage: test_face_mesh.py [girl|face5]
 """
-import json, math, os, shutil, sys, time
+import json, re, math, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 import cc_testenv
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import BridgeError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SUBJ = sys.argv[1] if len(sys.argv) > 1 else "girl"
+SUBJ = sys.argv[1] if len(sys.argv) > 1 else "girl"   # a subject name, never a path (checked in main)
 OUT = os.path.join(ROOT, "artifacts/tests/face_mesh", SUBJ)
 checks, res = [], {}
 
@@ -38,8 +39,10 @@ def dist(a, b):
 
 
 def main():
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", SUBJ):
+        raise SystemExit(f"invalid subject name {SUBJ!r}")
+    safe_paths.reset_output_dir(OUT, "test_face_mesh", default=True)
+    os.makedirs(OUT, exist_ok=True)
     extra = [] if SUBJ == "girl" else ["--obj", cc_testenv.asset("heads/face5_ohp_head.obj")]
     p, b = launch(OUT, extra)
     b.s.settimeout(600)
@@ -227,7 +230,7 @@ def main():
         b.call("studio.save_project", dir=proj, timeout_ms=120000)
         b.call("session.close")
         p.terminate(); p.wait(30)
-        os.makedirs(OUT + "_reload", exist_ok=True)
+        os.makedirs(safe_paths.validate_output_dir(OUT + "_reload"), exist_ok=True)
         p, b = launch(OUT + "_reload", extra)
         b.s.settimeout(600)
         b.call("session.open", client="p20-face-mesh-reload", lock_input=True)

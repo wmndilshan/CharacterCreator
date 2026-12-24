@@ -10,6 +10,7 @@
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 import cc_testenv
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import BridgeError
 
@@ -33,7 +34,7 @@ def joint(b, name):
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(safe_paths.validate_output_dir(OUT), exist_ok=True)
     import shutil
     for f in ("ui_layout.json", "agent", "captures"):   # fresh layout (the splitter test persists its width) and task records
         q = os.path.join(OUT, f)

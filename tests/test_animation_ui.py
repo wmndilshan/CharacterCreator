@@ -90,12 +90,13 @@ def main():
         b.call("studio.capture_screenshot", name="graph_editor")
         # ---------------- NLA: push down, move strip, speed, repeats -> playback timing changes
         b.call("studio.click_control", selector={"label": "NLA", "panel": "FBAnimDock"})
+        b.call("studio.click_control", selector={"label": "Clips", "panel": "FBAnimDock"})
         b.call("studio.click_control", selector={"label": "Push Down", "panel": "FBAnimDock"})
         st = b.call("studio.get_timeline_state")["timeline"]
         check("Push Down created clip + strip and cleared the action", len(st.get("nla", {}).get("strips", [])) == 1 and not st["tracks"], st.get("nla", {}).get("strips"))
         v_strip0 = ev(1.5, ["face.smile"])["face.smile"]
         s0 = b.call("studio.find_control", selector={"label": "strip:0"})["control"]
-        k_px = px_per_s
+        k_px = (s0["rect"][2] - s0["rect"][0]) / (b.call("cmd.timeline", op="set_strip", strip=0)["end"] - st["nla"]["strips"][0]["start"])   # the lanes have their own scale
         b.call("studio.drag_control", selector={"id": s0["id"]}, dx=1.0 * k_px, dy=0, steps=12)
         st = b.call("studio.get_timeline_state")["timeline"]["nla"]["strips"][0]
         check("strip dragged to start ~1.0 s", abs(st["start"] - 1.0) < 0.05, st)
@@ -129,7 +130,7 @@ def main():
         nk = len(b.call("studio.get_timeline_state")["timeline"]["tracks"])
         b.call("studio.click_control", selector={"label": "Face", "panel": "FBWorkspaces"})
         b.call("studio.click_control", selector={"label": "Facial", "panel": "FBModifyDock", "role": "tab"})
-        b.call("studio.click_control", selector={"label": "FACS", "panel": "FBModifyDock", "role": "tab"})
+        b.call("studio.click_control", selector={"label": "Modify", "panel": "FBModifyDock", "role": "tab"})
         b.call("studio.set_value", selector={"label": "Brow Raise (AU1+2)"}, value=0.7)
         tracks = b.call("studio.get_timeline_state")["timeline"]["tracks"]
         br = next((t for t in tracks if t["id"] == "face.browRaise"), None)

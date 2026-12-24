@@ -21,7 +21,9 @@ uniform sampler2D uAlbedoTex;
 uniform int uHasTexture;
 uniform sampler2D uPoreNormalTex;
 uniform int uHasPoreNormal;
-uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scanned base head detail)
+uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scanned base head detail or layered identity normal)
+uniform sampler2D uFaceDetailExprTex; // layered full-expression tangent normal map (unit 12)
+uniform vec4 uFaceDetailParams;     // x: idStrength, y: exprWeight, z: hasLayeredExpr (0/1), w: legacyStrength
 uniform int uHasHeadNormal;
 uniform sampler2D uProvenanceTex;
 uniform int uHasProvenanceTex;
@@ -176,6 +178,21 @@ vec3 subunitColor(int id) {
     return vec3(0.70, 0.68, 0.65);               // Cranium / Facial Skin
 }
 
+vec3 evalHeadDetailNormal(vec2 uv) {
+    vec3 n0 = texture(uHeadNormalTex, uv).xyz * 2.0 - 1.0;
+    if (uFaceDetailParams.z > 0.5) {
+        vec2 s0 = n0.xy / max(n0.z, 0.20);
+        vec2 s = s0 * uFaceDetailParams.x;
+        if (uFaceDetailParams.y > 1e-4) {
+            vec3 n1 = texture(uFaceDetailExprTex, uv).xyz * 2.0 - 1.0;
+            vec2 s1 = n1.xy / max(n1.z, 0.20);
+            s += (s1 - s0) * uFaceDetailParams.y;
+        }
+        return normalize(vec3(s, 1.0));
+    }
+    return normalize(vec3(n0.xy * uFaceDetailParams.w, max(n0.z, 0.25)));
+}
+
 vec3 perturbNormalFromPoreMap(vec3 N, vec3 pos, vec2 uv, vec3 mapN, float strength) {
     // Scale meters -> millimeters to avoid GPU float underflow in cross/dot products
     vec3 dp1 = dFdx(pos) * 1000.0;
@@ -217,8 +234,8 @@ vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thickness
 // the whole side of the head the ear's red translucency: a vertical orange strip in rear/nape views (P4 X40).
 float earMaskUV(vec2 uv) {
     const float f = 0.012;
-    vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.262, 0.620) - f, vec2(0.262, 0.620) + f, uv));
-    vec2 l = smoothstep(vec2(0.730, 0.345) - f, vec2(0.730, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.885, 0.620) - f, vec2(0.885, 0.620) + f, uv));
+    vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.195, 0.620) - f, vec2(0.195, 0.620) + f, uv));
+    vec2 l = smoothstep(vec2(0.798, 0.345) - f, vec2(0.798, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.885, 0.620) - f, vec2(0.885, 0.620) + f, uv));
     return max(r.x * r.y, l.x * l.y);
 }
 
@@ -607,9 +624,9 @@ void main() {
             ao *= earAO;
         }
 
-        // a scanned base head's own detail normal map (pores, wrinkles, ear folds) at the mesh UVs
+        // a scanned base head's own detail normal map (pores, wrinkles, ear folds) or layered face detail at the mesh UVs
         if (uRenderMode != 10 && uHasHeadNormal == 1 && uMaterialId == 1) {
-            vec3 hn = texture(uHeadNormalTex, vTexCoord).xyz * 2.0 - 1.0;
+            vec3 hn = evalHeadDetailNormal(vTexCoord);
             N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, hn, 1.0);
         }
         // Apply seamless pore detail normal across external facial/nasal skin AND 3D-scaled pore detail on Material_EarSkin!

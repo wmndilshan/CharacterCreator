@@ -90,6 +90,7 @@ add_executable(character_creator
     src/Mesh.cpp
     src/MeshLoader.cpp
     src/Texture.cpp
+    src/FaceDetail.cpp
     src/AnatomyController.cpp
     src/ExportManager.cpp
     src/HairRenderer.cpp
@@ -101,6 +102,8 @@ add_executable(character_creator
     src/BodySystem.cpp
     src/BodyMotion.cpp
     src/Timeline.cpp
+    src/MotionLibrary.cpp
+    src/FaceMuscles.cpp
     src/TimelineChannels.cpp
     src/GltfExporter.cpp
     src/GarmentEngine.cpp
@@ -220,6 +223,16 @@ if(CC_BUILD_TESTS)
     add_test(NAME timeline_math COMMAND timeline_math_test)
     set_tests_properties(timeline_math PROPERTIES LABELS "unit")
 
+    # photo dialog result text: profile decisions, reasons, inputs, refusals, malformed metadata (photo_status.hpp)
+    add_executable(photo_status_test "${CC_ROOT}/tests/native/photo_status_test.cpp")
+    target_include_directories(photo_status_test PRIVATE include "${CC_THIRD_PARTY}/nlohmann" "${CC_THIRD_PARTY}")
+    cc_target_platform_defs(photo_status_test)
+    if(MINGW)
+        target_link_options(photo_status_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME photo_status COMMAND photo_status_test)
+    set_tests_properties(photo_status PROPERTIES LABELS "unit")
+
     # platform layer: project-root discovery, asset overlay resolution, process launch, bridge transport round trip
     add_executable(platform_test "${CC_ROOT}/tests/native/platform_test.cpp")
     target_link_libraries(platform_test PRIVATE cc_automation cc_platform)
@@ -279,6 +292,18 @@ if(CC_BUILD_TESTS)
     add_test(NAME render_features COMMAND render_features_test)
     set_tests_properties(render_features PROPERTIES LABELS "unit" TIMEOUT 120)
 
+    # photographed hair map: decoding, sampling, strength, saved with the style
+    add_executable(photo_hair_test "${CC_ROOT}/tests/native/photo_hair_test.cpp")
+    target_include_directories(photo_hair_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(photo_hair_test PRIVATE cc::glm)
+    target_compile_options(photo_hair_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(photo_hair_test)
+    if(MINGW)
+        target_link_options(photo_hair_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME photo_hair COMMAND photo_hair_test)
+    set_tests_properties(photo_hair PROPERTIES LABELS "unit")
+
     # groom expression language: grammar, functions, context variables, determinism, errors, limits
     add_executable(groom_expr_test "${CC_ROOT}/tests/native/groom_expr_test.cpp")
     target_include_directories(groom_expr_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
@@ -300,4 +325,23 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME perf_profiler COMMAND perf_profiler_test)
     set_tests_properties(perf_profiler PROPERTIES LABELS "unit")
+
+    add_executable(face_detail_test "${CC_ROOT}/tests/native/face_detail_test.cpp" src/FaceDetail.cpp src/Texture.cpp src/StbImageWrite.cpp)
+    target_include_directories(face_detail_test PRIVATE include "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/stb")
+    target_link_libraries(face_detail_test PRIVATE cc::glew OpenGL::GL)
+    cc_target_warnings(face_detail_test)
+    cc_target_platform_defs(face_detail_test)
+    if(MINGW)
+        target_link_options(face_detail_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME face_detail COMMAND face_detail_test)
+    set_tests_properties(face_detail PROPERTIES LABELS "unit" TIMEOUT 60)
+
+    add_executable(photo_expression_test "${CC_ROOT}/tests/native/photo_expression_test.cpp" src/AnatomyController.cpp src/Mesh.cpp)
+    target_include_directories(photo_expression_test PRIVATE include "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(photo_expression_test PRIVATE cc_perf cc::glew cc::glm OpenGL::GL Threads::Threads)
+    cc_link_openmp(photo_expression_test)
+    cc_target_platform_defs(photo_expression_test)
+    add_test(NAME photo_expression COMMAND photo_expression_test)
+    set_tests_properties(photo_expression PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()

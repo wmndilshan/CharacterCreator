@@ -521,14 +521,53 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
         else if (g.spec.name == "bob_bangs") vb = 4200;  // P13: trim bangs/helmet overdraw while preserving lock silhouettes
         const size_t vbudget = size_t(lbEnv >= 0.0f ? lbEnv : float(vb));
         const float keep = (g.spec.curlPattern >= 2.6f) ? 0.5f : 0.25f;
-        std::vector<std::pair<float, uint32_t>> ord;
+        std::vector<std::pair<float, uint32_t>> ord, ordAll;
         ord.reserve(nStr);
+        ordAll.reserve(nStr);
+        const bool haveScalpSd = !g.scalpPos.empty() && g.scalpPos.size() == g.scalpSd.size();
+        const float sdCell = 0.008f;
+        auto sdKey = [](const glm::ivec3& c) -> int64_t {
+            return (int64_t(c.x) * 73856093LL) ^ (int64_t(c.y) * 19349663LL) ^ (int64_t(c.z) * 83492791LL);
+        };
+        std::unordered_map<int64_t, std::vector<uint32_t>> sdGrid;
+        if (haveScalpSd) {
+            for (uint32_t vi = 0; vi < uint32_t(g.scalpPos.size()); ++vi) {
+                sdGrid[sdKey(glm::ivec3(glm::floor(g.scalpPos[vi] / sdCell)))].push_back(vi);
+            }
+        }
+        auto queryScalpSd = [&](const glm::vec3& pt, float& outD2) -> float {
+            const glm::ivec3 cc = glm::ivec3(glm::floor(pt / sdCell));
+            float bestD2 = 1e9f;
+            float nearestSd = 1e9f;
+            for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                auto it = sdGrid.find(sdKey(cc + glm::ivec3(dx, dy, dz)));
+                if (it == sdGrid.end()) continue;
+                for (uint32_t vi : it->second) {
+                    const glm::vec3 d = g.scalpPos[vi] - pt;
+                    const float d2 = glm::dot(d, d);
+                    if (d2 < bestD2) { bestD2 = d2; nearestSd = g.scalpSd[vi]; }
+                }
+            }
+            outD2 = bestD2;
+            return nearestSd;
+        };
         for (size_t s2 = 0; s2 < nStr; ++s2) {
             if (g.strandVellus[s2] || g.strandCount[s2] < 6) continue;
             if (s2 < g.strandFace.size() && g.strandFace[s2]) continue;   // brows / lashes: no wide lock ribbons
             uint32_t h = uint32_t(s2) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
-            ord.push_back({float(h & 0xffffffu), uint32_t(s2)});
+            std::pair<float, uint32_t> entry{float(h & 0xffffffu), uint32_t(s2)};
+            ordAll.push_back(entry);
+            if (haveScalpSd) {
+                float rootD2 = 1e9f, tipD2 = 1e9f;
+                const uint32_t f0 = g.strandFirst[s2];
+                const float rootSd = queryScalpSd(g.pos[f0], rootD2);
+                const float tipSd = queryScalpSd(g.pos[f0 + g.strandCount[s2] - 1], tipD2);
+                // Keep wide background ribbons off the 0..6 mm hairline rim and off bare facial/temple skin.
+                if (rootSd < 0.006f || (tipD2 < 0.012f * 0.012f && tipSd < 0.002f)) continue;
+            }
+            ord.push_back(entry);
         }
+        if (ord.empty()) ord.swap(ordAll);
         std::sort(ord.begin(), ord.end());
         std::vector<uint32_t> lk;
         size_t verts = 0;

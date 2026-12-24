@@ -6,10 +6,23 @@ cmake-build-*/
 *.a
 *.so
 compile_commands.json
+CMakeUserPresets.json
+.cache/
+*.exe
+*.dll
+*.dylib
+*.lib
+*.pdb
+*.exp
+*.ilk
 
 # ---------------------------------------------------------------- runtime output / caches
 artifacts/
 cache/
+exports/
+projects/
+*.ccproj/
+tmp/
 imgui.ini
 *.log
 # crash dumps (files only; core/ is source)
@@ -21,10 +34,15 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
 
 # ---------------------------------------------------------------- Node (AI agent)
 agent/node_modules/
 agent/dist/
+agent/*.tsbuildinfo
+npm-debug.log*
 
 # ---------------------------------------------------------------- secrets / local settings
 .env
@@ -35,17 +53,22 @@ agent/dist/
 # ---------------------------------------------------------------- editors / OS
 .vscode/
 .idea/
+.vs/
 *.swp
+*~
 .DS_Store
+Thumbs.db
+Desktop.ini
 
 # ---------------------------------------------------------------- assets
 # Fail closed: character assets are NOT redistributable (FLAME / SMPL derivatives, scanned heads, photo-derived
-# textures, model weights). Only fonts, the example subject registry and the per-folder READMEs (how to obtain each
+# textures, model weights). Only fonts, our own line-art icons, the example subject registry and the per-folder READMEs (how to obtain each
 # asset) are tracked. See assets/README.md.
 assets/**
 !assets/**/
 !assets/**/README.md
 !assets/fonts/**
+!assets/ui/hair_icons/*.png
 !assets/subjects.example.json
 # downloaded third-party checkouts keep their own READMEs out of this repository
 assets/external/**/README.md

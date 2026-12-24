@@ -135,8 +135,10 @@
         }
         nlohmann::json fx = nlohmann::json::array();
         for (float v : exprParams.facs) fx.push_back(v);
-        st["expr"] = {{"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight}, {"browRaise", exprParams.browRaise},
-                      {"browAsym", exprParams.browAsym}, {"blink", exprParams.eyelidBlink}, {"jaw", exprParams.jawAngleDeg},
+        st["expr"] = {{"preset", int(exprParams.preset)}, {"photoFlameWeight", exprParams.photoFlameWeight},
+                      {"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight}, {"browRaise", exprParams.browRaise},
+                      {"browAsym", exprParams.browAsym}, {"blink", exprParams.eyelidBlink}, {"blinkL", exprParams.eyelidBlinkL},
+                      {"blinkR", exprParams.eyelidBlinkR}, {"jaw", exprParams.jawAngleDeg},
                       {"eyeYaw", exprParams.eyeYawDeg}, {"eyePitch", exprParams.eyePitchDeg}, {"speech", exprParams.speechWeight},
                       {"purse", exprParams.lipPurseWeight}, {"facs", fx}};
         const auto& sc = exprParams.sculpt;
@@ -161,9 +163,11 @@
         }
         const auto& sg = gResearch.skinGrade;
         st["skin"] = {{"melaninShift", sg.melaninShift}, {"brightness", sg.brightness}, {"roughnessScale", sg.roughnessScale},
-                      {"hemoglobinWarmth", sg.hemoglobinWarmth}};
+                      {"hemoglobinWarmth", sg.hemoglobinWarmth}, {"atlasPreset", sg.skinAtlasPreset},
+                      {"atlasOverride", gResearch.skinAtlasOverride}};
         if (gFBH) {
             nlohmann::json hs = gFBH->spec;
+            hs["photoHair"] = gFBH->spec.photoHair.empty() ? "" : "measured";   // ~40 kB of map text nobody reads here
             st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
                           {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"},
                           {"visible", istate.showHair},
@@ -191,7 +195,21 @@
         {
             std::lock_guard<std::mutex> plk(photoWorker.mtx);
             st["photo"] = {{"busy", photoWorker.running || photoWorker.completed}, {"head", gHeadObjPath},
-                           {"head_vertices", meshData.restPositions.size()}};
+                           {"head_vertices", meshData.restPositions.size()},
+                           {"last_inputs", {{"front", photoWorker.inFront}, {"left", photoWorker.inLeft},
+                                            {"right", photoWorker.inRight}, {"source", photoWorker.source}}}};
+        }
+        if (ccUiForDump) {   // what the photo dialog shows and where it drew it (clipping / overlap checks in tests)
+            const auto& u = *ccUiForDump;
+            const auto& l = u.photoDialogLayout;
+            auto r4 = [](const float* r) { return nlohmann::json::array({r[0], r[1], r[2], r[3]}); };
+            st["photo"]["status"] = {{"headline", u.photoStatusMsg}, {"detail", u.photoStatusDetail}, {"full", u.photoStatusFull},
+                                     {"error", u.photoStatusError}};
+            st["photo"]["fields"] = {{"front", u.photoFrontPath}, {"left", u.photoLeftPath}, {"right", u.photoRightPath}, {"back", u.photoBackPath}};
+            st["photo"]["dialog"] = {{"open", u.showPhotoModal}, {"drawn", l.drawn}, {"window", r4(l.win)}, {"headline", r4(l.headline)},
+                                     {"detail", r4(l.detail)}, {"generate", r4(l.generate)}, {"window_scroll_max_y", l.winScrollMaxY},
+                                     {"detail_scroll_max_y", l.detailScrollMaxY}, {"detail_content_h", l.detailContentH},
+                                     {"detail_lines", l.detailLines}};
         }
         st["previews"] = {{"pending", gPreviewStatus.pending}, {"hair_pending", gPreviewStatus.hairPending},
                           {"rendered", gPreviewStatus.rendered}, {"disk_hits", gPreviewStatus.diskHits},
@@ -508,6 +526,12 @@
     ccUi.showRefineFace = cfg.uiRefineFace;
     ccUi.showFaceHandles = cfg.uiFaceHandles;
     if (cfg.uiExprTab) ccUi.editFacialSubTab = 2;
+    if (!startupPhotoMetaPath.empty()) {   // --from-photo-meta: the dialog describes the loaded build (not opened)
+        const cc::PhotoResultView pv = cc::describePhotoResult(readPhotoMeta(startupPhotoMetaPath), cc::PhotoInputs{"", "", "", "loaded"});
+        ccUi.photoStatusMsg = pv.ok ? pv.headline : std::string();
+        ccUi.photoStatusDetail = pv.ok ? pv.detail : std::vector<std::string>{};
+        ccUi.photoStatusFull = pv.ok ? pv.fullText : std::string();
+    }
     if (photoPreview.valid) {
         std::snprintf(ccUi.photoFrontPath, sizeof(ccUi.photoFrontPath), "%s", photoPreview.frontPhoto.c_str());
         ccUi.refinePhotoTex = photoPreview.tex ? photoPreview.tex->id() : 0u;
@@ -1345,7 +1369,9 @@
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
                 ccCtx.brow = &gResearch.browParams;
+                syncShavenSkin(meshData);
                 ccCtx.beard = &gResearch.beardParams;
+                ccCtx.beardPhoto = gResearch.hasBeardPhoto ? &gResearch.beardPhoto : nullptr;
                 ccCtx.browRenderer = &browRenderer;
                 ccCtx.skinBuilder = &skinBuilder;
                 ccCtx.eyeBuilder = &eyeBuilder;
@@ -1481,8 +1507,9 @@
                             {"lipPurseWeight", exprParams.lipPurseWeight}, {"speechWeight", exprParams.speechWeight},
                             {"jawAngleDeg", exprParams.jawAngleDeg}, {"eyeYawDeg", exprParams.eyeYawDeg},
                             {"eyePitchDeg", exprParams.eyePitchDeg}, {"eyelidBlink", exprParams.eyelidBlink},
+                            {"eyelidBlinkL", exprParams.eyelidBlinkL}, {"eyelidBlinkR", exprParams.eyelidBlinkR},
                             {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
-                            {"squintWeight", exprParams.squintWeight},
+                            {"squintWeight", exprParams.squintWeight}, {"photoFlameWeight", exprParams.photoFlameWeight},
                             {"au", {exprParams.au[0], exprParams.au[1], exprParams.au[2], exprParams.au[3], exprParams.au[4], exprParams.au[5]}}
                         }},
                         {"skin", {
@@ -1572,7 +1599,8 @@
                     {   // facial expression state (FACS, smile, brows, blink, gaze, jaw, visemes)
                         nlohmann::json fx = nlohmann::json::array();
                         for (float v : exprParams.facs) fx.push_back(v);
-                        app["expr_state"] = {{"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight},
+                        app["expr_state"] = {{"preset", int(exprParams.preset)}, {"photoFlameWeight", exprParams.photoFlameWeight},
+                                             {"smile", exprParams.smileWeight}, {"openSmile", exprParams.openSmileWeight},
                                              {"purse", exprParams.lipPurseWeight}, {"speech", exprParams.speechWeight},
                                              {"jaw", exprParams.jawAngleDeg}, {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
                                              {"squint", exprParams.squintWeight}, {"blink", exprParams.eyelidBlink}, {"blinkL", exprParams.eyelidBlinkL},
@@ -1584,6 +1612,12 @@
                         std::string pm = savePhotoHeadCopy(ccUi.bundleDir);
                         if (!pm.empty()) app["photo_head_meta"] = pm;
                     }
+                    app["face_detail"] = {
+                        {"mode", int(gFaceDetail.mode)},
+                        {"strength", gFaceDetail.strength},
+                        {"expression_override", gFaceDetail.expressionOverride},
+                        {"bundle_dir", gFaceDetail.bundleDir}
+                    };
                     gFBH->status = (hExp.success && gFBH->saveBundle(ccUi.bundleDir, app, e, cfg.commercialExport))
                                  ? std::string("Saved ") + ccUi.bundleDir : "Save failed: " + e;
                 };
@@ -1603,6 +1637,11 @@
                         gFBH->status = "Reload refused: " + e;
                         return;
                     }
+                    auto restorePreset = [](const nlohmann::json& j, fb::ExpressionPreset fallback) {
+                        const int p = j.value("preset", int(fallback));
+                        return p >= int(fb::ExpressionPreset::Neutral) && p <= int(fb::ExpressionPreset::PhotoMatchFLAME)
+                             ? static_cast<fb::ExpressionPreset>(p) : fallback;
+                    };
                     applyLightingPreset(app.value("light_preset", light.presetIdx), light);
                     if (gBody && app.contains("body")) gBody->fromJson(app["body"].dump());
                     if (gGarmentEngine && app.contains("garment_document")) {
@@ -1612,9 +1651,12 @@
                             gGarmentEngine->requestFit("project loaded", "final");
                         } else gFBH->status = "Garment document refused: " + ge;
                     }
+                    timeline.forgetRest();
                     if (app.contains("timeline")) timeline.fromJson(app["timeline"].dump());
                     if (app.contains("expr_state")) {
                         const auto& e = app["expr_state"];
+                        exprParams.preset = restorePreset(e, exprParams.preset);
+                        exprParams.photoFlameWeight = std::clamp(e.value("photoFlameWeight", exprParams.photoFlameWeight), 0.0f, 1.0f);
                         exprParams.smileWeight = e.value("smile", 0.0f); exprParams.openSmileWeight = e.value("openSmile", 0.0f);
                         exprParams.lipPurseWeight = e.value("purse", 0.0f); exprParams.speechWeight = e.value("speech", 0.0f);
                         exprParams.jawAngleDeg = e.value("jaw", 0.0f); exprParams.browRaise = e.value("browRaise", 0.0f);
@@ -1623,6 +1665,20 @@
                         exprParams.eyelidBlinkR = e.value("blinkR", 0.0f); exprParams.eyeYawDeg = e.value("eyeYaw", 0.0f);
                         exprParams.eyePitchDeg = e.value("eyePitch", 0.0f);
                         if (e.contains("facs") && e["facs"].size() == 20) for (int k = 0; k < 20; ++k) exprParams.facs[k] = e["facs"][size_t(k)];
+                    }
+                    if (app.contains("face_detail") && app["face_detail"].is_object()) {
+                        const auto& fd = app["face_detail"];
+                        const std::string savedDir = fd.value("bundle_dir", std::string());
+                        if (!gFaceDetail.valid() && !savedDir.empty() && fs::exists(savedDir)) {
+                            gFaceDetail.loadFromDir(savedDir, gHeadObjPath);
+                        }
+                        const int dm = fd.value("mode", int(gFaceDetail.mode));
+                        if (dm >= int(fb::FaceDetailMode::Disabled) && dm <= int(fb::FaceDetailMode::Combined))
+                            gFaceDetail.mode = static_cast<fb::FaceDetailMode>(dm);
+                        gFaceDetail.strength = std::clamp(fd.value("strength", gFaceDetail.strength), 0.0f, 1.0f);
+                        gFaceDetail.expressionOverride = fd.value("expression_override", gFaceDetail.expressionOverride);
+                        if (gFaceDetail.expressionOverride >= 0.0f)
+                            gFaceDetail.expressionOverride = std::clamp(gFaceDetail.expressionOverride, 0.0f, 1.0f);
                     }
                     int ap = app.value("skin_atlas_preset", gResearch.skinGrade.skinAtlasPreset);
                     std::string customAt = app.value("skin_atlas_override", std::string());
@@ -1795,7 +1851,7 @@
                     }
                     if (app.contains("expr")) {
                         const auto& ex = app["expr"];
-                        exprParams.preset = static_cast<fb::ExpressionPreset>(ex.value("preset", int(exprParams.preset)));
+                        exprParams.preset = restorePreset(ex, exprParams.preset);
                         exprParams.smileWeight = ex.value("smileWeight", exprParams.smileWeight);
                         exprParams.openSmileWeight = ex.value("openSmileWeight", exprParams.openSmileWeight);
                         exprParams.lipPurseWeight = ex.value("lipPurseWeight", exprParams.lipPurseWeight);
@@ -1804,9 +1860,12 @@
                         exprParams.eyeYawDeg = ex.value("eyeYawDeg", exprParams.eyeYawDeg);
                         exprParams.eyePitchDeg = ex.value("eyePitchDeg", exprParams.eyePitchDeg);
                         exprParams.eyelidBlink = ex.value("eyelidBlink", exprParams.eyelidBlink);
+                        exprParams.eyelidBlinkL = ex.value("eyelidBlinkL", exprParams.eyelidBlinkL);
+                        exprParams.eyelidBlinkR = ex.value("eyelidBlinkR", exprParams.eyelidBlinkR);
                         exprParams.browRaise = ex.value("browRaise", exprParams.browRaise);
                         exprParams.browAsym = ex.value("browAsym", exprParams.browAsym);
                         exprParams.squintWeight = ex.value("squintWeight", exprParams.squintWeight);
+                        exprParams.photoFlameWeight = std::clamp(ex.value("photoFlameWeight", exprParams.photoFlameWeight), 0.0f, 1.0f);
                         if (ex.contains("au") && ex["au"].is_array() && ex["au"].size() == 6) {
                             for (int k = 0; k < 6; ++k) exprParams.au[k] = ex["au"][k].get<float>();
                         }
@@ -1878,21 +1937,31 @@
                     photoWorker.detectOnly = false;
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
+                    photoWorker.profileMsg.clear();
+                    photoWorker.inFront = fPath; photoWorker.inLeft = lPath; photoWorker.inRight = rPath;
+                    photoWorker.source = photoNextSource.empty() ? std::string("dialog") : photoNextSource;
+                    photoNextSource = "dialog";
                     ccUi.photoBusy = true;
+                    ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                     ccUi.photoStatusMsg = lmkJsonPath.empty()
                         ? "Reconstructing 3D head & UV skin from photo..."
                         : "Refitting 3D head & UV skin to refined landmarks...";
                     const std::string gStr = (gMode == 1) ? "female" : ((gMode == 2) ? "male" : "auto");
-                    const std::string outD = (finalRoot / "artifacts/photo_builds/studio_photo").string();
-                    photoWorker.worker = std::thread([&, fPath, lPath, rPath, gStr, outD, lmkJsonPath]() {
+                    // CC_PHOTO_BUILD_DIR (tests only): build somewhere else than the shared studio_photo folder, which
+                    // holds the user's last photo character
+                    const char* outEnv = std::getenv("CC_PHOTO_BUILD_DIR");
+                    const std::string outD = (outEnv && *outEnv) ? std::string(outEnv)
+                                                                 : (finalRoot / "artifacts/photo_builds/studio_photo").string();
+                    photoWorker.worker = std::thread([&, fPath, lPath, rPath, gStr, outD, lmkJsonPath, bPath = std::string(ccUi.photoBackPath)]() {
                         std::string metaOut;
-                        bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut);
+                        bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut, bPath);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
                         photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
-                        if (!ok) photoWorker.errMsg = "No face detected or photo build failed";
+                        if (!ok) photoWorker.errMsg = photoMetaError(metaOut, "No face detected or photo build failed");
+                        else photoWorker.profileMsg = photoMetaProfiles(metaOut);
                     });
                 };
                 ccAct.launchPhotoTo3D = [&](const std::string& fPath, const std::string& lPath, const std::string& rPath, int gMode) {
@@ -1908,6 +1977,7 @@
                     photoWorker.ok = false;
                     photoWorker.errMsg.clear();
                     ccUi.photoBusy = true;
+                    ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                     ccUi.photoStatusMsg = "Detecting 68 facial landmarks...";
                     const std::string outD = (finalRoot / "artifacts/photo_builds/studio_detect").string();
                     photoWorker.worker = std::thread([&, fPath, outD]() {
@@ -1918,7 +1988,7 @@
                         photoWorker.completed = true; photoWorker.finished = true;
                         photoWorker.ok = ok;
                         photoWorker.metaPath = metaOut;
-                        if (!ok) photoWorker.errMsg = "Could not detect face landmarks";
+                        if (!ok) photoWorker.errMsg = photoMetaError(metaOut, "Could not detect face landmarks");
                     });
                 };
                 ccAct.applyHairSpec = [&](const fbh::StyleSpec& sp) {
@@ -1998,7 +2068,8 @@
                     bool loadNow = false;
                     bool detectOnlyNow = false;
                     bool okNow = false;
-                    std::string metaNow, errNow;
+                    std::string metaNow, errNow, profNow;
+                    cc::PhotoInputs inNow;
                     {
                         std::lock_guard<std::mutex> lk(photoWorker.mtx);
                         if (photoWorker.completed) {
@@ -2008,6 +2079,8 @@
                             okNow = photoWorker.ok;
                             metaNow = photoWorker.metaPath;
                             errNow = photoWorker.errMsg;
+                            profNow = photoWorker.profileMsg;
+                            inNow = cc::PhotoInputs{photoWorker.inFront, photoWorker.inLeft, photoWorker.inRight, photoWorker.source};
                         }
                     }
                     if (loadNow) {
@@ -2039,12 +2112,38 @@
                             }
                         } else if (okNow && loadPhotoMetaResult(metaNow)) {
                             syncUiPhotoFields();
-                            ccUi.showPhotoModal = false;
-                            ccUi.photoStatusMsg = "3D Human built from photo!";
-                            std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "Built 3D human from photo");
+                            // with side profiles the dialog stays (or opens): a one-line headline plus a details box with
+                            // each profile's decision, reason, the geometry source and the inputs (photo_status.hpp);
+                            // front-only builds close it as before
+                            const cc::PhotoResultView pv = cc::describePhotoResult(readPhotoMeta(metaNow), inNow);
+                            // the profile slots show what this build used, like the front slot does, so "Generate" repeats
+                            // it; a path the user already typed is never replaced
+                            if (ccUi.photoLeftPath[0] == '\0' && !inNow.left.empty())
+                                std::snprintf(ccUi.photoLeftPath, sizeof(ccUi.photoLeftPath), "%s", inNow.left.c_str());
+                            if (ccUi.photoRightPath[0] == '\0' && !inNow.right.empty())
+                                std::snprintf(ccUi.photoRightPath, sizeof(ccUi.photoRightPath), "%s", inNow.right.c_str());
+                            ccUi.showPhotoModal = pv.hasProfiles;
+                            ccUi.photoStatusMsg = pv.headline;
+                            ccUi.photoStatusDetail = pv.detail;
+                            ccUi.photoStatusFull = pv.fullText;
+                            ccUi.photoStatusError = false;
+                            ccUi.photoModalRefit = 3;
+                            std::snprintf(ccUi.toastText, sizeof(ccUi.toastText), "%s",
+                                          pv.profileDropped ? "Built 3D human from photo - a side profile was left out"
+                                                            : "Built 3D human from photo");
                             ccUi.toastTimer = 3.0f;
                         } else {
-                            ccUi.photoStatusMsg = errNow.empty() ? "Photo reconstruction failed" : errNow;
+                            nlohmann::json em = readPhotoMeta(metaNow);
+                            if (!em.is_object()) em = nlohmann::json::object();
+                            if (!em.contains("error") || !em["error"].is_string() || em["error"].get<std::string>().empty())
+                                em["error"] = errNow.empty() ? std::string("Photo reconstruction failed") : errNow;
+                            em["ok"] = false;
+                            const cc::PhotoResultView pv = cc::describePhotoResult(em, inNow);
+                            ccUi.photoStatusMsg = pv.headline;
+                            ccUi.photoStatusDetail = pv.detail;
+                            ccUi.photoStatusFull = pv.fullText;
+                            ccUi.photoStatusError = true;
+                            ccUi.photoModalRefit = 3;
                         }
                     }
                     if (istate.hasDroppedPath) {
@@ -2058,6 +2157,7 @@
                             std::snprintf(ccUi.photoFrontPath, sizeof(ccUi.photoFrontPath), "%s", istate.droppedPath.c_str());
                             ccUi.showPhotoModal = true;
                             ccUi.photoStatusMsg = "Photo loaded - click Generate 3D Human";
+                            ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
                         }
                     }
                 }
@@ -2445,7 +2545,10 @@
                     if (!controller.hasAUComponents()) ImGui::TextDisabled("Rig has no AU components");
                     if (ImGui::Button("Neutral##n16")) { controller.applyPreset(fb::ExpressionPreset::Neutral, exprParams); ch = true; }
                     ImGui::SameLine();
-                    if (ImGui::Button("Photo match")) { controller.applyPreset(fb::ExpressionPreset::PhotoMatchN15, exprParams); ch = true; }
+                    if (ImGui::Button(controller.hasPhotoFlameExpression() ? "Photo match (FLAME)" : "Photo match")) {
+                        controller.applyPreset(controller.hasPhotoFlameExpression() ? fb::ExpressionPreset::PhotoMatchFLAME : fb::ExpressionPreset::PhotoMatchN15, exprParams);
+                        ch = true;
+                    }
                     ImGui::SameLine();
                     if (ImGui::Button("N1.4 fit (old rig)")) { controller.applyPreset(fb::ExpressionPreset::PhotoMatchN14, exprParams); ch = true; }
                     ch |= ImGui::Checkbox("N1.6 C^1 Safety Envelope", &exprParams.useSafetyEnvelope);

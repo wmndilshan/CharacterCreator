@@ -106,7 +106,8 @@ enum class ExpressionPreset {
     Skeptical,
     Wink,
     Kiss,
-    Thinking
+    Thinking,
+    PhotoMatchFLAME     // exact fitted FLAME expression delta transferred into studio-head space
 };
 
 struct ExpressionParams {
@@ -133,6 +134,7 @@ struct ExpressionParams {
     float browAsym = 0.0f;         // [-1, +1] left vs right brow asymmetry
     float squintWeight = 0.0f;     // [0, 1] orbicularis oculi squint / AU7
     float identityBlend = 1.0f;    // N1.4: 0 = inherited N1.3 identity, 1 = refined N1.4 identity
+    float photoFlameWeight = 0.0f; // exact transferred photo expression; zero in every neutral/general animation pose
     // ---- N1.5 action-unit smile rig (FLAME expression space, see docs/phase_n15_natural_smile_model.md) ----
     // index order: AU12_L, AU12_R, AU6_L, AU6_R, AU10, AU25
     float au[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -190,6 +192,8 @@ public:
     bool hasIdentityDelta() const { return hasIdentityDelta_; }
     float identityMaxDeltaMm() const { return identityMaxDeltaMm_; }
     bool hasPhotoExpression() const { return hasPhotoExpr_; }
+    bool hasPhotoFlameExpression() const { return hasPhotoFlame_; }
+    const ExpressionParams& lastEvaluatedExpr() const { return lastEvaluatedExpr_; }
     bool hasConfidence() const { return !identityConfidence_.empty(); }
     // mode 0: clear, 1: |identity delta| in mm, 2: evidence confidence [0,1]
     void fillResearchScalar(FaceMeshData& meshData, int mode) const;
@@ -270,6 +274,7 @@ private:
     RigDeltaField speechDelta_;
 
     mutable float lastMaxNonNasalDriftMm_ = 0.0f;
+    mutable ExpressionParams lastEvaluatedExpr_{};
 
     // N1.4
     bool hasIdentityDelta_ = false;
@@ -357,6 +362,12 @@ private:
     bool hasPhotoExprN19_ = false;
     float photoAUN19_[6] = {0, 0, 0, 0, 0, 0};
     float photoClosedSmileN19_ = 0.0f, photoOpenSmileN19_ = 0.0f, photoJawN19_ = 0.0f, photoBlinkN19_ = 0.0f;
+    bool hasPhotoFlame_ = false;
+    RigDeltaField photoFlameDelta_;
+    struct LipOffset { size_t vertex; glm::vec3 delta; };
+    std::vector<LipOffset> photoLipOffsets_;
+    float photoFlameBlink_ = 0.0f, photoFlameBlinkL_ = 0.0f, photoFlameBlinkR_ = 0.0f;
+    float photoFlameYawDeg_ = 0.0f, photoFlamePitchDeg_ = 0.0f;
 
     bool hasAutoEarBounds_ = false;
     float earRootX_ = 0.072f;

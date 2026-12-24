@@ -15,6 +15,7 @@ human would click, and through the typed garment.* bridge commands where the AI 
 """
 import json, os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 from bridge_client import BridgeError
 import numpy as np
@@ -36,7 +37,7 @@ def img(f):
 
 def main():
     import shutil
-    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "test_garment", default=True)
     os.environ["FB_ALLOW_PTRACE"] = "1"   # lets gdb inspect the editor if a call stalls
     p, b = launch(OUT)
     b.s.settimeout(1500)   # final fits of a 3-garment outfit take minutes (the bridge wait itself is bounded by timeout_ms)

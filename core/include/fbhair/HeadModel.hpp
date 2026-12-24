@@ -4,6 +4,7 @@
 // FaceBuilder Final Production — head geometry, anatomical hairline, and 64^3 union SDF volume
 // for grooming, real-time physics, and 100% rendered-strand GPU/CPU collision safety.
 
+#include "PhotoHair.hpp"
 #include "HairProductionEngine.hpp" // v5h7::TriBVH, HeadAnatomy, hairlineSignedDist, SDF cache
 
 #include <glm/glm.hpp>
@@ -138,7 +139,8 @@ public:
             sv = V.sample(qh);
         }
         if (sv.w >= 0.5f * kEarMargin) return true;
-        if (V.sample(gh).w >= kEarMargin) {
+        const glm::vec3 dg = gh - q0;
+        if (glm::dot(dg, dg) < 0.030f * 0.030f && V.sample(gh).w >= kEarMargin) {
             // deep in the plate: back along the segment to the guide point (the side the hair came from)
             float lo = 0.0f, hi = 1.0f;
             for (int it = 0; it < 4; ++it) {
@@ -228,6 +230,33 @@ public:
             double d = bvh.queryMultiResSDFWithGrad(toV(p), g, err);
             bvhBest = float(d);
             bvhGrad = toGlm(g);
+        }
+        if (!unionVol.empty()) {
+            // Thin pinched ear helices and deformed cheeks can flip the BVH pseudo-normal sign
+            // (both false-negative in open air and false-positive inside the skull). Verify against
+            // the topologically flooded union SDF and ray parity symmetrically before trusting the sign.
+            const float dU = sdf(p);
+            const bool bvhNeg = bvhBest < 0.0f;
+            const bool uNeg = dU < 0.0f;
+            const bool signDisagree = (bvhNeg != uNeg) && (std::abs(bvhBest) > 0.00025f || std::abs(dU) > 0.001f);
+            const bool largeDisagree = (bvhNeg && dU > 0.0015f) || (!bvhNeg && dU < -0.001f);
+            if (signDisagree || largeDisagree) {
+                const bool in = parityInside(p);
+                if (in != bvhNeg) {
+                    v5h7::Vec3 nb, closest;
+                    const double sd = bvh.signedDistance(toV(p), nb, &closest);
+                    const double ad = std::abs(sd);
+                    const v5h7::Vec3 diff = toV(p) - closest;
+                    const double dl = std::sqrt(v5h7::dot(diff, diff));
+                    bvhBest = float(in ? -ad : ad);
+                    if (dl > 1e-7) {
+                        const double s = in ? -1.0 : 1.0;
+                        bvhGrad = glm::vec3(float(diff.x * s / dl), float(diff.y * s / dl), float(diff.z * s / dl));
+                    } else {
+                        bvhGrad = (sd < 0.0) != in ? -toGlm(nb) : toGlm(nb);
+                    }
+                }
+            }
         }
         float unionBest = bvhBest;
         glm::vec3 unionGrad = bvhGrad;
@@ -524,6 +553,26 @@ public:
         return moved;
     }
 
+    // Smoothly keeps a simulated driver guide node out of the concave auricle concha bowl
+    // by projecting out of the shorter face of the convex-hull ear prism (either laterally
+    // over the outer helix or along the 2D (y,z) silhouette rim).
+    bool clampEarBowl(glm::vec3& q, float pad = 0.0025f) const {
+        const int side = q.x >= C.x ? 0 : 1;
+        const EarMask& m = earMask_[side];
+        if (!m.valid) return false;
+        const float lat = std::abs(q.x - C.x);
+        if (lat < m.minLat || lat > m.maxLat + pad) return false;
+        const float dMask = earMaskDist(q, false);
+        if (dMask >= pad || dMask > 0.5f) return false;
+        const float latNeed = (m.maxLat + pad) - lat;
+        const float rimNeed = pad - dMask;
+        if (latNeed <= rimNeed) {
+            q.x = C.x + (side == 0 ? 1.0f : -1.0f) * (m.maxLat + pad);
+            return true;
+        }
+        return earMaskPushOut(q, pad);
+    }
+
     // Signed (y,z) distance in metres to the auricle silhouette on p's side (< 0 inside); 1 when no mask exists
     // or p is medial of the ear's depth range.
     float earMaskDist(const glm::vec3& p, bool anyDepth = false) const {
@@ -535,7 +584,8 @@ public:
     }
 
     // Anatomical hairline signed distance, adjustable by the style.
-    float scalpDist(const glm::vec3& p, const glm::vec3& n, float hairlineOffsetM, float napeOffsetM) const {
+    // photo: the hairline seen in photographs, where they saw one; the style's offsets still move it.
+    float scalpDist(const glm::vec3& p, const glm::vec3& n, float hairlineOffsetM, float napeOffsetM, const PhotoHair* photo = nullptr) const {
         float front = glm::smoothstep(C.z - 0.01f, C.z + 0.045f, p.z);
         float nape = (1.0f - glm::smoothstep(C.z - 0.03f, C.z + 0.0f, p.z)) * (1.0f - glm::smoothstep(C.y - 0.06f, C.y - 0.02f, p.y));
         glm::vec3 q = p - glm::vec3(0, hairlineOffsetM * front + napeOffsetM * nape, 0);
@@ -544,6 +594,10 @@ public:
         // drew the dark scalp base inside the concha.
         if (onAuricle(p)) return -0.01f;
         float d = float(v5h7::hairlineSignedDist(toV(q), toV(n), anat, false));
+        if (photo) {
+            const PhotoHair::Sample s = photo->at(p);
+            d = glm::mix(d, s.hairline - hairlineOffsetM * front - napeOffsetM * nape, s.hairlineW);
+        }
         // bare skin margin (4 mm) around the auricle root, so no root sits on the ear's edge
         float em = earMaskDist(p, true); // side projection at any depth: the face narrows in front of the ear
         if (em > 0.5f) return d;
@@ -582,7 +636,7 @@ public:
 
     // Area-weighted samples of the skin surface (region == 0, excluding Material_EarSkin region == 1) inside the hairline.
     std::vector<ScalpPoint> sampleScalp(int count, float hairlineOffsetM, float napeOffsetM, float minInsideM,
-                                        std::mt19937& rng, float occipitalBoost = 1.0f) const {
+                                        std::mt19937& rng, float occipitalBoost = 1.0f, const PhotoHair* photo = nullptr) const {
         std::vector<int> tri;
         std::vector<double> cdf;
         double acc = 0;
@@ -591,7 +645,7 @@ public:
             if (t.region != 0 || t.area < 1e-11) continue;
             glm::vec3 c = toGlm(t.cent);
             if (c.y < C.y - 0.155f) continue;
-            if (scalpDist(c, toGlm(t.fnorm), hairlineOffsetM, napeOffsetM) < -0.01f) continue;
+            if (scalpDist(c, toGlm(t.fnorm), hairlineOffsetM, napeOffsetM, photo) < -0.01f) continue;
             if (glm::dot(toGlm(t.fnorm), glm::normalize(c - C)) < 0.15f) continue;
             double w = t.area;
             // Boost posterior/nape & supra-auricular temple density for lush rear & side coverage
@@ -613,7 +667,7 @@ public:
             double w0 = 1 - r1, w1 = r1 * (1 - r2), w2 = r1 * r2;
             glm::vec3 p = toGlm(t.a * w0 + t.b * w1 + t.c * w2);
             glm::vec3 n = glm::normalize(toGlm(bvh.vnorm[t.i0] * w0 + bvh.vnorm[t.i1] * w1 + bvh.vnorm[t.i2] * w2));
-            float sd = scalpDist(p, n, hairlineOffsetM, napeOffsetM);
+            float sd = scalpDist(p, n, hairlineOffsetM, napeOffsetM, photo);
             if (sd < minInsideM) continue;
             out.push_back({p, n, sd});
         }
@@ -855,7 +909,7 @@ private:
             if (moved < 0.0003f) { earVolMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return; }
         }
         char name[96];
-        std::snprintf(name, sizeof(name), "/earvol_v2_%016llx.bin", (unsigned long long)meshHash);
+        std::snprintf(name, sizeof(name), "/earvol_v3_%016llx.bin", (unsigned long long)meshHash);
         const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
         bool hit = false;
         if (!path.empty() && !isDeformed) {
@@ -943,8 +997,15 @@ private:
                         glm::vec3 p = V.mn + glm::vec3(float(x), float(y), float(z)) * step;
                         glm::vec3 g;
                         float dv = sdfSkinSolid(p, g);
-                        // the pseudo-normal sign is unreliable inside thin plates and folds: rays decide near the skin
-                        if (std::abs(dv) < 0.004f) dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                        // the pseudo-normal sign is unreliable inside thin plates, folds and deformed ear helices:
+                        // rays decide near the skin (within 6 mm) and anywhere the raw sign disagrees with unionVol.
+                        if (p.y > meshBottomY + 0.03f) {
+                            if (std::abs(dv) < 0.006f) {
+                                dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                            } else if (!unionVol.empty() && ((dv < 0.0f) != (sdf(p) < 0.0f))) {
+                                dv = parityInside(p) ? -std::abs(dv) : std::abs(dv);
+                            }
+                        }
                         d[vid(x, y, z)] = dv;
                     }
             V.rgba8.resize(d.size() * 4);
@@ -997,18 +1058,19 @@ private:
         const float thr = 0.006f;
         const float yWall = meshBottomY + 0.03f;
         std::vector<uint8_t> out(size_t(N) * N * N, 0);
-        if (reuseRefFlood_ && refOutside_.size() == out.size()) {
-            const glm::vec3 rstep = (refMax_ - refMin_) / float(N - 1);
-            for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
-                glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
-                glm::ivec3 r = glm::clamp(glm::ivec3(glm::round((pw - refMin_) / rstep)), glm::ivec3(0), glm::ivec3(N - 1));
-                out[vid(x, y, z)] = refOutside_[vid(r.x, r.y, r.z)];
-            }
-        } else {
+        const bool haveRef = reuseRefFlood_ && refOutside_.size() == out.size();
+        const glm::vec3 rstep = haveRef ? (refMax_ - refMin_) / float(N - 1) : glm::vec3(1.0f);
         std::vector<int> q;
         auto passable = [&](int x, int y, int z) {
-            float py = unionMin.y + float(y) * step.y;
-            return py > yWall && std::abs(unionVol[vid(x, y, z)].w) >= thr;
+            const glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
+            if (pw.y <= yWall || std::abs(unionVol[vid(x, y, z)].w) < thr) return false;
+            // On rig-deformed heads an open mouth would let the flood leak into the oral interior;
+            // reuse the neutral head's labelling only as a barrier inside the lower-anterior oral box.
+            if (haveRef && pw.y < C.y - 0.015f && pw.y > chinY - 0.01f && pw.z > C.z - 0.01f && std::abs(pw.x - C.x) < 0.055f) {
+                glm::ivec3 r = glm::clamp(glm::ivec3(glm::round((pw - refMin_) / rstep)), glm::ivec3(0), glm::ivec3(N - 1));
+                if (refOutside_[vid(r.x, r.y, r.z)] == 0) return false;
+            }
+            return true;
         };
         for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
             bool face = (x == 0 || x == N - 1 || z == 0 || z == N - 1 || y == N - 1);
@@ -1025,8 +1087,7 @@ private:
                 out[k] = 1; q.push_back(int(k));
             }
         }
-        refOutside_ = out; refMin_ = unionMin; refMax_ = unionMax;
-        }
+        if (!haveRef) { refOutside_ = out; refMin_ = unionMin; refMax_ = unionMax; }
         unionFlipped = 0;
         for (int z = 0; z < N; ++z) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
             size_t k = vid(x, y, z);
@@ -1035,6 +1096,29 @@ private:
             if (py > yWall && std::abs(v.w) >= thr) {
                 float want = out[k] ? std::abs(v.w) : -std::abs(v.w);
                 if ((want < 0.0f) != (v.w < 0.0f)) { v = glm::vec4(-glm::vec3(v), want); unionFlipped++; }
+            }
+        }
+        // Near-surface voxels (< thr) in ear proximity can inherit flipped pseudo-normal signs
+        // from pinched deformed helices; verify them with ray parity so the clamp volume never
+        // drags safe open-air strands into the ear or hides thin penetrations.
+        #pragma omp parallel for schedule(dynamic, 4) reduction(+:unionFlipped)
+        for (int z = 0; z < N; ++z) {
+            for (int y = 0; y < N; ++y) {
+                const float py = unionMin.y + float(y) * step.y;
+                if (py <= yWall) continue;
+                for (int x = 0; x < N; ++x) {
+                    size_t k = vid(x, y, z);
+                    glm::vec4& v = unionVol[k];
+                    if (std::abs(v.w) >= thr) continue;
+                    const glm::vec3 pw = unionMin + glm::vec3(float(x), float(y), float(z)) * step;
+                    if (!anat.inEarProximity(toV(pw))) continue;
+                    const bool in = parityInside(pw);
+                    if (in != (v.w < 0.0f)) {
+                        const float want = in ? -std::abs(v.w) : std::abs(v.w);
+                        v = glm::vec4(-glm::vec3(v), want);
+                        unionFlipped++;
+                    }
+                }
             }
         }
         // Trilinear interpolation over-estimates the distance inside cells cut by thin protruding features (lips,

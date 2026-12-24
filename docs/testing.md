@@ -2,6 +2,94 @@
 
 Windows: see [windows/TESTING.md](windows/TESTING.md) (`tests/run_all.py`, CTest presets, current results).
 
+## Running tests safely (read first)
+
+`tests/` holds two kinds of files:
+- **pytest unit tests**: a short, reviewed allowlist;
+- **standalone drivers**: scripts that launch the native editor, run benchmarks or build heads, and take paths on the
+  command line.
+
+In phase 4, a driver that deleted `sys.argv[2]` at import time was imported by `pytest -q tests/`. That deleted the
+whole tests directory and permanently lost uncommitted work. Three layers now prevent this.
+
+1. **Collection allowlist** (`conftest.py`, `pytest.ini` at the repository root). pytest collects only the modules
+   listed in `PYTEST_MODULES`, however it is invoked: `pytest`, `pytest .`, `pytest tests/`, from outside the repo,
+   or with a driver named explicitly. A driver named explicitly is reported as one skipped item and is never imported.
+2. **No import-time work.** Every driver keeps its work behind `if __name__ == "__main__":`. Importing one deletes,
+   creates, launches and connects nothing. `tests/test_test_safety.py` imports every driver with the phase-4 argv
+   under an audit hook that aborts any such call.
+3. **Guarded output directories** (`tests/safe_paths.py`). Every driver that deletes or recreates an output directory
+   calls `reset_output_dir`; drivers that only write call `validate_output_dir`.
+   - **Allowed locations:** strictly inside `artifacts/`, `cache/` or the system temp directory, after canonical
+     resolution (symlinks included).
+   - **Refused:** the filesystem root, home, the project parent, the repository, `.git`, every source and asset
+     directory, `tests/`, `../CharacterCreatorAssets` and `../recon_research`, anything containing one of these, `..`
+     traversal and empty paths.
+   - **Ownership:** an existing directory is replaced only if it is the driver's own built-in default, carries the
+     driver's `.cc_test_output` marker, or is empty. Otherwise the driver stops with
+     `UnsafeOutputPath … choose a new output directory`, and the directory is left untouched.
+
+### Unit tests (safe to run with pytest)
+
+```
+python -m pytest -q tests/                       # the allowlist only (~200 tests, ~1-3 min)
+python -m pytest -q tests/test_photo_view.py     # one module
+```
+
+The allowlist:
+- `test_appearance`
+- `test_aux_views`
+- `test_hair_envelope`
+- `test_hairline_continuity`
+- `test_identity_fusion` (several photos to one identity: weights, order, duplicates, a different person, the fusion switch, three-quarter photos in a side slot; no model is loaded)
+- `test_identity_prior`
+- `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
+- `test_photo_beard` (the shaved skin: a painted beard is replaced by skin tone while lips, nose and upper face stay; a beardless skin is left alone; an unseen patch under the chin is continued)
+- `test_photo_expression`
+- `test_photo_observations`
+- `test_photo_orbit`
+- `test_photo_stereo` (skin stereo on a synthetic head: shape recovered, one-sided and mismatched photos rejected; the full-face skin atlas, eyelid opening and tied-hair class)
+- `test_photo_hair_ears` (personal ears on a synthetic head: moved ears recovered, the unseen one mirrored, covered or broken ear masks change nothing; the hair map: photographed hairline, bald crown)
+- `test_photo_around` (side and back photos: camera behind the head from the mirrored outline, a face in the back photo refused, the outline table of hanging hair, a photo cropped above the hem gives no hem, the three text forms of the hair map)
+- `test_photo_view`
+- `test_profile_gate`
+- `test_profile_observations` (the side-profile point validator, menton re-derivation, side-camera prior and profile status on a synthetic parse; no reconstruction)
+- `test_profile_routing` (phase-10 research routing switches: defaults reproduce the current decisions, parsing, forced rejection record, builder hook sites; no reconstruction)
+- `test_landmark_embedding` (phase-10 optional FLAME landmark embedding: default load unchanged, alternative round-trip, invalid files raise; needs the FLAME asset)
+- `test_profile_silhouette` (the Stage 2b silhouette term on synthetic contours; no reconstruction)
+- `test_reconstruction_fit`
+- `test_test_safety`
+
+They write only inside `tempfile` directories. To add a module, check it for import-time side effects and add it to
+`PYTEST_MODULES`. `test_test_safety` then imports it under the audit hook.
+
+### Drivers (run explicitly with python, one at a time)
+
+| Kind | Files | Output |
+|---|---|---|
+| Native editor drivers (fixed output under `artifacts/`) | `test_animation`, `test_animation_ui`, `test_beard`, `test_capture`, `test_feature_editor`, `test_garment`, `test_groom_expression`, `test_hair_builder`, `test_internal_api`, `test_manual_groom`, `test_motion_studio`, `test_pattern_window`, `test_pose_hd`, `test_previews` (also clears `cache/previews`), `test_rig_cache`, `test_studio`, `test_appearance_editor`, `test_render_features`, `test_manual_conversion`, `bench_hair_scenes`, `bench_render_features`, `hair_style_sheet`, `render_matrix`, `render_compare`, `e2e_harness`, `run_all` | built-in default, replaced on each run |
+| Subject-name argument | `test_face_mesh [subject]`, `test_accessories [subject]` | `artifacts/tests/<name>/<subject>`; subject must match `[A-Za-z0-9_-]+` |
+| Output path argument | `test_photo_workflow <obs> <out> --allow-studio-photo-overwrite`, `test_recon_integration <subject_dir> <gender> <out>`, `test_photo_persistence <meta> [rig] [out]`, `test_photo_dialog <out> <build_dir>[=name] ...` (or `<out> --bridge-build <front> <left> <right> [--prior <json>]`), `test_photo_workspace <src>`, `capture_head_views <tag> <head> [out_root]`, `ui_review <head> <out>`, `test_assistant_launch <head> <out>` | must be new, or created earlier by the same driver |
+| Temporary directory | `test_neck_weld [character_meta.json]` (edit + undo leaves every head vertex in place) | a new `tempfile` directory |
+| Temporary directory | `test_photo_hair_editor <character_meta.json>` (photographed hair: adopted, editable, undo, save/reload, replaced by a style) | a new `tempfile` directory |
+| Helpers (no entry point of their own) | `bridge_client`, `bridge_inventory`, `cc_testenv`, `safe_paths` | none |
+| Native unit tests | `tests/native/*.cpp` | built and run by CMake |
+
+**Shared state outside the output directory.** These drivers also change things beyond their output path:
+- `test_photo_workflow` and `test_recon_integration` click or call the editor's photo build, which replaces
+  `artifacts/photo_builds/studio_photo`. The workflow driver refuses to start without
+  `--allow-studio-photo-overwrite`.
+- Every native driver opens a window and needs a display.
+
+`test_photo_dialog` never touches `studio_photo`:
+- fixture mode loads existing builds with `--from-photo-meta`;
+- `--bridge-build` runs one real bridge `photo.build` with `CC_PHOTO_BUILD_DIR` set inside its output directory, and
+  checks that the `studio_photo` hashes do not change.
+
+`CC_PHOTO_BUILD_DIR` (tests only) redirects the editor's photo builds away from the shared folder.
+
+Run drivers sequentially: each one starts the editor, and on this 8 GB machine two at once can exhaust memory.
+
 ## Native unit tests
 
 ```bash

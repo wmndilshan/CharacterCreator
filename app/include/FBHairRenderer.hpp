@@ -139,7 +139,7 @@ public:
     float cardOpacity = 0.85f;
     float cardFibreFreq = 9.0f;
     float cardSpecK = 0.03f;           // card specular gain (strand-matched; 0.18 read as a grey sheet)        // fibre streak cycles across one card
-    int cardNeighbours = 1;            // neighbours per guide for styles without a measured entry (see buildCards)
+    int cardNeighbours = 0;            // neighbours per guide for styles without a measured entry (see buildCards)
     float cardRootMaxM = 0.015f;       // neighbour guides: roots within 15 mm
     float cardCurveMaxM = 0.022f;      // ... and rest curves never more than 22 mm apart           // P5: wavy_shoulder (2.4) qualifies; straight/tied styles do not
     int volResDivisor = 8;             // ray-march at 1/8 x 1/8 resolution, bilinear composite (P3: 1/4 and 1/8 visually identical, 1/8 ~1 ms cheaper)

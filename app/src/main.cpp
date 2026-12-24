@@ -25,6 +25,7 @@
 #include "StudioParams.hpp"
 #include "GpuProfiler.hpp"
 #include "Texture.hpp"
+#include "FaceDetail.hpp"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -35,6 +36,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "nlohmann/json.hpp"
+#include "photo_status.hpp"
 
 #include "stb_image.h"
 #include "stb_image_write.h"
@@ -252,6 +254,8 @@ struct ResearchState {
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
     fb::FBBeardParams beardParams;
+    fb::FBBeardParams beardPhoto;   // the photographed beard as measured, to return to after trying styles
+    bool hasBeardPhoto = false;
     std::string beardPhotoSource;   // beard_coverage.png the beard's photoCoverage samples (empty: zone model only)
     fb::FBBeardRenderer* beardRenderer = nullptr;
     const fb::Texture2D* regionMaskTex = nullptr;
@@ -268,6 +272,31 @@ struct ResearchState {
     int wboitW = 0, wboitH = 0;
 };
 ResearchState gResearch;
+// skin.png of a photo build with the full-face skin: its dark areas are the person's (lashes, brow tails, stubble), so the
+// shader's cleanup of old baked temple smudges must leave it alone while it is the active atlas
+std::string gPhotoSkinPath;
+// the same head's skin with the beard removed (pipeline/photo_beard.py) and the photographed one it stands in for; empty: none
+std::string gShavenSkinPath, gBeardedSkinPath;
+// the skin follows the facial hair choice: whichever of the two is active, the one the beard asks for is bound
+static void syncShavenSkin(const fb::FaceMeshData& mesh) {
+    if (gShavenSkinPath.empty()) return;
+    std::string& a = gResearch.skinAtlasOverride;
+    std::string active = a;                                // empty: the head's own material, as after a launch
+    if (active.empty())
+        for (const auto& kv : mesh.materials) if (kv.second.name == "Material_Skin") active = kv.second.diffuseTexPath;
+    if (active != gShavenSkinPath && fs::path(active).lexically_normal() != fs::path(gBeardedSkinPath).lexically_normal()) return;
+    a = gResearch.beardParams.photoSkin < 0.5f ? gShavenSkinPath : gBeardedSkinPath;
+}
+static bool photoSkinActive(const fb::FaceMeshData& mesh) {
+    if (gPhotoSkinPath.empty()) return false;
+    std::string active = gResearch.skinAtlasOverride;      // empty: the head's own material, as when it was opened at launch
+    if (active.empty())
+        for (const auto& kv : mesh.materials)
+            if (kv.second.name == "Material_Skin") active = kv.second.diffuseTexPath;
+    if (!gShavenSkinPath.empty() && active == gShavenSkinPath) return true;
+    return active == gPhotoSkinPath || fs::path(active).lexically_normal() == fs::path(gPhotoSkinPath).lexically_normal();
+}
+static int templeBakeMode(const fb::FaceMeshData& mesh) { return photoSkinActive(mesh) ? 2 : gResearch.cleanTempleBake; }
 fb::FBHairStudio* gFBH = nullptr; // active when hairBsdfMode == 9
 fb::BodySystem* gBody = nullptr;   // full SMPL body carrying the FLAME head (UI toggle or --body)
 fb::GarmentEngine* gGarmentEngine = nullptr;   // in-app clo3d garment engine (the wardrobe document)
@@ -681,7 +710,7 @@ void drawScene(
             }
         }
         sh.setInt("uHasTexture", hasTex);
-        bindHeadNormalMap(sh, mat, textures);
+        bindHeadNormalMap(sh, mat, textures, controller.lastEvaluatedExpr(), controller.hasPhotoFlameExpression());
     };
 
     auto renderGroups = [&](int mode, const glm::vec3& wireCol, bool onlyScalpCap = false) {
@@ -726,9 +755,7 @@ void drawScene(
                 sh.setFloat("uGumPinkness", ld.gumPinkness);
                 sh.setFloat("uLashDarkness", gResearch.eyeGrade.lashDarkness);
             }
-            if (!skinOnlyFast) {
-                sh.setInt("uCleanTempleBake", gResearch.cleanTempleBake);
-            }
+            sh.setInt("uCleanTempleBake", templeBakeMode(meshData));   // the fast skin shaders read it too: unset (0) painted the temples
             if (!isFastHead) {
                 sh.setInt("uRenderMode", mode);
                 sh.setVec3("uWireframeColor", wireCol);
@@ -834,7 +861,7 @@ void drawScene(
                        std::abs(ld.lipRoughness - 0.42f) < 0.005f &&
                        std::abs(ld.lipWetline - 0.16f) < 0.005f;
             };
-            const bool useSkinFast = isFastHead && matId == 1 && !tie && gResearch.cleanTempleBake == 2 && gResearch.faceSkinFastShader != nullptr;
+            const bool useSkinFast = isFastHead && matId == 1 && !tie && templeBakeMode(meshData) == 2 && gResearch.faceSkinFastShader != nullptr;
             const bool useLean = useSkinFast && gResearch.faceSkinLeanShader != nullptr && isDefaultSkinGrading() && matTuning.enablePoreNormal;
             const fb::Shader& grpSh = useLean ? *gResearch.faceSkinLeanShader : (useSkinFast ? *gResearch.faceSkinFastShader : fSh);
             grpSh.use();
@@ -1614,6 +1641,7 @@ int main(int argc, char** argv) {
     }
     std::unordered_map<std::string, std::unique_ptr<fb::Texture2D>> textures;
     loadHeadNormalMaps(meshData, textures);
+    gFaceDetail.loadForHead(cfg.objPath);
     for (const auto& kv : meshData.materials) {
         const std::string& texPath = kv.second.diffuseTexPath;
         if (!texPath.empty() && textures.find(texPath) == textures.end()) {
@@ -1929,6 +1957,7 @@ int main(int argc, char** argv) {
         else if (cfg.exprPresetName == "photo14") ep = fb::ExpressionPreset::PhotoMatchN14;
         else if (cfg.exprPresetName == "photo15") ep = fb::ExpressionPreset::PhotoMatchN15;
         else if (cfg.exprPresetName == "photo19") ep = fb::ExpressionPreset::PhotoMatchN19;
+        else if (cfg.exprPresetName == "photo_flame") ep = fb::ExpressionPreset::PhotoMatchFLAME;
         else if (cfg.exprPresetName == "surprise") ep = fb::ExpressionPreset::Surprise;
         else if (cfg.exprPresetName == "furrow") ep = fb::ExpressionPreset::BrowFurrow;
         else if (cfg.exprPresetName == "squint") ep = fb::ExpressionPreset::Squint;
@@ -2435,7 +2464,10 @@ int main(int argc, char** argv) {
             gResearch.eyeGrade.scleraWarmth = 0.06f;
         }
         // Subtle natural ear pin-back + cartilage relief on non-ER3 FLAME ears in Studio HD mode
-        if (gResearch.studioHD && !isER3) {
+        if (photoSkinActive(meshData)) {      // ears placed by the photos: the stock pin-back tears their rim
+            exprParams.sculpt.earProtrusionDeg = 0.0f;
+            exprParams.sculpt.earCartilageRelief = 0.0f;
+        } else if (gResearch.studioHD && !isER3) {
             exprParams.sculpt.earProtrusionDeg = -4.5f;
             exprParams.sculpt.earCartilageRelief = 0.55f;
         } else if (isER3) {
@@ -2532,6 +2564,8 @@ int main(int argc, char** argv) {
         if (!gFBH->loadSubjectHead(targetSub.headPath, lerr, cfg.allowResearchAssets)) return false;
         loadBasisInto(newCtrl);
         meshData = std::move(newMesh);
+        loadHeadNormalMaps(meshData, textures);
+        gFaceDetail.loadForHead(targetSub.headPath);
         controller = std::move(newCtrl);
         cfg.objPath = targetSub.headPath;
         cfg.rigPath = targetSub.rigPath;
@@ -2565,11 +2599,16 @@ int main(int argc, char** argv) {
         bool ok = false;
         std::string metaPath;
         std::string errMsg;
+        std::string profileMsg;       // builder's profile_summary: which side profiles shaped the head (profile_gate.py)
+        std::string inFront, inLeft, inRight;   // the inputs this build actually used
+        std::string source;           // "dialog" or "agent" (bridge photo.build): shown with the inputs
         std::thread worker;
         ~PhotoWorkerState() {
             if (worker.joinable()) worker.join();
         }
     } photoWorker;
+    std::string photoNextSource = "dialog";   // set to "agent" by the bridge right before it starts a photo build
+    std::string startupPhotoMetaPath;         // --from-photo-meta: its result is described in the photo dialog
 
     struct LoadedPhotoPreview {
         bool valid = false;
@@ -2683,8 +2722,8 @@ int main(int argc, char** argv) {
         exprParams.preset = fb::ExpressionPreset::Neutral;
         auto& sc = exprParams.sculpt;
         sc.useParametricBase = true;
-        sc.earProtrusionDeg = -4.5f;
-        sc.earCartilageRelief = 0.55f;
+        sc.earProtrusionDeg = photoSkinActive(meshData) ? 0.0f : -4.5f;
+        sc.earCartilageRelief = photoSkinActive(meshData) ? 0.0f : 0.55f;
         gResearch.skinGrade = fb::SkinGradingParams{};
         gResearch.eyeGrade = fb::EyeGradingParams{};
         gResearch.browParams = fb::FBBrowParams{};
@@ -2782,14 +2821,36 @@ int main(int argc, char** argv) {
                 if (!e.is_regular_file()) continue;
                 const std::string n = e.path().filename().string(), ext = e.path().extension().string();
                 if (n.rfind("mv_fit_", 0) == 0 || n.rfind("crane_fit_", 0) == 0 || n.rfind("stage_", 0) == 0) continue;   // diagnostics
-                if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg") continue;
+                if (ext != ".obj" && ext != ".mtl" && ext != ".json" && ext != ".png" && ext != ".jpg" && ext != ".npz") continue;
                 // MinGW GCC 12 libstdc++: copy_file with overwrite_existing still throws "File exists" on Windows,
                 // so a second save into the same project failed. Remove the old copy first.
                 std::error_code rmEc;
                 fs::remove(dst / n, rmEc);
                 fs::copy_file(e.path(), dst / n);
             }
-            for (const char* k : {"head_obj", "rig_json", "skin_png", "eye_png"}) {
+            // Copy layered face_detail/ bundle if present next to the photo head or currently loaded.
+            fs::path fdSrc;
+            std::error_code fdEc;
+            if (fs::is_regular_file(src / "face_detail" / "detail_manifest.json", fdEc)) {
+                fdSrc = src / "face_detail";
+            } else if (gFaceDetail.valid() && !gFaceDetail.bundleDir.empty() &&
+                       fs::is_regular_file(fs::path(gFaceDetail.bundleDir) / "detail_manifest.json", fdEc)) {
+                fdSrc = fs::path(gFaceDetail.bundleDir);
+            }
+            if (!fdSrc.empty()) {
+                const fs::path fdDst = dst / "face_detail";
+                if (!fs::exists(fdDst) || !fs::equivalent(fdSrc, fdDst, fdEc)) {
+                    fs::create_directories(fdDst);
+                    for (const auto& fe : fs::directory_iterator(fdSrc)) {
+                        if (!fe.is_regular_file()) continue;
+                        std::error_code rmEc;
+                        fs::remove(fdDst / fe.path().filename(), rmEc);
+                        fs::copy_file(fe.path(), fdDst / fe.path().filename());
+                    }
+                }
+                jm["face_detail_dir"] = "face_detail";
+            }
+            for (const char* k : {"head_obj", "rig_json", "skin_png", "skin_shaven_png", "eye_png"}) {
                 const std::string v = jm.value(k, std::string());
                 if (!v.empty()) jm[k] = (dst / fs::path(v).filename()).string();
             }
@@ -2827,11 +2888,15 @@ int main(int argc, char** argv) {
                 stbi_image_free(d);
             }
         }
+        gResearch.beardParams.photoSkin = 1.0f;
+        gResearch.hasBeardPhoto = false;
         if (!detected || px.empty()) {
             beardRenderer.setCoverageMap({}, 0, 0);
             gResearch.beardParams.photoCoverage = 0.0f;
             if (detected == false) gResearch.beardParams.enabled = false;
             gResearch.beardPhotoSource.clear();
+            gResearch.beardPhoto = gResearch.beardParams;
+            gResearch.hasBeardPhoto = !gShavenSkinPath.empty();   // stubble that is only in the skin
             return;
         }
         beardRenderer.setCoverageMap(std::move(px), w, h);
@@ -2847,7 +2912,8 @@ int main(int argc, char** argv) {
         bp.gray = std::clamp(fh.value("gray_est", 0.0f), 0.0f, 1.0f);
         bp.density = std::clamp(fh.value("density_est", 1.0f), 0.2f, 2.0f);
         bp.shadow = std::clamp(fh.value("shadow_est", 0.6f), 0.0f, 1.0f);
-        gResearch.beardParams = bp;
+        gResearch.beardParams = gResearch.beardPhoto = bp;
+        gResearch.hasBeardPhoto = true;
         gResearch.beardPhotoSource = covPng;
         std::cerr << "[photo] facial hair: coverage map " << w << "x" << h << " length " << bp.lengthMm << " mm, eu "
                   << bp.eumelanin << ", grey " << bp.gray << "\n";
@@ -2914,6 +2980,7 @@ int main(int argc, char** argv) {
             }
             meshData = std::move(newMesh);
             loadHeadNormalMaps(meshData, textures);
+            gFaceDetail.loadForHead(hObj, jm.value("face_detail_dir", std::string()));
             controller = std::move(newCtrl);
             cfg.objPath = hObj;
             cfg.rigPath = rJson;
@@ -2922,6 +2989,9 @@ int main(int argc, char** argv) {
             exprParams.sculpt.useParametricBase = false;
             exprParams.sculpt.earProtrusionDeg = -4.5f;
             exprParams.sculpt.earCartilageRelief = 0.55f;
+            gPhotoSkinPath.clear();                    // the previous head's
+            gShavenSkinPath.clear();
+            gBeardedSkinPath.clear();
             syncSubjectAppearance();
             if (!sPng.empty() && fs::exists(sPng)) {
                 if (textures.find(sPng) == textures.end()) {
@@ -2931,6 +3001,16 @@ int main(int argc, char** argv) {
                 }
                 gResearch.skinAtlasOverride = sPng;
                 gResearch.skinGrade.skinAtlasPreset = 4;
+                const std::string shaved = jm.value("skin_shaven_png", std::string());
+                if (!shaved.empty() && fs::exists(shaved)) {
+                    auto tex = std::make_unique<fb::Texture2D>();
+                    std::string terr;
+                    if (tex->loadFromFile(shaved, true, terr)) {
+                        textures[shaved] = std::move(tex);
+                        gShavenSkinPath = shaved;
+                        gBeardedSkinPath = sPng;
+                    }
+                }
             }
             if (jm.contains("iris_tint") && jm["iris_tint"].is_array() && jm["iris_tint"].size() == 3) {
                 gResearch.eyeGrade.irisTint = glm::vec3(
@@ -2941,6 +3021,8 @@ int main(int argc, char** argv) {
             gResearch.eyeGrade.irisBrightness = jm.value("iris_brightness", gResearch.eyeGrade.irisBrightness);
             gFBH->spec = keptStyle;
             applyPhotoHairAndBrows(jm);
+            gPhotoSkinPath = jm.value("brows_in_skin", false) ? sPng : std::string();
+            if (photoSkinActive(meshData)) exprParams.sculpt.earProtrusionDeg = exprParams.sculpt.earCartilageRelief = 0.0f;
             applyPhotoFacialHair(jm);
             controller.applyPreset(fb::ExpressionPreset::Neutral, exprParams);
             controller.evaluate(meshData, noseParams, exprParams);
@@ -2964,7 +3046,7 @@ int main(int argc, char** argv) {
         }
     };
 
-    auto runPhotoBuilderSync = [&](const std::string& frontImg, const std::string& leftImg, const std::string& rightImg, const std::string& genderStr, const std::string& outDir, const std::string& landmarksJson, bool detectOnly, std::string& outMeta) -> bool {
+    auto runPhotoBuilderSync = [&](const std::string& frontImg, const std::string& leftImg, const std::string& rightImg, const std::string& genderStr, const std::string& outDir, const std::string& landmarksJson, bool detectOnly, std::string& outMeta, const std::string& backImg = std::string()) -> bool {
         if (frontImg.empty() || !fs::exists(frontImg)) return false;
         fs::create_directories(outDir);
         outMeta = (fs::path(outDir) / (detectOnly ? "detect_meta.json" : "character_meta.json")).string();
@@ -2980,6 +3062,7 @@ int main(int argc, char** argv) {
         } else {
             if (!leftImg.empty() && fs::exists(leftImg)) ps.args.insert(ps.args.end(), {"--left", leftImg});
             if (!rightImg.empty() && fs::exists(rightImg)) ps.args.insert(ps.args.end(), {"--right", rightImg});
+            if (!backImg.empty() && fs::exists(backImg)) ps.args.insert(ps.args.end(), {"--back", backImg});
             if (!landmarksJson.empty() && fs::exists(landmarksJson)) {
                 ps.args.insert(ps.args.end(), {"--landmarks-json", landmarksJson});
                 const fs::path alFile = fs::path(landmarksJson).parent_path() / "alignment.json";
@@ -3004,6 +3087,42 @@ int main(int argc, char** argv) {
             std::cerr << "[photo] builder exited rc=" << rc << " (meta ok=" << (metaOk ? "true" : "false") << ")\n";
         }
         return metaOk;
+    };
+    // why a photo build was refused or failed: the builder writes {"ok": false, "error": ...} (e.g. a profile given as
+    // the front photo); the current character is kept either way, only this message tells the user what to change
+    auto photoMetaError = [](const std::string& metaPath, const std::string& fallback) -> std::string {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) {
+                nlohmann::json jm = nlohmann::json::parse(mf);
+                if (!jm.value("ok", false) && jm.contains("error") && jm["error"].is_string() && !jm["error"].get<std::string>().empty())
+                    return jm["error"].get<std::string>();
+            }
+        } catch (...) {
+        }
+        return fallback;
+    };
+    // a build's character_meta.json as JSON (null when missing or unreadable): input of cc::describePhotoResult
+    auto readPhotoMeta = [](const std::string& metaPath) -> nlohmann::json {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) return nlohmann::json::parse(mf);
+        } catch (...) {
+        }
+        return nullptr;
+    };
+    // which side profiles a successful build used, and why any were left out (pipeline/profile_gate.py summary)
+    auto photoMetaProfiles = [](const std::string& metaPath) -> std::string {
+        try {
+            std::ifstream mf(metaPath);
+            if (mf) {
+                nlohmann::json jm = nlohmann::json::parse(mf);
+                if (jm.value("ok", false) && jm.contains("profile_summary") && jm["profile_summary"].is_string())
+                    return jm["profile_summary"].get<std::string>();
+            }
+        } catch (...) {
+        }
+        return {};
     };
     if (useFBH) {
         std::string ferr;
@@ -3061,6 +3180,8 @@ int main(int argc, char** argv) {
         } else if (!cfg.fromPhotoMetaPath.empty()) {
             if (!loadPhotoMetaResult(cfg.fromPhotoMetaPath)) {
                 std::cerr << "Warning: --from-photo-meta load failed for: " << cfg.fromPhotoMetaPath << "\n";
+            } else {
+                startupPhotoMetaPath = cfg.fromPhotoMetaPath;
             }
         } else if (!cfg.fromPhotoPath.empty()) {
             std::string cliMeta;
@@ -3821,14 +3942,17 @@ int main(int argc, char** argv) {
         }
     };
     auto applyTimelineNow = [&]() -> bool {   // drive body + face from the clip at timeline.time
-        if (!timeline.hasAnimation()) return false;
+        if (!timeline.hasAnimation() && !timeline.drivesChannels()) return false;
         auto ch = fb::buildCharacterChannels(&exprParams, gBody);
         timeline.apply(ch);
-        bool face = false;
-        for (const auto& tr : timeline.tracks) face |= (tr.id.rfind("face.", 0) == 0 || tr.id.rfind("gaze.", 0) == 0 || tr.id.rfind("facs.", 0) == 0);
+        bool face = false, bodyTracks = false;       // of the action and of the strips
+        auto look = [&](const std::vector<fb::TimelineTrack>& ts) {
+            for (const auto& tr : ts) (tr.id.rfind("body.", 0) == 0 ? bodyTracks : face) = true;
+        };
+        look(timeline.tracks);
+        if (timeline.nlaEnabled) for (const auto& s : timeline.strips) if (s.clip >= 0 && s.clip < int(timeline.clips.size())) look(timeline.clips[size_t(s.clip)].tracks);
         if (gBody) {
-            bool bodyTracks = false;
-            for (const auto& tr : timeline.tracks) bodyTracks |= tr.id.rfind("body.", 0) == 0;
+            if (bodyTracks) gBody->useMotionGraph = false;
             if (bodyTracks && gBody->motion.active()) { gBody->motion.setClip(-1); gBody->motion.playing = false; }
             gBody->markPoseDirty();
         }
@@ -4009,6 +4133,7 @@ int main(int argc, char** argv) {
             if (gBody->enabled && gBody->applyNeckWeld(meshData)) {
                 meshData.recomputeNormalsAndSyncGPUVertices();
                 gBody->blendNeckWeldNormals(meshData);
+                gBody->updateNeckClearance(meshData);
             }
         }
         auto td1 = std::chrono::high_resolution_clock::now();
@@ -4085,10 +4210,12 @@ int main(int argc, char** argv) {
                 gGarmentEngine->applyVisuals(gBody->garments());
             }
         }
+        syncShavenSkin(meshData);
         if (on) {
             syncBodyToneToFace();
-            if (gBody->needsNeckRecapture() || !bodyWasOn) {
-                gBody->restoreNeckBase(meshData);
+            const bool plainNeck = gBody->neckOverwritten(meshData);
+            if (plainNeck || gBody->needsNeckRecapture() || !bodyWasOn) {
+                if (!plainNeck) gBody->restoreNeckBase(meshData);
                 gBody->captureNeckBase(meshData);
                 changed = true;
             }
@@ -4106,6 +4233,7 @@ int main(int argc, char** argv) {
                 {
                     CC_PERF_SCOPE("body.sync.neck_weld.blend_normals");
                     gBody->blendNeckWeldNormals(meshData);
+                    gBody->updateNeckClearance(meshData);
                 }
                 {
                     CC_PERF_SCOPE("body.sync.neck_weld.gpu");
@@ -4113,6 +4241,7 @@ int main(int argc, char** argv) {
                 }
                 gBody->lastWeldMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tw0).count();
             }
+            changed |= gBody->refreshNeckClearance();   // collars stay outside the head's neck
             if (gFBH) {
                 gFBH->anim.externalDriven = true;
                 gFBH->anim.external = gBody->headWorld();

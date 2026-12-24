@@ -228,6 +228,67 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
     loadDelta("open_smile", openSmileDelta_);
     loadDelta("lip_purse", lipPurseDelta_);
     loadDelta("speech_pose", speechDelta_);
+    loadDelta("photo_flame", photoFlameDelta_);
+    hasPhotoFlame_ = false;
+    photoLipOffsets_.clear();
+    photoFlameBlink_ = 0.0f;
+    photoFlameBlinkL_ = 0.0f;
+    photoFlameBlinkR_ = 0.0f;
+    photoFlameYawDeg_ = 0.0f;
+    photoFlamePitchDeg_ = 0.0f;
+    if (j.contains("photo_flame_expression") && j["photo_flame_expression"].is_object()) {
+        const auto& pe = j["photo_flame_expression"];
+        const auto it = pe.find("vertex_delta");
+        if (it != pe.end() && it->is_array() && it->size() == nVerts) {
+            std::vector<glm::vec3> delta(nVerts, glm::vec3(0.0f));
+            bool valid = true;
+            for (size_t i = 0; i < nVerts; ++i) {
+                const auto& row = (*it)[i];
+                if (!row.is_array() || row.size() != 3 || !row[0].is_number() || !row[1].is_number() || !row[2].is_number()) {
+                    valid = false;
+                    break;
+                }
+                delta[i] = glm::vec3(row[0].get<float>(), row[1].get<float>(), row[2].get<float>());
+                if (!std::isfinite(delta[i].x) || !std::isfinite(delta[i].y) || !std::isfinite(delta[i].z) ||
+                    glm::length(delta[i]) > 0.10f) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                photoFlameDelta_.deltaPositions = std::move(delta);
+                hasPhotoFlame_ = true;
+            }
+        }
+        // Optional sparse [vertex, dx, dy, dz] in metres, in ascending vertex order.
+        // Reject the entire correction if any entry is invalid.
+        const auto lips = pe.find("lip_closure");
+        if (hasPhotoFlame_ && lips != pe.end() && lips->is_array()) {
+            for (const auto& row : *lips) {
+                if (!row.is_array() || row.size() != 4 || !row[0].is_number_unsigned() ||
+                    !row[1].is_number() || !row[2].is_number() || !row[3].is_number()) {
+                    photoLipOffsets_.clear();
+                    break;
+                }
+                const auto index = row[0].get<uint64_t>();
+                const glm::vec3 offset(row[1].get<float>(), row[2].get<float>(), row[3].get<float>());
+                if (index >= nVerts || (!photoLipOffsets_.empty() && index <= photoLipOffsets_.back().vertex) ||
+                    !(glm::length(offset) <= 0.002f)) {
+                    photoLipOffsets_.clear();
+                    break;
+                }
+                photoLipOffsets_.push_back({static_cast<size_t>(index), offset});
+            }
+        }
+        photoFlameBlink_ = std::clamp(pe.value("blink", 0.0f), 0.0f, 1.0f);
+        if (pe.contains("blink_left") || pe.contains("blink_right")) {
+            photoFlameBlink_ = 0.0f;
+            photoFlameBlinkL_ = std::clamp(pe.value("blink_left", 0.0f), 0.0f, 1.0f);
+            photoFlameBlinkR_ = std::clamp(pe.value("blink_right", 0.0f), 0.0f, 1.0f);
+        }
+        photoFlameYawDeg_ = std::clamp(pe.value("gaze_yaw_deg", 0.0f), -26.0f, 26.0f);
+        photoFlamePitchDeg_ = std::clamp(pe.value("gaze_pitch_deg", 0.0f), -16.0f, 16.0f);
+    }
 
     // Ensure nasal protection mask has fallback coverage if not present in JSON
     float maxMask = 0.0f;
@@ -635,10 +696,14 @@ void AnatomyController::applyPreset(ExpressionPreset preset, ExpressionParams& p
     params.browRaise = 0.0f;
     params.browAsym = 0.0f;
     params.squintWeight = 0.0f;
+    params.eyelidBlink = 0.0f;
     params.eyelidBlinkL = 0.0f;
     params.eyelidBlinkR = 0.0f;
+    params.eyeYawDeg = 0.0f;
+    params.eyePitchDeg = 0.0f;
     params.jawShiftX = 0.0f;
     params.jawForward = 0.0f;
+    params.photoFlameWeight = 0.0f;
 
     switch (preset) {
         case ExpressionPreset::Neutral:
@@ -783,12 +848,27 @@ void AnatomyController::applyPreset(ExpressionPreset preset, ExpressionParams& p
             params.facs[17] = 0.45f;
             params.facs[5] = 0.25f;
             break;
+        case ExpressionPreset::PhotoMatchFLAME:
+            if (hasPhotoFlame_) {
+                params.photoFlameWeight = 1.0f;
+                params.eyelidBlink = photoFlameBlink_;
+                params.eyelidBlinkL = photoFlameBlinkL_;
+                params.eyelidBlinkR = photoFlameBlinkR_;
+                params.eyeYawDeg = photoFlameYawDeg_;
+                params.eyePitchDeg = photoFlamePitchDeg_;
+            } else {
+                for (int k = 0; k < 6; ++k) params.au[k] = photoAU_[k];
+                params.jawAngleDeg = photoJawN15_;
+                params.eyelidBlink = photoBlinkN15_;
+            }
+            break;
     }
 }
 
 void AnatomyController::applyViseme(int visemeIdx, float strength, ExpressionParams& params) const {
     const float s = std::clamp(strength, 0.0f, 1.5f);
     params.preset = ExpressionPreset::Custom;
+    params.photoFlameWeight = 0.0f;
     params.smileWeight = 0.0f;
     params.openSmileWeight = 0.0f;
     params.lipPurseWeight = 0.0f;
@@ -1113,6 +1193,7 @@ bool AnatomyController::applyDentalCandidate(int dentalIdx, FaceMeshData& meshDa
     resizeRigVec(openSmileDelta_.deltaPositions);
     resizeRigVec(lipPurseDelta_.deltaPositions);
     resizeRigVec(speechDelta_.deltaPositions);
+    resizeRigVec(photoFlameDelta_.deltaPositions);
     for (int k = 0; k < 6; ++k) resizeRigVec(auDelta_[k]);
     resizeRigFloat(upperLidBlinkWeights_);
     resizeRigFloat(vestibuleDepthWeights_);
@@ -1244,6 +1325,7 @@ bool AnatomyController::loadN17FallbackRig(const std::string& n17RigPath, const 
 }
 
 void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose, const ExpressionParams& expr) const {
+    lastEvaluatedExpr_ = expr;
     const size_t nVerts = meshData.restPositions.size();
     if (nVerts == 0) return;
     // CPU stages (cc::perf; main thread only). The per-vertex passes below are OpenMP-parallel: each writes only its own
@@ -1665,6 +1747,19 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
         cache.rightEye = rightEyeCenterEff_;
     }
     perfLap.lap(kPsSculpt);
+    const float photoFlameWeight = expr.preset == ExpressionPreset::PhotoMatchFLAME ? std::clamp(expr.photoFlameWeight, 0.0f, 1.0f) : 0.0f;
+    if (hasPhotoFlame_ && photoFlameWeight > 0.0f && photoFlameDelta_.deltaPositions.size() == nVerts) {
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += photoFlameDelta_.deltaPositions[i] * photoFlameWeight;
+        // Early in the blend the lips may still be in contact. Use the same
+        // late ramp checked by the photo fitter, releasing it for jaw opening.
+        const float closure = glm::smoothstep(0.8f, 1.0f, photoFlameWeight)
+                            * (1.0f - glm::smoothstep(0.0f, 4.0f, expr.jawAngleDeg));
+        if (closure > 0.0f) {
+            for (const auto& lip : photoLipOffsets_)
+                if (lip.vertex < nVerts) meshData.currentPositions[lip.vertex] += lip.delta * closure;
+        }
+    }
     // 1) Apply expression blendshape deltas (purely oral/midface; masked below forehead hairline)
     const float eyeMidYMask = 0.5f * (leftEyeC.y + rightEyeC.y);
     auto addDelta = [&](const RigDeltaField& field, float weight) {

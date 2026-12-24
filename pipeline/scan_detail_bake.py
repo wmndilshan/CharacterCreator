@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from real_ears import parse_obj_full
 from scan_wrap import load_obj_quads, vertex_normals
 from cc_paths import asset
+from face_detail import install_material_maps
 
 Image.MAX_IMAGE_PIXELS = None
 N = 2048
@@ -307,15 +308,12 @@ def main():
     Image.fromarray(np.clip((nmap * 0.5 + 0.5) * 255, 0, 255).astype(np.uint8)).save(out / "skin_normal.png")
     Image.fromarray(np.clip(rmap, 0, 255).astype(np.uint8)).save(out / "skin_rough.png")
     Image.fromarray(np.clip(smap, 0, 255).astype(np.uint8)).save(out / "skin_spec.png")
-    mtl = (out / "head.mtl").read_text()
-    lines, cur = [], None
-    for ln in mtl.splitlines():
-        lines.append(ln)
-        if ln.startswith("newmtl"):
-            cur = ln.split()[1]
-            if cur == "Material_Skin":
-                lines += ["map_Bump skin_normal.png", "map_Pr skin_rough.png", "map_Ks skin_spec.png"]
-    (out / "head.mtl").write_text("\n".join(lines) + "\n")
+    mtl = out / "head.mtl"
+    install_material_maps(mtl, {
+        "map_Bump": "skin_normal.png",
+        "map_Pr": "skin_rough.png",
+        "map_Ks": "skin_spec.png",
+    })
     meta_p = out / "character_meta.json"
     if meta_p.exists():
         meta = json.loads(meta_p.read_text())

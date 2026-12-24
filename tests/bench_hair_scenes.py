@@ -10,6 +10,7 @@ usage: python tests/bench_hair_scenes.py [--windows N] [--seconds S] [--only nam
 """
 import argparse, json, os, shutil, statistics as stt, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,8 +45,8 @@ def main():
     ap.add_argument("--only", default="")
     args = ap.parse_args()
     only = set(x for x in args.only.split(",") if x)
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    safe_paths.reset_output_dir(OUT, "bench_hair_scenes", default=True)
+    os.makedirs(OUT, exist_ok=True)
     p, b = launch(OUT)
     b.s.settimeout(900)
     g = lambda op, **a: b.call("cmd.apply", op=op, args=a)

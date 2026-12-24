@@ -99,7 +99,8 @@ bool clampEar(inout vec3 qh, vec3 Pg) {
     }
     if (sv.w >= 0.5 * mE) return true;
     vec3 gh = (uHeadInvModel * vec4(Pg, 1.0)).xyz;   // guide point (world -> head), only for the deep-plate fallback
-    if (earSample(s, gh).w >= mE) {
+    vec3 dg = gh - q0;
+    if (dot(dg, dg) < 0.0009 && earSample(s, gh).w >= mE) {
         float lo = 0.0, hi = 1.0;
         for (int it = 0; it < n4; ++it) {
             float mid = 0.5 * (lo + hi);
@@ -256,7 +257,9 @@ void main() {
     float baseWidthM = aSeed.y * (255.0 / 400.0 * 1e-3) * taper;
     float fringeThin = (aOffRest.w > 0.0 && P.z > 0.032 && u > 0.15) ? mix(1.0, 0.78, smoothstep(0.032, 0.068, P.z)) : 1.0;
     float lockTipTaper = mix(1.0, 0.48, smoothstep(0.60, 1.0, u));
-    float widthM = baseWidthM * fringeThin * lockTipTaper * (vellus ? uRawWidthScale : (isFineWisp ? mix(uRawWidthScale, uWidthScale, 0.24) : uWidthScale));
+    float targetScale = isFineWisp ? mix(uRawWidthScale, uWidthScale, 0.24) : uWidthScale;
+    float rootGather = mix(uRawWidthScale, targetScale, smoothstep(0.0, 0.24, u));
+    float widthM = baseWidthM * fringeThin * lockTipTaper * (vellus ? uRawWidthScale : rootGather);
     float wPx = widthM * pxPerM;
     bool wovenPt = fract(floor(shadeBits + 0.5) * 0.5) > 0.25;
     float coreW = wovenPt ? uCoreW * (1.0 - smoothstep(0.85, 0.97, u)) : 0.0;

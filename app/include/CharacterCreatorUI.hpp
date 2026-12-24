@@ -5,6 +5,8 @@
 #include "GarmentEngine.hpp"
 #include "MeshEditor.hpp"
 #include "Timeline.hpp"
+#include "MotionLibrary.hpp"
+#include "FaceMuscles.hpp"
 #include "Camera.hpp"
 #include "FBBrowRenderer.hpp"
 #include "FBBeardRenderer.hpp"
@@ -17,6 +19,7 @@
 #include <functional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace fb {
 
@@ -79,7 +82,7 @@ struct CharacterCreatorUIState {
     int tool = 0;                     // viewport tool: 0 Select 1 Move 2 Rotate 3 Scale 4 Orbit 5 Pan 6 Zoom 7 Pose 8 Sculpt 9 Weight 10 Render
     bool gizmoLocal = true;           // local / world gizmo axes
     bool gizmoSnap = false;           // 15 deg / 1 cm snapping
-    int animEditor = 1;               // 0 Timeline 1 Dope Sheet 2 Graph Editor 3 NLA 4 Motion Graph
+    int animEditor = 0;               // 0 Timeline 1 Dope Sheet 2 Graph Editor 3 NLA 4 Motion Graph
     bool autoKey = false;             // auto-key: committed channel edits are keyed at the playhead
     std::string dopeFilter;           // channel name filter (Dope Sheet / Graph Editor)
     int dopeGroupMask = 0xFF;         // Body, Face, Eyes, FACS, Root (bit per group)
@@ -184,9 +187,26 @@ struct CharacterCreatorUIState {
     char photoFrontPath[512] = "";
     char photoLeftPath[512] = "";
     char photoRightPath[512] = "";
+    char photoBackPath[512] = "";    // the back of the head: hair and nape only
     int photoGenderMode = 0;   // 0=Auto, 1=Female, 2=Male
     bool photoBusy = false;
-    std::string photoStatusMsg;
+    std::string photoStatusMsg;                  // headline (one line; photo_status.hpp)
+    std::vector<std::string> photoStatusDetail;  // per-profile decisions, reasons, inputs: scrollable details box
+    std::string photoStatusFull;                 // "Copy details" text (includes the builder's raw summary and paths)
+    bool photoStatusError = false;               // the last result was a refusal or failure (warning colour)
+    int photoModalRefit = 0;                     // frames left to re-fit the dialog height to new content
+    // geometry of the photo dialog as last drawn (studio.get_state photo.dialog): lets tests check clipping/overlap
+    struct PhotoDialogLayout {
+        bool drawn = false;
+        float win[4] = {0, 0, 0, 0};       // x, y, w, h
+        float detail[4] = {0, 0, 0, 0};    // details box
+        float generate[4] = {0, 0, 0, 0};  // "Generate 3D Human" button (the control below the status)
+        float headline[4] = {0, 0, 0, 0};
+        float winScrollMaxY = 0.0f;        // > 0: the dialog's own content does not fit (something is hidden)
+        float detailScrollMaxY = 0.0f;     // > 0: the details box scrolls (fine; it has a scrollbar)
+        float detailContentH = 0.0f;
+        int detailLines = 0;
+    } photoDialogLayout;
 
     bool showFileBrowser = false;
     int fileBrowserTarget = 0; // 0=photoFront, 1=photoLeft, 2=photoRight, 3=customObj, 4=customSkin
@@ -293,6 +313,7 @@ struct CharacterCreatorContext {
     PartAssetLibrary* partLibrary = nullptr;
     FBBrowParams* brow = nullptr;
     FBBeardParams* beard = nullptr;       // facial hair (FBBeardRenderer)
+    const FBBeardParams* beardPhoto = nullptr;   // the photo head's own beard; null without one
     FBBrowRenderer* browRenderer = nullptr;
     BodySystem* body = nullptr;
     GarmentEngine* garments = nullptr;   // in-app garment engine

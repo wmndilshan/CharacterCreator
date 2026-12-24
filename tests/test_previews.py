@@ -14,6 +14,7 @@ import json, os, shutil, sys, time
 import numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.dirname(__file__))
+import safe_paths
 from bridge_inventory import launch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,9 +69,9 @@ def wait_idle(b, key="pending", timeout=900):
 
 
 def main():
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
-    shutil.rmtree(CACHE, ignore_errors=True)   # cold cache: every image below is rendered in this run
+    safe_paths.reset_output_dir(OUT, "test_previews", default=True)
+    os.makedirs(OUT, exist_ok=True)
+    safe_paths.reset_output_dir(CACHE, "test_previews", default=True)   # cold cache: every image below is rendered in this run
     p, b = launch(OUT)
     b.s.settimeout(900)
     ap = lambda op, **a: b.call("cmd.apply", op=op, args=a, timeout_ms=120000)
@@ -125,7 +126,7 @@ def main():
         # expressions (Facial tab) and body presets (Body tab)
         b.call("studio.click_control", selector={"label": "Facial", "panel": "FBModifyDock", "role": "tab"})
         time.sleep(0.5)
-        b.call("studio.click_control", selector={"label": "Expr", "panel": "FBModifyDock"})
+        b.call("studio.click_control", selector={"label": "Expression", "panel": "FBModifyDock"})
         CATS = ["01-Happy", "02-Sad", "03-Angry", "04-Surprised", "05-Fear & Disgust", "06-Brows & Eyes"]
         for ci in range(6):
             # every expression category (the cards show one category at a time): open the combo, pick the item
