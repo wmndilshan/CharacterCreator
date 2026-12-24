@@ -3814,7 +3814,8 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             pathRow("Left Side (Optional):", ui.photoLeftPath, sizeof(ui.photoLeftPath), 1);
             pathRow("Right Side (Optional):", ui.photoRightPath, sizeof(ui.photoRightPath), 2);
             ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
-            ImGui::TextWrapped("Extra photos of the same person improve the likeness: a half-turned face (about 45\xC2\xB0) or a full profile.");
+            ImGui::TextWrapped("Best likeness: the face turned halfway (about 45\xC2\xB0) in both side photos, one to each side, with the same "
+                               "expression, light and camera as the front. The face shape can then be measured from the skin itself. Full profiles also help.");
             ImGui::PopStyleColor();
             ImGui::Spacing();
 

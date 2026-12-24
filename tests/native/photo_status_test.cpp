@@ -120,6 +120,14 @@ int main() {
     r = describePhotoResult(em, PhotoInputs{});
     check("extra view + profile: both named", has(r.detail, "Geometry: front photo + right profile + left extra view"), join(r.detail));
 
+    // 10b. phase 13: the face was measured from the photos' skin detail, or why it was not
+    r = describePhotoResult(json{{"ok", true}, {"photo_stereo", {{"accepted", true}, {"photos", {"front", "aux1", "aux2"}}}}}, PhotoInputs{});
+    check("stereo used", has(r.detail, "Face shape: measured from 3 photos"), join(r.detail));
+    r = describePhotoResult(json{{"ok", true}, {"photo_stereo", {{"accepted", false}, {"reason", "needs a half-turned photo from each side"}}}}, PhotoInputs{});
+    check("stereo not used: reason", has(r.detail, "Face shape: estimated, not measured (needs a half-turned photo from each side)"), join(r.detail));
+    r = describePhotoResult(json{{"ok", true}, {"photo_stereo", {{"accepted", false}, {"reason", "one photo"}}}}, PhotoInputs{});
+    check("one photo: nothing to say", join(r.detail).find("Face shape") == std::string::npos, join(r.detail));
+
     // 11. a photo of someone else, refused by the identity estimate
     json im = {{"ok", true}, {"identity_prior", {{"auto", {{"warnings", json::array({"The left photo does not look like the person in the front photo.", 3})}}}}}};
     r = describePhotoResult(im, PhotoInputs{});

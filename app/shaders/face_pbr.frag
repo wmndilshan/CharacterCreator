@@ -234,8 +234,8 @@ vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thickness
 // the whole side of the head the ear's red translucency: a vertical orange strip in rear/nape views (P4 X40).
 float earMaskUV(vec2 uv) {
     const float f = 0.012;
-    vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.262, 0.620) - f, vec2(0.262, 0.620) + f, uv));
-    vec2 l = smoothstep(vec2(0.730, 0.345) - f, vec2(0.730, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.885, 0.620) - f, vec2(0.885, 0.620) + f, uv));
+    vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.195, 0.620) - f, vec2(0.195, 0.620) + f, uv));
+    vec2 l = smoothstep(vec2(0.798, 0.345) - f, vec2(0.798, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.885, 0.620) - f, vec2(0.885, 0.620) + f, uv));
     return max(r.x * r.y, l.x * l.y);
 }
 

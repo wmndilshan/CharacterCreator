@@ -12,6 +12,10 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
     gResearch.browParams.eumelanin = jm.value("brow_eumelanin", gResearch.browParams.eumelanin);
     gResearch.browParams.thickness = jm.value("brow_thickness", gResearch.browParams.thickness);   // measured on the parsed brows
     gResearch.browParams.density = jm.value("brow_density", gResearch.browParams.density);
+    // The full-face skin (pipeline/photo_skin.py) carries the photographed brows; strands on top would draw them twice.
+    // The brow toggle in the editor turns the strands back on.
+    const bool photoSkin = jm.value("brows_in_skin", false);
+    gResearch.browParams.enabled = !photoSkin;
     if (!gFBH) return;
     // Hairstyle from the photo measurements (pipeline/hair_analysis.py hair_init): length class from the side views,
     // a base parameter set chosen by class and curl, then every measured region field. The side-silhouette style

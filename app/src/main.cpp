@@ -270,6 +270,18 @@ struct ResearchState {
     int wboitW = 0, wboitH = 0;
 };
 ResearchState gResearch;
+// skin.png of a photo build with the full-face skin: its dark areas are the person's (lashes, brow tails, stubble), so the
+// shader's cleanup of old baked temple smudges must leave it alone while it is the active atlas
+std::string gPhotoSkinPath;
+static bool photoSkinActive(const fb::FaceMeshData& mesh) {
+    if (gPhotoSkinPath.empty()) return false;
+    std::string active = gResearch.skinAtlasOverride;      // empty: the head's own material, as when it was opened at launch
+    if (active.empty())
+        for (const auto& kv : mesh.materials)
+            if (kv.second.name == "Material_Skin") active = kv.second.diffuseTexPath;
+    return active == gPhotoSkinPath || fs::path(active).lexically_normal() == fs::path(gPhotoSkinPath).lexically_normal();
+}
+static int templeBakeMode(const fb::FaceMeshData& mesh) { return photoSkinActive(mesh) ? 2 : gResearch.cleanTempleBake; }
 fb::FBHairStudio* gFBH = nullptr; // active when hairBsdfMode == 9
 fb::BodySystem* gBody = nullptr;   // full SMPL body carrying the FLAME head (UI toggle or --body)
 fb::GarmentEngine* gGarmentEngine = nullptr;   // in-app clo3d garment engine (the wardrobe document)
@@ -728,9 +740,7 @@ void drawScene(
                 sh.setFloat("uGumPinkness", ld.gumPinkness);
                 sh.setFloat("uLashDarkness", gResearch.eyeGrade.lashDarkness);
             }
-            if (!skinOnlyFast) {
-                sh.setInt("uCleanTempleBake", gResearch.cleanTempleBake);
-            }
+            sh.setInt("uCleanTempleBake", templeBakeMode(meshData));   // the fast skin shaders read it too: unset (0) painted the temples
             if (!isFastHead) {
                 sh.setInt("uRenderMode", mode);
                 sh.setVec3("uWireframeColor", wireCol);
@@ -836,7 +846,7 @@ void drawScene(
                        std::abs(ld.lipRoughness - 0.42f) < 0.005f &&
                        std::abs(ld.lipWetline - 0.16f) < 0.005f;
             };
-            const bool useSkinFast = isFastHead && matId == 1 && !tie && gResearch.cleanTempleBake == 2 && gResearch.faceSkinFastShader != nullptr;
+            const bool useSkinFast = isFastHead && matId == 1 && !tie && templeBakeMode(meshData) == 2 && gResearch.faceSkinFastShader != nullptr;
             const bool useLean = useSkinFast && gResearch.faceSkinLeanShader != nullptr && isDefaultSkinGrading() && matTuning.enablePoreNormal;
             const fb::Shader& grpSh = useLean ? *gResearch.faceSkinLeanShader : (useSkinFast ? *gResearch.faceSkinFastShader : fSh);
             grpSh.use();
@@ -2439,7 +2449,10 @@ int main(int argc, char** argv) {
             gResearch.eyeGrade.scleraWarmth = 0.06f;
         }
         // Subtle natural ear pin-back + cartilage relief on non-ER3 FLAME ears in Studio HD mode
-        if (gResearch.studioHD && !isER3) {
+        if (photoSkinActive(meshData)) {      // ears placed by the photos: the stock pin-back tears their rim
+            exprParams.sculpt.earProtrusionDeg = 0.0f;
+            exprParams.sculpt.earCartilageRelief = 0.0f;
+        } else if (gResearch.studioHD && !isER3) {
             exprParams.sculpt.earProtrusionDeg = -4.5f;
             exprParams.sculpt.earCartilageRelief = 0.55f;
         } else if (isER3) {
@@ -2694,8 +2707,8 @@ int main(int argc, char** argv) {
         exprParams.preset = fb::ExpressionPreset::Neutral;
         auto& sc = exprParams.sculpt;
         sc.useParametricBase = true;
-        sc.earProtrusionDeg = -4.5f;
-        sc.earCartilageRelief = 0.55f;
+        sc.earProtrusionDeg = photoSkinActive(meshData) ? 0.0f : -4.5f;
+        sc.earCartilageRelief = photoSkinActive(meshData) ? 0.0f : 0.55f;
         gResearch.skinGrade = fb::SkinGradingParams{};
         gResearch.eyeGrade = fb::EyeGradingParams{};
         gResearch.browParams = fb::FBBrowParams{};
@@ -2956,6 +2969,7 @@ int main(int argc, char** argv) {
             exprParams.sculpt.useParametricBase = false;
             exprParams.sculpt.earProtrusionDeg = -4.5f;
             exprParams.sculpt.earCartilageRelief = 0.55f;
+            gPhotoSkinPath.clear();                    // the previous head's
             syncSubjectAppearance();
             if (!sPng.empty() && fs::exists(sPng)) {
                 if (textures.find(sPng) == textures.end()) {
@@ -2975,6 +2989,8 @@ int main(int argc, char** argv) {
             gResearch.eyeGrade.irisBrightness = jm.value("iris_brightness", gResearch.eyeGrade.irisBrightness);
             gFBH->spec = keptStyle;
             applyPhotoHairAndBrows(jm);
+            gPhotoSkinPath = jm.value("brows_in_skin", false) ? sPng : std::string();
+            if (photoSkinActive(meshData)) exprParams.sculpt.earProtrusionDeg = exprParams.sculpt.earCartilageRelief = 0.0f;
             applyPhotoFacialHair(jm);
             controller.applyPreset(fb::ExpressionPreset::Neutral, exprParams);
             controller.evaluate(meshData, noseParams, exprParams);
@@ -4081,6 +4097,7 @@ int main(int argc, char** argv) {
             if (gBody->enabled && gBody->applyNeckWeld(meshData)) {
                 meshData.recomputeNormalsAndSyncGPUVertices();
                 gBody->blendNeckWeldNormals(meshData);
+                gBody->updateNeckClearance(meshData);
             }
         }
         auto td1 = std::chrono::high_resolution_clock::now();
@@ -4159,8 +4176,9 @@ int main(int argc, char** argv) {
         }
         if (on) {
             syncBodyToneToFace();
-            if (gBody->needsNeckRecapture() || !bodyWasOn) {
-                gBody->restoreNeckBase(meshData);
+            const bool plainNeck = gBody->neckOverwritten(meshData);
+            if (plainNeck || gBody->needsNeckRecapture() || !bodyWasOn) {
+                if (!plainNeck) gBody->restoreNeckBase(meshData);
                 gBody->captureNeckBase(meshData);
                 changed = true;
             }
@@ -4178,6 +4196,7 @@ int main(int argc, char** argv) {
                 {
                     CC_PERF_SCOPE("body.sync.neck_weld.blend_normals");
                     gBody->blendNeckWeldNormals(meshData);
+                    gBody->updateNeckClearance(meshData);
                 }
                 {
                     CC_PERF_SCOPE("body.sync.neck_weld.gpu");
@@ -4185,6 +4204,7 @@ int main(int argc, char** argv) {
                 }
                 gBody->lastWeldMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tw0).count();
             }
+            changed |= gBody->refreshNeckClearance();   // collars stay outside the head's neck
             if (gFBH) {
                 gFBH->anim.externalDriven = true;
                 gFBH->anim.external = gBody->headWorld();

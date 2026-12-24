@@ -95,6 +95,10 @@ struct BodyGarment {
     std::vector<std::array<glm::vec3, kAnchors>> anchorLocal;
     std::vector<std::array<float, kAnchors>> anchorW;
     std::vector<glm::vec3> pos, nrm;
+    std::vector<glm::vec3> fitPos;                       // positions before the neck clearance (what the fit / simulation gave)
+    std::vector<std::array<uint32_t, 4>> neckNear;       // garment vertex + its 3 nearest head-neck vertices (weld slots)
+    uint64_t neckNearKey = 0;
+    bool uploaded = false;                               // since the last refreshNeckClearance()
     // Phase 15 dynamics (PBD secondary motion over the binding): target = bound pose, sim = simulated particles
     std::vector<glm::vec3> target, simPos, simPrev, bodyN;
     std::vector<float> bodyD, freedom, coverD;   // coverD: outer-layer limit plane (tuck), +inf where uncovered
@@ -244,8 +248,15 @@ public:
     bool applyNeckWeld(FaceMeshData& mesh);
     // blendNeckWeldNormals: C1 normal continuity across the FLAME/SMPL neck seam after recomputeNormalsAndSyncGPUVertices.
     void blendNeckWeldNormals(FaceMeshData& mesh) const;
+    // updateNeckClearance: records the welded neck (call after blendNeckWeldNormals); refreshNeckClearance: once per frame,
+    // re-uploads garments that were last placed against an older neck. True when something was uploaded.
+    void updateNeckClearance(const FaceMeshData& mesh);
+    bool refreshNeckClearance();
     void restoreNeckBase(FaceMeshData& mesh) const;
-    bool needsNeckRecapture() const { return weldDirty_; }
+    bool needsNeckRecapture() const { return weldDirty_ || coverStale(); }
+    // neckOverwritten: something evaluated the head again without the weld (thumbnails, a preset, a new head): the neck in
+    // currentPositions is the plain one and must be captured and welded again.
+    bool neckOverwritten(const FaceMeshData& mesh) const;
     size_t neckWeldVertexCount() const { return weld_.idx.size(); }
     // face albedo near the neck (linear sRGB), used to sync the body tone to the head atlas
     void setFaceSkinLinear(const glm::vec3& c) { faceSkinLinear_ = c; }
@@ -410,6 +421,22 @@ private:
     void rebuildIndexBuffer();
     std::array<float, kMeasCount> measureShape(const std::vector<float>& vshaped, const std::vector<float>& joints) const;
     void prepareNeckWeld(const std::vector<glm::vec3>& base);
+    // The head's neck may be wider than the body the garments were fitted to: collars are kept outside it at display time.
+    void clearNeck(BodyGarment& g, std::vector<glm::vec3>& P) const;
+    std::vector<glm::vec3> neckP_, neckN_;   // welded neck surface of this frame (world space, as the garments), one entry per weld slot
+    std::vector<glm::vec3> neckUsed_;        // the surface the garments were last placed against
+    // Neck vertices lying under a garment are tucked below it (garment triangles are larger than the gap they leave).
+    struct NeckCover { uint32_t slot; int garment; uint32_t tri; };
+    std::vector<NeckCover> cand_;                        // garment triangles near each neck vertex
+    std::vector<glm::vec3> candPos_, candP_;             // cloth and neck when cand_ was collected (relative to the neck joint)
+    std::vector<std::array<uint32_t, 2>> coverVerts_;   // (garment, vertex) of those triangles, and where they were
+    std::vector<glm::vec3> coverPos_;
+    uint64_t coverKey_ = 0;
+    std::vector<glm::vec3> weldOut_;                    // what applyNeckWeld last wrote (head frame)
+    uint64_t garmentSetKey() const;
+    bool coverStale() const;
+    bool coverMoved(const std::vector<glm::vec3>& since, float limit) const;
+    void tuckUnderCloth(std::vector<glm::vec3>& p);
 
     bool ready_ = false;
     zdskin::SmplModel smpl_;

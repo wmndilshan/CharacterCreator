@@ -174,6 +174,15 @@ inline PhotoResultView describePhotoResult(const nlohmann::json& meta, const Pho
                 else v.detail.push_back("Geometry: front photo + " + usedList + " profile" + (usedList.find('+') != std::string::npos ? "s" : "") + plus);
             }
         }
+        // the face measured from the skin detail two photos share (pipeline/photo_stereo.py), or what kept it from being used
+        if (v.ok && meta.contains("photo_stereo") && meta["photo_stereo"].is_object()) {
+            const auto& ps = meta["photo_stereo"];
+            const std::string why = d::str(ps, "reason");
+            if (ps.value("accepted", false))
+                v.detail.push_back("Face shape: measured from " + std::to_string(ps.contains("photos") && ps["photos"].is_array() ? ps["photos"].size() : 0) + " photos");
+            else if (!why.empty() && why != "one photo" && why != "not run")
+                v.detail.push_back("Face shape: estimated, not measured (" + why + ")");
+        }
         // photos the identity estimate refused (someone else's face): identity_prior.auto.warnings
         if (v.ok && meta.contains("identity_prior") && meta["identity_prior"].is_object()) {
             const auto& ip = meta["identity_prior"];
