@@ -42,6 +42,8 @@ def main():
     iris_c = np.stack([np.interp(r, centers[centers < 1.0], rel[centers < 1.0, k]) for k in range(3)], -1)
     # photo sclera reference is lid-shadowed (bluish fill light); re-warm to the measured iris hue
     iris_c = iris_c * sclera[None, None] * iris_gain * np.array([0.90, 0.965, 1.10])
+    if "photo_lift" in prof:      # the face skin keeps the photo's own colours: so does the iris (blue eyes stay blue)
+        iris_c = np.stack([np.interp(r, centers[centers < 0.85], bgr[centers < 0.85, k]) for k in range(3)], -1) * float(prof["photo_lift"])
 
     # stroma: angular fibres (multi-frequency), radial streaks, crypts, collarette
     a = np.zeros((N, N))

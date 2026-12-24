@@ -326,6 +326,9 @@ def parse_skin_triangles(obj_path: Path):
     return np.asarray(uvs, dtype=np.float64), np.asarray(tris_v, dtype=np.int32), np.asarray(tris_vt, dtype=np.int32)
 
 
+BEARD_STRANDS_MIN = 0.35     # below this coverage (stubble up to ~3.5 mm) the photographed skin shows the beard by itself
+
+
 def project_persp(V_rot: np.ndarray, sc: float, f_px: float, tx: float, ty: float):
     d_cam = max(0.05, f_px / max(sc, 1e-3))
     denom = np.maximum(0.25 * d_cam, d_cam - V_rot[:, 2])
@@ -334,7 +337,7 @@ def project_persp(V_rot: np.ndarray, sc: float, f_px: float, tx: float, ty: floa
     return px, ps
 
 
-def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_script: Path, out_eye_png: Path) -> bool:
+def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_script: Path, out_eye_png: Path, photo_tone: bool = False) -> bool:
     """Extract radial iris+sclera BGR profile around landmarks 468/473 and synthesize eye.png via eye_texture.py."""
     if not eye_script.exists():
         return False
@@ -393,11 +396,16 @@ def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_scrip
         return False
     prof_bgr = bgr_accum / w_accum[:, None]
     prof_path = out_eye_png.parent / "iris_profile.json"
-    prof_path.write_text(json.dumps({"bins": bins.tolist(), "bgr": prof_bgr.tolist()}, indent=2))
+    prof = {"bins": bins.tolist(), "bgr": prof_bgr.tolist()}
+    if photo_tone:
+        prof["photo_lift"] = 1.45        # the lids and lashes shade the iris in a photo; the renderer shades it again
+    prof_path.write_text(json.dumps(prof, indent=2))
+    # with the photographed skin around it a studio-white eyeball glares: lift the photo's shadowed white only part of the way
+    white = float(np.clip(1.5 * float(np.mean(scl)), 0.52, 0.78)) if photo_tone else 0.78
     try:
         # iris_gain 0.75: the photo-relative iris read ~1.3x too light against the subject's photo in the camera-matched
         # comparison (likeness_eval compare_front_camera.png)
-        rc = subprocess.run([sys.executable, str(eye_script), str(prof_path), str(out_eye_png), "0.78", "0.75"], check=False).returncode
+        rc = subprocess.run([sys.executable, str(eye_script), str(prof_path), str(out_eye_png), f"{white:g}", "0.75"], check=False).returncode
         return rc == 0 and out_eye_png.exists()
     except Exception:
         return False
@@ -1511,7 +1519,7 @@ def analyse_facial_hair(bgr: np.ndarray, lms: np.ndarray, parse) -> tuple[dict |
     return r, meta
 
 
-def photo_hair_metrics(bgr, lms, front_parse, left_path, right_path) -> dict:
+def photo_hair_metrics(bgr, lms, front_parse, left_path, right_path, three_quarter=(), short_likely=False) -> dict:
     """Hairline / silhouette measurements of the photos (pipeline/hair_analysis.py), the targets of the hairstyle fit."""
     try:
         import hair_analysis as ha
@@ -1522,6 +1530,9 @@ def photo_hair_metrics(bgr, lms, front_parse, left_path, right_path) -> dict:
                 img = cv2.imread(str(pth))
                 if img is not None:
                     out[k] = ha.analyse(img, view="side")
+        if "left" not in out and "right" not in out:
+            out["three_quarter"] = [ha.side_metrics(p) for p in three_quarter]
+            out["short_likely"] = bool(short_likely)
         init = ha.hair_init(out)
         if init:
             out["init"] = init
@@ -2312,6 +2323,40 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     V_posed_5023 = V_neutral_5023 + (posed(np.arange(len(vt)), beta, psi, jaw_rad) - (vt + S50 @ beta))
 
     masks = pickle.load(open(FLAME_MASKS, "rb"), encoding="latin1")
+    # Stage 2f (phase 13): the photos' own skin detail measures the surface where two photos overlap. Accepted, it
+    # replaces the landmark fit's shape, camera and photo expression; else everything above stands.
+    import photo_refine
+    import photo_skin
+    import photo_stereo
+    full_skin = photo_skin.MODE == "full" and np.all(obs2d >= 0) and landmarks_json is None
+    photos, stereo = None, None
+    if full_skin or photo_stereo.MODE != "off":
+        yaw_front = -float(view_weights.get("yaw_deg", 0.0)) if isinstance(view_weights, dict) else 0.0
+        photos = photo_refine.load_photos((front_path, bgr, lms, yaw_front), aux_views or [], detect_face, MP_TO_IBUG68)
+        stereo_model = photo_stereo.load_model(gen_fd, lmk_f, lmk_b, np.r_[np.asarray(masks["left_eyeball"]), np.asarray(masks["right_eyeball"])])
+        if prior_report.get("used") and len(photos) > 1:
+            stereo = photo_refine.stereo(photos, identity_prior, stereo_model)
+    stereo_used = bool(stereo and stereo["report"].get("accepted"))
+    if stereo_used:
+        fv = stereo["views"]["front"]
+        V_neutral_5023 = vt_gen + stereo_model["S"] @ stereo["shape"]
+        V_posed_5023 = V_neutral_5023 + stereo["expr_basis"] @ fv.psi
+        cam_ = photo_refine.camera_from_view(fv, V_posed_5023[::7])
+        stereo["report"]["front_camera_error_px"] = round(cam_["error_px"], 2)
+        R_cam, sc, f_px, tx, ty = cam_["R"], cam_["sc"], cam_["f_px"], cam_["tx"], cam_["ty"]
+        px_fit, ps_fit = project_persp((R_cam @ np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]]).T).T, sc, f_px, tx, ty)
+        rms_px_raw = float(np.sqrt(np.mean(np.sum((px_fit - obs2d) ** 2, axis=1))))
+    lids_report = None
+    if full_skin:
+        balls = [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])]
+        L_n, L_p = (np.einsum("lk,lkc->lc", lmk_b, V[F[lmk_f]]) for V in (V_neutral_5023, V_posed_5023))
+        px_l, ps_l = project_persp(L_p @ R_cam.T, sc, f_px, tx, ty)
+        d_n, d_p, lids_report = photo_refine.fit_lids(V_neutral_5023, V_posed_5023, L_n, L_p, px_l, ps_l, obs2d, balls,
+                                                      np.setdiff1d(np.arange(len(V_neutral_5023)), np.concatenate(balls)))
+        V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_p
+        print("eyelid opening:", json.dumps(lids_report), file=sys.stderr)
+    if stereo is not None:
+        print("photo stereo:", json.dumps(stereo["report"]), file=sys.stderr)
     op = np.load(TRANSFER_NPZ)
     eyeball_set = set(masks["left_eyeball"].tolist()) | set(masks["right_eyeball"].tolist())
     verts_f5 = np.asarray(op["verts_f5"], dtype=np.float64)
@@ -2337,6 +2382,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     trust = np.zeros(68, bool)
     trust[17:31] = True     # brows + nose bridge / tip line
     trust[36:48] = True     # eyes
+    if stereo_used:
+        trust[:] = False    # a measured surface is not bent back toward landmark guesses
     d3_lmk[~trust] = 0.0
     d3_norm = np.linalg.norm(d3_lmk, axis=1, keepdims=True)
     d3_lmk *= np.minimum(1.0, RBF_CAP_M / np.maximum(d3_norm, 1e-9))
@@ -2364,7 +2411,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     # The cheek-width residual is the front-only fallback for the parsed outline stage: it runs when that stage did not
     # run or was rejected. Multi-view and Workspace fits stay under their own silhouette gates.
     if (FACE_OUTLINE_FIT and not outline_report.get("accepted") and not side_views_data and not left_path
-            and not right_path and not al_views and landmarks_json is None and proute.cheek_fallback_allowed()):
+            and not right_path and not al_views and landmarks_json is None and proute.cheek_fallback_allowed() and not stereo_used):
         dx, report = fit_cheek_width(V_posed_5023, masks, obs2d, R_cam, sc, f_px, tx, ty, W_img)
         if report:
             # Transfer the same residual to the editable head after the central landmark warp.
@@ -2439,7 +2486,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 lines_out.append(line)
     head_obj.write_text("".join(lines_out))
 
-    eye_ok = sample_iris_profile_and_make_eye(bgr, lms, P13 / "pipeline/eye_texture.py", eye_png)
+    eye_ok = sample_iris_profile_and_make_eye(bgr, lms, P13 / "pipeline/eye_texture.py", eye_png, photo_tone=full_skin)
     mtl_txt = asset("heads/neutral_studio_head.mtl").read_text()
     mtl_txt = mtl_txt.replace("../skin/skin_neutral_base.png", "skin.png")
     if eye_ok:
@@ -2480,12 +2527,47 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
         f_px=f_px, front_parsing=front_parse, side_views=side_views_data, facial_hair=fh_res
     )
+    skin_report = {"mode": "legacy"}
+    if full_skin:
+        try:
+            def to_object(V):
+                return verts_f5 + apply_transfer(V - verts_f5[:5023], op) + (delta_v if not stereo_used else 0.0)
+            skin_report = {"mode": "full", **photo_refine.skin(
+                out_dir, photos, {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty}, V_obj_posed,
+                np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), stereo, to_object, stereo_model, uvs, tris_v, tris_vt, V_neutral_5023,
+                np.r_[masks["left_ear"], masks["right_ear"]])}
+            # brows and short stubble are in the skin now; strands on top would draw them twice
+            if fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
+                fh_meta.update(detected=False, in_skin=True)
+            elif fh_meta.get("detected"):
+                photo_refine.dense_beard_only(out_dir / "beard_coverage.png")
+        except Exception as e:      # the first baker's skin.png is still there
+            skin_report = {"mode": "legacy", "error": f"{type(e).__name__}: {e}"[:300]}
+            print(f"Warning: full-face skin failed, central skin kept ({skin_report['error']})", file=sys.stderr)
     if (out_dir / "beard_coverage.png").exists() and fh_meta.get("detected"):
         fh_meta["beard_coverage_png"] = str((out_dir / "beard_coverage.png").resolve())
     fh_meta["skin_provenance_png"] = str((out_dir / "skin_provenance.png").resolve())
 
+    tq_parses = []
+    if full_skin and skin_report["mode"] == "full":
+        for q in photos[1:]:
+            lab = cv2.imread(str(out_dir / f"parse_{q['name']}.png"), cv2.IMREAD_GRAYSCALE)
+            if lab is not None and lab.shape == q["bgr"].shape[:2]:
+                tq_parses.append((q["bgr"], lab))
     g_blend = -0.85 if gender == "male" else (0.85 if gender == "female" else 0.0)
     shape_pc = beta[:24].tolist()
+
+    hair_photo = photo_hair_metrics(bgr, lms, front_parse, left_path, right_path, [p for _, p in tq_parses],
+                                    gender == "male" or gender != "female" and max(
+                                        fh_meta.get("regions", {}).get(k, {}).get("coverage", 0.0) for k in ("moustache", "chin")) > 0.08)
+    if skin_report["mode"] == "full":
+        # the light on the hair is the light on the skin: its cast, and an underexposed photo lifted towards medium skin
+        import hair_analysis
+        lum = float(np.dot(skin_report["tone_linear"], (0.2126, 0.7152, 0.0722)))
+        colour = hair_analysis.hair_colour([(bgr, front_parse)] + tq_parses, np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0),
+                                           clipped=hair_photo.get("init", {}).get("class") == "short")
+        if colour is not None:
+            hair_eu, hair_pheo = melanin_from_colour(colour)
 
     meta = {
         "ok": True,
@@ -2512,6 +2594,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
         "multiview": mv_report,
         "aux_views": aux_report,
+        "photo_stereo": stereo["report"] if stereo else {"accepted": False, "reason": "one photo" if not aux_views else "not run"},
+        "photo_skin": skin_report,
+        "eyelid_opening": lids_report,
+        "brows_in_skin": skin_report["mode"] == "full",
         "face_outline": outline_report,
         "observations": observations,
         "identity_prior": prior_report,
@@ -2528,7 +2614,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "photo_detail": json.loads((out_dir / "photo_relief.json").read_text()) if (out_dir / "photo_relief.json").exists() else {"enabled": False},
         "facial_hair": fh_meta,
         "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path)) if v},
-        "hair_photo": photo_hair_metrics(bgr, lms, front_parse, left_path, right_path),
+        "hair_photo": hair_photo,
     }
     hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px, lms)
     meta.update(hints)

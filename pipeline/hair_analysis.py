@@ -101,6 +101,13 @@ def front_metrics(parse: np.ndarray, P: np.ndarray, bgr=None) -> dict:
         return float(xs.max() - xs.min()) if len(xs) else 0.0
     out["width_temple"] = round(width(row) / face_w, 3)
     out["width_top"] = round(width(0.5 * (row + top)) / face_w, 3)
+    # loose hair in front of or beside the neck: its lowest point under the mouth (IOD) and on how many sides
+    ym = 0.5 * (P[61, 1] + P[291, 1])
+    low = hair[int(min(ym, H - 1)):]
+    if low.sum() > 0.06 * iod * iod:
+        out["below_mouth"] = round(float(np.percentile(np.nonzero(low)[0], 98)) / iod, 3)
+        c = int(np.clip(xc, 0, W - 1))
+        out["below_mouth_sides"] = int((low[:, :c].sum() > 0.03 * iod * iod)) + int((low[:, c:].sum() > 0.03 * iod * iod))
     # side band beside the eyes: from the outer eye corner outwards to the head outline, brow -> eye height
     yt, ye = int(yb - 0.15 * iod), int(max(P[33, 1], P[263, 1]))
     band = np.zeros_like(hair)
@@ -110,17 +117,71 @@ def front_metrics(parse: np.ndarray, P: np.ndarray, bgr=None) -> dict:
     out["side_cover"] = round(float((hair & band).sum()) / max(1.0, float(band.sum())), 3)
     if bgr is not None:
         hm = hair.copy(); hm[int(yb):] = False
+        if hm.any():
+            out["hair_lum"] = round(float(np.median(bgr[hm] @ np.array([0.0722, 0.7152, 0.2126]))) / 255.0, 3)
         c = curl_coherence(bgr, hm, iod)
         if c is not None:
             out["curl_coherence"] = round(c, 3)
     return out
 
 
+SHORT_NAPE = 0.235
+EAR_VISIBLE = 0.008         # ear pixels over the squared skin height; uncovered ears measure 0.04-0.10
+
+
+def init_without_profile(hp: dict) -> dict | None:
+    """Starting groom when no side photo exists: from the three-quarter photos (hp["three_quarter"], side_metrics of each)
+    and the front one. A three-quarter view hides the nape, so a tail shows in one photo at most. Hair seen below the
+    ears in every view is loose; in one view only, a tail; in none, the hair is short or tied up, which these photos
+    cannot tell apart: hp["short_likely"] (a beard was measured, or the user said male) decides, and "certain" is False."""
+    f = hp["front"]
+    tq = [t for t in hp.get("three_quarter") or [] if t and not t.get("bald")]
+    nape = [t["nape_low"] for t in tq if t.get("nape_low") is not None]
+    below = f.get("below_mouth", -1.0)
+    certain = True
+    if len(nape) > 1 and min(nape) >= SHORT_NAPE or not nape and below > 0.25 and f.get("below_mouth_sides") == 2:
+        low = min(nape) if nape else below
+        cls = "medium" if low < 0.45 else "long"
+    elif nape and max(nape) >= 0.10 or f.get("below_mouth_sides") == 1:
+        cls = "tied"
+    else:
+        cls, certain = "short" if hp.get("short_likely") else "tied", False
+    # typical side measurements of the class; the photographed crown height still counts
+    side = {"nape_low": {"short": 0.12, "tied": 0.30, "medium": 0.34, "long": 0.60}[cls], "back_ext": 0.6, "ear_area": 0.05,
+            "top_ext": float(np.mean([t["top_ext"] for t in tq if t.get("top_ext") is not None] or [0.3]))}
+    r = hair_init({"front": f, "left": side, "class": cls})
+    r["evidence"].update(source="three-quarter photos" if tq else "front photo", certain=certain,
+                         nape_low=[round(x, 3) for x in nape], ear_area=[t.get("ear_area") for t in tq], back_ext=None)
+    return r
+
+
+def hair_colour(views, gain=(1.0, 1.0, 1.0), clipped=False):
+    """Median linear colour of the scalp hair over the parsed photos [(bgr, parse)], times gain; None with too few pixels.
+    clipped (short hair): the darker pixels only, because clippered sides show skin between the hairs."""
+    import cv2
+    from photo_skin import to_linear
+    px = []
+    for bgr, lab in views:
+        if lab is None or lab.shape[:2] != bgr.shape[:2]:
+            continue
+        r = max(3, bgr.shape[1] // 200) | 1
+        m = cv2.erode((lab == HAIR).astype(np.uint8), np.ones((r, r), np.uint8)) > 0
+        v = bgr[m][:, ::-1].astype(np.float64) / 255.0
+        if len(v) > 500:
+            px.append(v[np.random.default_rng(0).choice(len(v), min(len(v), 30000), replace=False)])
+    if not px:
+        return None
+    px = np.concatenate(px)
+    lum = px @ np.array([0.2126, 0.7152, 0.0722])
+    lo, hi = np.percentile(lum, [5, 60] if clipped else [30, 85])
+    return to_linear(np.median(px[(lum >= lo) & (lum <= hi)], 0)) * np.asarray(gain, np.float64)
+
+
 def hair_init(hp: dict) -> dict | None:
     """Starting groom from the photo measurements, for any length (bald photos: None, the caller hides the hair).
 
     Length class from the side views: the lowest hair below the ear bottom over the skin-box height (nape_low)
-      short  < 0.22  (hair ends near the ear: S1, S7)
+      short  < 0.235 (hair ends near the ear: S1, S7)
       medium < 0.45  (jaw / chin length: S2, S3)
       long   >= 0.45 (S4, S5)
     Curl from the orientation coherence of the hair texture, fringe from a forehead covered by hair (hairline_h <
@@ -128,17 +189,29 @@ def hair_init(hp: dict) -> dict | None:
     measured field then overrides it. The numbers are a prior: the appearance fit refines them against renders."""
     f = hp.get("front") or {}
     sides = [hp[k] for k in ("left", "right") if isinstance(hp.get(k), dict) and not hp[k].get("bald") and hp[k]]
+    if not sides and not f.get("bald") and f.get("hairline_h") is not None:
+        return init_without_profile(hp)
     if f.get("bald") or not sides or f.get("hairline_h") is None:
         return None
-    nape = float(np.mean([s["nape_low"] for s in sides if s.get("nape_low") is not None] or [0.5]))
+    # the longer side: a tail or long hair may hang on the far side of one of the photos, and photos crop the back
+    nape = float(max([s["nape_low"] for s in sides if s.get("nape_low") is not None] or [0.5]))
+    ear = float(np.mean([s.get("ear_area", 0.0) for s in sides]))
     back = float(np.mean([s["back_ext"] for s in sides if s.get("back_ext") is not None] or [0.7]))
     top = float(np.mean([s["top_ext"] for s in sides if s.get("top_ext") is not None] or [0.3]))
     coh = f.get("curl_coherence")
     curl = float(np.clip((0.85 - coh) / 0.30, 0.0, 1.0)) if coh is not None else 0.0
+    curl *= float(np.clip((f.get("hair_lum", 1.0) - 0.08) / 0.06, 0.0, 1.0))       # nearly black in the photo: noise, not strands
     fringe = f["hairline_h"] < 0.30
     vol = float(np.clip((f.get("width_top", 1.0) - 1.0) / 0.4, -0.5, 0.5))
-    cls = "short" if (nape < 0.22 and back < 0.8) else "medium" if nape < 0.45 else "long"
-    if cls == "short":
+    cls = "short" if (nape < SHORT_NAPE and back < 0.8) else "medium" if nape < 0.45 else "long"
+    if hp.get("class") in ("short", "medium", "long", "tied"):    # decided by init_without_profile
+        cls = hp["class"]
+    elif cls == "medium" and ear > EAR_VISIBLE and not fringe:      # below the ears, yet both ears are free: tied back
+        cls = "tied"
+    if cls == "tied":
+        base = "ponytail_high" if top > 0.40 else "ponytail_low"      # hair piled well above the forehead: tied high
+        fields = {}
+    elif cls == "short":
         base = "curly_top" if curl > 0.6 else "side_part"
         fields = {"lengthTopCm": round(float(np.clip(2.0 + 12.0 * top, 2.0, 14.0)), 2),
                   "lengthSideCm": 2.0, "lengthBackCm": 2.5, "taper": 0.5, "taperHeightDeg": 10.0,
@@ -152,12 +225,13 @@ def hair_init(hp: dict) -> dict | None:
         base = "long_curly" if curl > 0.6 else "long_straight_layered"
         side = float(np.clip(30.0 + 40.0 * (nape - 0.45), 30.0, 55.0))
         fields = {"lengthTopCm": round(side * 0.95, 2), "lengthSideCm": round(side, 2), "lengthBackCm": round(side * 1.08, 2)}
-    fields["curlPattern"] = round(1.0 + 2.3 * curl, 2)
+    if cls != "tied":                                                # tied styles are drawn sleek
+        fields["curlPattern"] = round(1.0 + 2.3 * curl, 2)
     fields["bangsLengthCm"] = 8.0 if fringe and cls != "short" else 0.0
     if fringe and cls != "short":
         fields["bangsWidth"] = 0.75
     return {"class": cls, "base_style": base, "fields": fields,
-            "evidence": {"nape_low": round(nape, 3), "back_ext": round(back, 3), "top_ext": round(top, 3),
+            "evidence": {"nape_low": round(nape, 3), "ear_area": round(ear, 4), "back_ext": round(back, 3), "top_ext": round(top, 3),
                          "curl_coherence": coh, "curl": round(curl, 3), "fringe": bool(fringe), "hairline_h": f["hairline_h"]}}
 
 
@@ -179,6 +253,7 @@ def side_metrics(parse: np.ndarray) -> dict:
     out["back_ext"] = round(float(np.percentile(back, 99)) / hgt, 3)
     out["top_ext"] = round(float(y0 - np.percentile(hy, 1)) / hgt, 3)
     ear = np.isin(parse, EARS)
+    out["ear_area"] = round(float(ear.sum()) / (hgt * hgt), 4)
     if ear.sum() > 50:
         eb = float(np.nonzero(ear)[0].max())
         out["nape_low"] = round(float(np.percentile(hy, 99) - eb) / hgt, 3)
