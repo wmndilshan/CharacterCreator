@@ -177,6 +177,15 @@ def hair_colour(views, gain=(1.0, 1.0, 1.0), clipped=False):
     return to_linear(np.median(px[(lum >= lo) & (lum <= hi)], 0)) * np.asarray(gain, np.float64)
 
 
+def fibre_colour(lin_rgb):
+    """Fibre colour (linear) that looks like a photographed hair colour. A photo shows a mass of hair in its own shade, and the
+    strand shaders do the same to their fibre colour: they return a third to a half
+    of it with a little sheen (editor captures of the front, the sides and the back). The hue is kept where the result would be too light."""
+    c = np.asarray(lin_rgb, np.float64)
+    a = np.maximum(c - 0.002, 0.3 * c) / 0.45
+    return a * np.minimum(1.0, 0.80 / np.maximum(a.max(-1, keepdims=True), 1e-6))
+
+
 def gray_share(lin_rgb) -> float:
     """share of white hairs that explains a hair colour (linear RGB) lighter than dark hair but without its warmth: pigmented
     hair is at least twice as red as blue at any lightness, white hair is neutral. Ash blond photographed in cool light comes

@@ -20,6 +20,7 @@ PYTEST_MODULES = frozenset({
     "test_numerics.py",
     "test_photo_expression.py",
     "test_photo_hair_ears.py",
+    "test_photo_around.py",
     "test_photo_observations.py",
     "test_photo_orbit.py",
     "test_photo_stereo.py",

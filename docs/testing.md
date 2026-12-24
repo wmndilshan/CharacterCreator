@@ -49,6 +49,7 @@ The allowlist:
 - `test_photo_orbit`
 - `test_photo_stereo` (skin stereo on a synthetic head: shape recovered, one-sided and mismatched photos rejected; the full-face skin atlas, eyelid opening and tied-hair class)
 - `test_photo_hair_ears` (personal ears on a synthetic head: moved ears recovered, the unseen one mirrored, covered or broken ear masks change nothing; the hair map: photographed hairline, bald crown)
+- `test_photo_around` (side and back photos: camera behind the head from the mirrored outline, a face in the back photo refused, the outline table of hanging hair, a photo cropped above the hem gives no hem, the three text forms of the hair map)
 - `test_photo_view`
 - `test_profile_gate`
 - `test_profile_observations` (the side-profile point validator, menton re-derivation, side-camera prior and profile status on a synthetic parse; no reconstruction)

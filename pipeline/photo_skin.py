@@ -87,6 +87,15 @@ def bilinear(im, q):
     return (im[y, x] * (1 - fx) + im[y, x + 1] * fx) * (1 - fy) + (im[y + 1, x] * (1 - fx) + im[y + 1, x + 1] * fx) * fy
 
 
+def nearest(P, Q):
+    """distance of each point of P to the nearest of the few points Q, one at a time (P has millions of rows)"""
+    d = np.full(len(P), np.inf, np.float32)
+    for q in np.asarray(Q, np.float32):
+        e = P - q
+        np.minimum(d, np.einsum("ij,ij->i", e, e), out=d)
+    return np.sqrt(d)
+
+
 def landmark_warp(proj, obs, scale):
     """smooth image displacement that carries the projected mesh landmarks onto the detected ones"""
     d = obs - proj
@@ -139,6 +148,12 @@ def feather(mask, r):
     return (t * t * (3 - 2 * t)).astype(np.float32)
 
 
+def loose_hair(view):
+    """does scalp hair hang below the chin in this photo?"""
+    p, _ = view["project"](np.asarray(view["lmk_mesh"])[[8, 27]])
+    return view.get("parse") is not None and float((view["parse"][max(0, int(p[0, 1])):] == HAIR).sum()) > 0.012 * float(((p[0] - p[1]) ** 2).sum())
+
+
 def keep_mask(view, unit):
     """photo pixels that are skin (float, feathered) and the hard exclusion of eyeballs and the inner mouth"""
     H, W = view["bgr"].shape[:2]
@@ -154,6 +169,10 @@ def keep_mask(view, unit):
         r = max(2, int(0.045 * unit))
         hair = cv2.morphologyEx((lab == HAIR).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         keep[cv2.dilate(hair, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)) > 0] = 0
+        if view.get("around"):                           # collars and their shadow: loosely labelled in side and back photos
+            c = cv2.morphologyEx(np.isin(lab, (9, 15, 16, 18)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            c = cv2.dilate(c, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(0.10 * unit) + 1,) * 2))
+            keep[c > 0] = 0
         near = cv2.distanceTransform(1 - hair, cv2.DIST_L2, 5) if hair.any() else np.full((H, W), 1e6, np.float32)
         r = max(2, int(0.02 * unit))
         ears = cv2.dilate(np.isin(lab, EARS).astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8))
@@ -262,6 +281,7 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
     layers = []
     release_memory()
     start = memory_mb()[0]
+    beard = any(v.get("around") for v in views) and not any(loose_hair(v) for v in views)
     for v in views:
         H, W = v["bgr"].shape[:2]
         P, N = atlas.interp(v["V"]), atlas.interp(vertex_normals(np.asarray(v["V"], np.float64), atlas.F))
@@ -286,6 +306,8 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
         vis = blur(cv2.erode(vis, np.ones((3, 3), np.uint8)), 1.5 * n / 1024)[atlas.mask]
         if v.get("obs68") is not None:
             px = px + landmark_warp(pl[WARP_LMK], v["obs68"][WARP_LMK], unit)(px)
+        if v.get("anchors") is not None:
+            px = px + landmark_warp(v["project"](v["anchors"][0])[0], v["anchors"][1], unit)(px)
         img = to_linear(v["bgr"][..., ::-1].astype(np.float32) / 255.0).astype(np.float32)
         # minification: the atlas samples an image no finer than itself
         mx, my = (px[:, 0] - 0.5).astype(np.float32), (px[:, 1] - 0.5).astype(np.float32)
@@ -293,6 +315,10 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
         km = cv2.remap(keep_mask(v, unit), atlas.image(mx, -10), atlas.image(my, -10), cv2.INTER_LINEAR)[atlas.mask]
         angle = np.clip((cosv - 0.12) / 0.55, 0, 1)
         w = (km * vis * angle ** 1.5).astype(np.float32)
+        if v.get("around"):                              # placed by a few points only: behind the face photos, never over eyes and mouth
+            L = np.asarray(v["lmk_mesh"])
+            near = nearest(P, L[27:68])
+            w *= (0.75 * np.clip((near - 0.012) / 0.012, 0, 1)).astype(np.float32)
         if "ear_px" in v and ear is not None:            # the photographed ear is larger or elsewhere: no ear on the cheek
             ep = cv2.remap(v["ear_px"], atlas.image(mx, -10), atlas.image(my, -10), cv2.INTER_LINEAR)[atlas.mask]
             w = w * (1 - np.clip(1.5 * ep, 0, 1) * (1 - np.clip(ear, 0, 1)))
@@ -301,13 +327,21 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
         soft = blur(atlas.image(lum * w), 5 * n / 1024) / np.maximum(blur(atlas.image(w), 5 * n / 1024), 1e-4)
         cheek = np.median(lum[(w > 0.4) & (P[:, 2] > 0.02)]) if ((w > 0.4) & (P[:, 2] > 0.02)).sum() > 500 else np.median(lum[w > 0.2]) if (w > 0.2).any() else 1.0
         behind = np.clip((0.02 - P[:, 2]) / 0.02, 0, 1)                                    # 0 on the face, 1 from the ear backwards
+        if beard:                                        # no hair hangs there: what is dark on the jaw and the neck grows on it
+            behind = behind * (P[:, 1] > v["lmk_mesh"][30, 1] + 0.01)
         if "near_hair" in v:
             nh = cv2.remap(v["near_hair"], atlas.image(mx, -10), atlas.image(my, -10), cv2.INTER_LINEAR)[atlas.mask]
-            brow = np.min([np.linalg.norm(P - v["lmk_mesh"][j], axis=1) for j in range(17, 27)], axis=0) < 0.012
+            brow = nearest(P, np.asarray(v["lmk_mesh"])[17:27]) < 0.012
+            if beard:
+                nh = nh * (P[:, 1] > v["lmk_mesh"][30, 1] + 0.01)
             behind = np.maximum(behind, nh * ~brow)
         dark = np.clip((np.log(cheek / np.maximum(soft[atlas.mask], 1e-4)) - 0.20) / 0.28, 0, 1)
         w = w * (1 - behind * dark)
-        sh, coef = fit_shading(lum, N, w * (P[:, 1] > v["lmk_mesh"][8, 1] - 0.02))
+        lit = w * (P[:, 1] > v["lmk_mesh"][8, 1] - 0.02)
+        if layers and (lit > 0.35).sum() < 2000:         # e.g. the back of a head with long hair: nothing to learn from it
+            log(f"skin: {v['name']} shows almost no skin, not used")
+            continue
+        sh, coef = fit_shading(lum, N, lit)
         g = np.exp(-SHADING_STRENGTH * (sh - np.average(sh, weights=w + 1e-9)))
         col = col * np.clip(g, *SHADING_RANGE)[:, None]
         layers.append({"name": v["name"], "col": col.astype(np.float16), "w": w})
@@ -377,6 +411,12 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
         d = np.minimum(d, np.linalg.norm(P - L[k], axis=1) / (0.011 if k < 48 else 0.009))
     rim = atlas.image(np.clip(1.6 - 1.6 * d, 0, 1))[..., None]
     base = base * (1 - rim) + push_pull(low, (seen > 0.5).astype(np.float32) * atlas.mask) * rim
+    # the model has nostrils of its own: the photographed ones beside them would be a second pair
+    d = np.min([np.linalg.norm(P - L[k], axis=1) for k in range(31, 36)], 0)
+    near = np.clip(1.6 - d / 0.008, 0, 1) * np.clip((P[:, 1] - L[33, 1] + 0.004) / 0.002, 0, 1)
+    c = np.float32([0.2126, 0.7152, 0.0722])
+    t = blur(atlas.image((near * np.clip((0.68 - (total @ c)[atlas.mask] / np.maximum((base @ c)[atlas.mask], 1e-3)) / 0.18, 0, 1)).astype(np.float32)), 1.2 * s)[..., None]
+    total = total * (1 - t) + 0.72 * base * t
     if ear_.any():                               # one tone per ear pair: half-way from the skin to the photographed ears' own
         es = (atlas.image(ear) > 0.5) & (seen > 0.5)
         ratio = np.clip(np.median(low[es] / np.maximum(base[es], 1e-3), 0), 0.8, 1.3) if es.sum() > 200 else np.ones(3)

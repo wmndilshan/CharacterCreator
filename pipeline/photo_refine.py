@@ -176,7 +176,9 @@ def skin(out_dir, views, V_front, lmk_front, to_object, model, uvs, tris_v, tris
     have the photographed outline (photo_ears.py), so their photographed skin falls into place."""
     views = [dict(v) for v in views]
     for d in views:
-        if d["move"] is not None:
+        if d.get("around"):                                       # side and back photos: placed on the neutral head
+            d.update(V=to_object(V_neutral), lmk_mesh=np.einsum("lk,lkc->lc", model["lmk_b"], V_neutral[model["F_all"][model["lmk_f"]]]), lms478=None, obs68=None)
+        elif d["move"] is not None:
             Vf = V_neutral + d["move"]
             d.update(V=to_object(Vf), lmk_mesh=np.einsum("lk,lkc->lc", model["lmk_b"], Vf[model["F_all"][model["lmk_f"]]]))
         else:

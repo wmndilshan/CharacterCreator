@@ -11,7 +11,7 @@ directly:
 
 ```bash
 .venv/bin/python pipeline/photo_to_character.py \
-    --front photos/front.jpg --left photos/left.jpg --right photos/right.jpg \
+    --front photos/front.jpg --left photos/left.jpg --right photos/right.jpg --back photos/back.jpg \
     --gender female --out artifacts/photo_builds/my_character
 scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 ```
@@ -314,6 +314,18 @@ Both work on the photos the face stages already parsed and located, and leave th
   (`StyleSpec.photoHair`), refines the parametric style and stays editable; "Match to photo" in the hair panel blends it.
   Regions no photo shows (usually nape and back) come from the style.
 - Grey is recognised only for clipped, nearly colourless hair: ash blond in cool light has almost the same colour.
+- **Side and back photos** (`pipeline/photo_around.py`, `CC_PHOTO_AROUND=on|off`, default on): with `--left`, `--right` and
+  `--back` (Photo workspace: Left, Right, *Back of the Head*) the finished head is placed in each of those photos. A side is
+  placed by its profile points, eye, ear and profile line; the back by the mirrored outline of the front photo. A back photo
+  that shows a face, or a fit off by more than 3.5 mm (side) or 6 mm (back), is not used; `photos_around` in
+  `character_meta.json` gives the errors. The face shape does not change here. The photos then add
+  - the ears from the side and from behind,
+  - the hair on the sides and the back, with its colour as a map (grey temples, lighter lengths) relative to the style's
+    pigment, so changing the hair colour in the editor keeps the pattern,
+  - for medium and long hair: the hem, the parting, bare ears and how wide the hair hangs at each height. Hair ends where the
+    photos end it; hair that runs out of the picture has no known end and keeps the style's length,
+  - skin on the sides and the neck, behind the front photo and never over eyes, nose or mouth. Dark skin on the jaw is kept as
+    beard for short and bald heads, and left out as hair shadow when hair hangs below the chin.
 - **Memory**: the identity prior asks for 1000 MB plus 800 MB headroom. Below that it is skipped, skin stereo with it, and
   the face is about three times less accurate (0.4-0.6 mm became 1.2-1.8 mm on four people). `identity_prior.auto.skipped`
   in `character_meta.json` says so.

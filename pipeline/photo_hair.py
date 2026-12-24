@@ -6,7 +6,9 @@ Every photo with a known camera sees a part of the hair. For each direction from
   height     how far the outer hair surface stands off the scalp, from the hair outlines against the background
   flow       combing direction, from the strand orientation in the photo carried onto the head surface
   length     relative to the style's own length field; short hair only (longer hair hides its roots)
-  density    how much skin shows between the hairs (clipped sides, thinning hair); short hair only
+  density    how much skin shows between the hairs (clipped sides, thinning hair); short hair only. 0 = no hair comes here:
+             below the hem of loose hair the side and back photos see the neck
+  colour     relative to the style's pigment: grey temples, sun-bleached lengths
 each with a confidence. What no photo shows stays with the parametric style (hair_analysis.hair_init), so one photo gives a
 partial map. Fringe, bun and sideburn findings become ordinary style fields. The map is stored as text inside the
 style (core/include/fbhair/PhotoHair.hpp holds the same layout) and stays editable: the sliders scale and shift it."""
@@ -23,7 +25,7 @@ from photo_stereo import raster, vertex_normals
 MODE = os.environ.get("CC_PHOTO_HAIR", "on").strip().lower()       # on | off
 AZ, EL, STEP = 90, 46, 4.0
 FINE = 3                              # sub-cells per map cell while measuring
-HAIR, SKIN, EARS = 17, 1, (7, 8)
+HAIR, SKIN, EARS, NECK = 17, 1, (7, 8), 14
 FACE = (1, 2, 3, 4, 5, 10, 11, 12, 13)
 MAX_H = 0.100
 
@@ -166,7 +168,7 @@ def sample(im, q, fill_value=0):
 
 
 # ---------------------------------------------------------------- one photo
-def observe(head, view):
+def observe(head, view, loose=False):
     """measurements of one photo on the direction map. view: bgr, parse (labels; 255 outside the parsed box), project(X) -> px, depth, eye"""
     lab, bgr = view["parse"], view["bgr"]
     H, W = lab.shape
@@ -188,7 +190,7 @@ def observe(head, view):
     at = sample(L, px, 255)
     w = vis * np.clip((cosv - 0.12) / 0.35, 0, 1)
     # hair (+1) or bare skin (-1) on the scalp surface
-    cls = np.where(at == HAIR, 1.0, np.where(np.isin(at, (1,)), -1.0, 0.0))
+    cls = np.where(at == HAIR, 1.0, np.where(np.isin(at, (SKIN, NECK)), -1.0, 0.0))
     # ---- outer surface: walk along the scalp normal in the photo until the hair ends against the background
     step = 0.0015
     ks = np.arange(0, int(MAX_H / step) + 1) * step
@@ -197,7 +199,7 @@ def observe(head, view):
     walk = sample(L, q, 255)
     ishair, bg = walk == HAIR, walk == 0
     first = np.argmax(ishair, 0)
-    has = ishair.any(0) & (ks[first] < 0.022)
+    has = ishair.any(0) & (ks[first] < (np.where(head.el2 < -10, 0.08, np.where(head.el2 < 10, 0.05, 0.022)) if loose else 0.022))       # loose hair hangs clear of the neck
     after = np.arange(len(ks))[:, None, None] > first
     end = np.argmax(after & ~ishair, 0)
     ended = has & (after & ~ishair).any(0)
@@ -209,7 +211,7 @@ def observe(head, view):
     cropped = ended & np.take_along_axis(walk == 255, np.minimum(end, len(ks) - 1)[None], 0)[0]
     low = np.where(cropped, ks[end], 0.0)
     # bare or closely cropped outline: the background starts at the skull
-    bare = (~has) & (np.isin(walk[0], (0, 1))) & (np.abs(cosv - 0.05) < 0.15) & np.isin(walk[5], (0,))
+    bare = (~has) & (np.isin(walk[0], (0, SKIN, NECK) if loose else (0, SKIN))) & (np.abs(cosv - 0.05) < 0.15) & np.isin(walk[5], (0,))
     h = np.where(bare, 0.0, h)
     rim = np.where(bare, 0.5, rim)
     # ---- strand orientation
@@ -314,13 +316,15 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     ear_l = [i for i in ear_ids if V[i, 0] > 0]
     ear_r = [i for i in ear_ids if V[i, 0] <= 0]
     head = Head(V, F, ear_ids, head_centre(V, eyeballs, (ear_l, ear_r)))
-    obs = [observe(head, v) for v in views]
-    az, el, anat = head.az2, head.el2, head.anat
     cls_name = (init or {}).get("class", "short")
+    around = [v["name"] for v in views if v.get("around")]          # side and back photos: they also see the lengths and the hem
+    obs = [observe(head, v, bool(around) and cls_name in ("medium", "long")) for v in views]
+    az, el, anat = head.az2, head.el2, head.anat
     base = (init or {}).get("base_style", "side_part")
     if cls_name == "tied" and not (init or {}).get("evidence", {}).get("certain", True) and _stands_up(head, obs):
         cls_name, base = "short", "side_part"                       # hair standing well off the forehead is not combed into a tie
     rep = {"photos": [v["name"] for v in views]}
+    loose = bool(around) and cls_name in ("medium", "long")
     # ---- hair or skin on the scalp
     num, den = sum(o["cls"] * o["w"] for o in obs), sum(np.abs(o["cls"]) * o["w"] for o in obs)
     c = num / np.maximum(den, 1e-6)
@@ -386,13 +390,13 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     if k.any():
         rep["hairline_shift_mm"] = round(float(np.median((sd - anat)[k])) * 1000, 1)
     # ---- outer surface
-    up = el > (-25 if cls_name == "short" else 8)
+    up = el > (-25 if cls_name == "short" else -70 if loose else 8)
     hn, hd = sum(np.nan_to_num(o["h"]) * o["rim"] for o in obs) * up, sum(o["rim"] for o in obs) * up
     hm = hn / np.maximum(hd, 1e-6)
     bun = None
-    if cls_name != "short":
+    if cls_name != "short" and not loose:                           # seen from all sides, hanging hair is no bun
         bun = find_bun(head, views, obs, rep)
-    if cls_name != "short" or bun:                                  # gathered hair above the head is no layer on the scalp
+    if cls_name != "short" and not loose or bun:                                  # gathered hair above the head is no layer on the scalp
         hd = np.where(hm > 0.038, 0, hd)
     hull = np.minimum.reduce([o["exit"] for o in obs])
     typical = {"short": 0.012, "tied": 0.007, "medium": 0.016, "long": 0.016}[cls_name if cls_name in ("short", "tied", "medium", "long") else "short"]
@@ -407,6 +411,11 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     h = np.clip(h, 0.0008, MAX_H)
     reach = fill(np.where(hd > 0, 1.0, 0.0), np.clip(hd, 0, 1) + 0.03, 40)
     hc = np.clip(reach * 1.6, 0, 1) * smoothstep(-0.03, -0.01, anat) * (1 if cls_name == "short" else smoothstep(2, 14, el))
+    if loose:
+        reach = np.maximum(reach, 0.5)                          # seen from all sides: the surface between two outlines is known well enough
+        hc = np.clip(reach * 1.6, 0, 1) * smoothstep(-72, -60, el) * np.maximum(smoothstep(-0.03, -0.01, anat), np.maximum(smoothstep(60, 80, np.abs(az)), smoothstep(-22, -32, el) * smoothstep(25, 40, np.abs(az))))
+        if fringe:                                              # the fringe stands off the forehead as the side photos show it
+            hc = np.maximum(hc, np.clip(reach * 1.6, 0, 1) * smooth((hang & fringe_cols[None]).astype(float), 1.5))
     # ---- strand direction
     M = np.zeros(head.shape + (3,))
     wsum = np.zeros(head.shape)
@@ -431,7 +440,7 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     flow = np.stack([(f3 * E3).sum(2), (f3 * N3).sum(2)], -1)
     mag = np.linalg.norm(flow, axis=2)
     flow *= (np.minimum(mag, 1) / np.maximum(mag, 1e-6))[..., None]
-    if cls_name in ("medium", "long"):
+    if cls_name in ("medium", "long") and not loose:
         flow *= smoothstep(0, 25, el[::FINE, ::FINE])[..., None]                  # loose hair falls by itself below the crown
     # ---- density and length of short hair
     fields = {}
@@ -453,24 +462,47 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
             dd += w
         a = fill(np.where(dd > 0, dn / np.maximum(dd, 1e-6), 1.0), np.clip(dd, 0, 1) + 0.003, 40)
         thin = np.clip((a - 0.30) / 0.45, 0, 1)                                    # 0 = skin tone shines through, 1 = covered
+        # skin shining through means clipped hair, whatever the outline says (a skull a few mm wider than the model's looks
+        # like hair standing off it)
+        clip = (1 - smoothstep(0.40, 0.75, smooth(thin, 2.0))) * smoothstep(-0.002, 0.006, sd) * (el < 60)
+        h = h * (1 - clip) + np.minimum(h, 0.003) * clip
+        hc = np.maximum(hc, clip)
+        rep["clipped_share"] = round(float(np.average(clip > 0.5, weights=(sd > 0) * head.area + 1e-9)), 3)
         dens = np.where(h < 0.014, 0.30 + 0.70 * thin, 1.0)
         dens = smooth(dens, 1.5)
         cohf = cv2.resize(np.asarray(fn, np.float32), (head.shape[1], head.shape[0]))
         L = 100 * h * (1.5 + 1.6 * np.clip(cohf, 0, 1) * smoothstep(0.008, 0.02, h)) + 0.35
         L = np.where(h < 0.008, np.minimum(L, 0.45 + 1.6 * thin), L)
         L = np.clip(smooth(L, 2.0), 0.35, 11.0)
+        # hair above the ears and in front of them ends where the photos show it ending: no longer than the way down to there
+        cell = np.radians(STEP / FINE) * np.linalg.norm(head.P - head.C, axis=2) * 100                 # cm
+        run = np.zeros(head.shape)
+        for i in range(1, head.shape[0]):
+            run[i] = np.where(sd[i] > 0, run[i - 1] + cell[i], 0)
+        near = smoothstep(30, 45, np.abs(az)) * (1 - smoothstep(25, 45, el))
+        if "back" not in around:
+            near *= 1 - smoothstep(110, 135, np.abs(az))
+        L = L * (1 - near) + np.minimum(L, 0.7 + 0.8 * run) * near
         on = lambda m: float(np.clip(np.average(L, weights=(m & (anat > 0)) * head.area + 1e-9), 0.4, 11))
         fields.update(lengthTopCm=round(on(el > 60), 2), lengthSideCm=round(on((el < 35) & (np.abs(az) < 120)), 2), lengthBackCm=round(on((el < 45) & (np.abs(az) >= 120)), 2),
                       taper=0.0, layering=0.0, crownVolume=1.0, sideVolume=1.0, lengthJitter=0.18)
         ratio = L / np.maximum(length_field(fields, az, el), 0.1)
+        if base == "curly_top":                                     # its ringlets part into locks with scalp between them
+            fields.update(clumping=0.5, density=1.3, curlPattern=round(min((init or {}).get("fields", {}).get("curlPattern", 2.4), 2.6), 2))
         rep["length_cm"] = {"top": fields["lengthTopCm"], "side": fields["lengthSideCm"], "back": fields["lengthBackCm"]}
-    fields["hairlineOffsetMm"] = 0.0
+    if loose:
+        dens = _hem(head, c, seen, flow, fields, init, rep, views, obs)
+        if fringe:                                              # it ends where the forehead below it is seen bare
+            dens = dens * (1 - smooth(((c < -0.2) & (seen > 0.3) & front & (anat < -0.006) & (el > -25)).astype(float), 0.8))
+    fields.update(hairlineOffsetMm=0.0, highlightFraction=0.0)                      # the preset's dyed streaks are not the person's
     if (init or {}).get("fields", {}).get("bangsLengthCm") and not fringe:          # the photos show no hair hanging over the forehead
         fields["bangsLengthCm"] = 0.0
     if fringe:
         hy = head.P[..., 1][(np.abs(az) < 10) & (np.abs(anat) < 0.004) & (el > 0)]
         drop = float(np.median(hy)) - 0.004 - fringe["lowest_y"] if len(hy) else 0.03
-        fields.update(bangsLengthCm=round(float(np.clip(drop / 0.0045, 2, 14)), 1), bangsWidth=round(float(np.clip((fringe_cols.sum() * STEP / FINE / 2 - 18) / 44, 0.3, 1)), 2))
+        fields.update(bangsLengthCm=round(float(np.clip(drop / 0.0045, 2, 14)), 1), bangsWidth=round(float(np.clip((fringe_cols.sum() * STEP / FINE / 2 - 18) / 44, 0.55 if loose else 0.3, 1)), 2))
+        if loose:
+            fields["bangsWispy"] = 0.0
         rep["fringe"] = {**fringe, "drop_mm": round(1000 * drop, 1)}
     if bun:
         fields["ties"] = [bun]
@@ -478,7 +510,8 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     ch = np.stack([sd[::s, ::s] / 0.5e-3 + 128, 255 * hw[::s, ::s], h[::s, ::s] / 0.4e-3, 255 * hc[::s, ::s], 128 + 32 * np.log2(np.maximum(ratio[::s, ::s], 1e-2)),
                    128 + 127 * flow[..., 0], 128 + 127 * flow[..., 1], 255 * dens[::s, ::s]])
     ch = np.clip(np.round(ch), 0, 255).astype(np.uint8)
-    fields["photoHair"] = "ccph1:" + base64.b64encode(np.asarray(head.C, "<f4").tobytes() + ch.tobytes()).decode()
+    rows = outline_rows(head.C, views, obs) if loose else None
+    fields["photoHair"] = encode(head.C, ch, rows=rows)
     fields["photoHairStrength"] = 1.0
     for n_, m_ in (("top", el > 60), ("sides", (el > 5) & (el < 35) & (np.abs(np.abs(az) - 90) < 30))):
         rep.setdefault("height_mm", {})[n_] = round(float(np.average(h, weights=m_ * head.area) * 1000), 1)
@@ -488,7 +521,159 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     rep["hair_seen"] = bool(float((((c > 0) & (seen > 0.4) & (el > -20)) * head.area).sum()) * (np.radians(STEP / FINE) * 0.09) ** 2 > 0.0008)     # > 8 cm^2
     if bun:
         base = "ponytail_low"
-    return {"fields": fields, "base_style": base, "report": rep, "map": ch, "head": head}
+    return {"fields": fields, "base_style": base, "report": rep, "map": ch, "rows": rows, "head": head, "colour": colour_map(head, views, obs, h)}
+
+
+def encode(centre, ch, colour=None, rows=None):
+    """the text form (core/include/fbhair/PhotoHair.hpp). colour: three more channels, see tinted(); rows: see outline_rows()"""
+    if rows is not None and colour is None:
+        colour = np.full((3,) + ch.shape[1:], 128, np.uint8)
+    b = np.asarray(centre, "<f4").tobytes() + b"".join(a.tobytes() for a in (ch, colour, rows) if a is not None)
+    return ("ccph3:" if rows is not None else "ccph1:" if colour is None else "ccph2:") + base64.b64encode(b).decode()
+
+
+def outline_rows(C, views, obs):
+    """how far hanging hair reaches at 32 heights, 1 cm apart from 6 cm above the head centre: sideways (front and back
+    photos), to the back and to the front (side photos). uint8 [4, 32]: 1.5 mm steps around 128, 0 = not known, 1 = no hair this low"""
+    y = C[1] + 0.06 - 0.01 * np.arange(32)
+    got, some, blind = [[], [], [], []], np.zeros(32, bool), np.zeros(32, bool)
+    for v, o in zip(views, obs):
+        hair = o["hair"] > 0
+        H, W = hair.shape
+        p, _ = v["project"](np.stack([np.full(32, C[0]), y, np.full(32, C[2])], 1))
+        fwd = np.asarray(v["eye"], float) - C
+        fwd = fwd / np.linalg.norm(fwd)
+        side = abs(fwd[0]) > 0.7
+        axis = np.array([0, 0, 1.0]) if side else np.array([1.0, 0, 0])
+        unit = (v["project"](C[None] + 0.1 * axis)[0] - v["project"](C[None])[0])[0, 0] / 0.1                    # px per metre along the axis
+        for i in range(32):
+            r = int(round(p[i, 1]))
+            if not 2 <= r < H - 4:
+                blind[i] |= r >= H - 4
+                continue
+            x = np.nonzero(hair[r - 2: r + 3].mean(0) > 0.5)[0]
+            if len(x) < 0.006 * o["m_px"]:
+                continue
+            some[i] = True
+            a, b = x[0] <= 2, x[-1] >= W - 3                                         # cut off by the picture
+            e = sorted([((x[0] - p[i, 0]) / unit, a), ((x[-1] - p[i, 0]) / unit, b)])
+            if side:
+                got[2].append((i, e[0])), got[3].append((i, e[1]))
+            else:
+                got[0].append((i, e[0])), got[1].append((i, e[1]))
+    out = np.zeros((4, 32), np.uint8)
+    for k, g in enumerate(got):
+        t = np.full(32, np.nan)
+        for i in range(32):
+            a = [m for j, (m, cut) in g if j == i and not cut]
+            if a:
+                t[i] = np.mean(a)
+        ok = np.isfinite(t)
+        if ok.sum() > 3:
+            s = np.convolve(np.where(ok, t, 0), [1, 2, 1], "same") / np.maximum(np.convolve(ok * 1.0, [1, 2, 1], "same"), 1e-6)
+            out[k] = np.where(ok, np.clip(np.round(s / 1.5e-3 + 128), 2, 255), 0)
+    if some.any():
+        low = np.nonzero(some)[0].max()
+        if not blind[low + 1:low + 2].any():
+            out[:, low + 1:] = 1
+    return out
+
+
+def colour_map(head, views, obs, height):
+    """linear colour of the hair's outer surface per map cell, without its strand texture; None when too little was seen"""
+    from photo_skin import to_linear
+    num, den = np.zeros(head.shape + (3,)), np.zeros(head.shape)
+    Q = (head.P + head.n * height[..., None]).reshape(-1, 3)
+    for v, o in zip(views, obs):
+        k = min(1.0, 700.0 / max(o["hair"].shape))
+        r = max(3, int(0.004 * o["m_px"])) | 1
+        size = (int(o["hair"].shape[1] * k), int(o["hair"].shape[0] * k))
+        m = cv2.resize(cv2.erode(o["hair"], np.ones((r, r), np.uint8)).astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        lin = to_linear(cv2.resize(v["bgr"], size, interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float64) / 255.0)
+        s = max(1.0, 0.006 * o["m_px"] * k)
+        a, b = cv2.GaussianBlur(np.log(lin + 0.002) * m[..., None], (0, 0), s), cv2.GaussianBlur(m, (0, 0), s)
+        q = (v["project"](Q)[0] * k).reshape(head.shape + (2,))
+        w = o["w"] * np.clip(sample(b, q) * 2 - 0.4, 0, 1) * (sample(m, q) > 0.5)
+        num += w[..., None] * sample(a, q) / np.maximum(sample(b, q), 1e-3)[..., None]
+        den += w
+    if (den > 0.3).mean() < 0.03:
+        return None
+    L = fill(num / np.maximum(den, 1e-6)[..., None], np.clip(den, 0, 1) * (den > 0.05), 60)
+    return np.exp(smooth(L, 2.0))[::FINE, ::FINE] - 0.002
+
+
+def tinted(m, sigma, gain=(1.0, 1.0, 1.0)):
+    """the style text with the colour map, as absorption relative to the style's own (sigma: rgb, Melanin.hpp melaninSigma):
+    changing the hair colour in the editor shifts the whole map"""
+    if m.get("colour") is None:
+        return m["fields"]["photoHair"]
+    base = -1.6 * np.asarray(sigma, np.float64)
+    from hair_analysis import fibre_colour
+    d = np.log(np.clip(fibre_colour(m["colour"] * np.asarray(gain, np.float64)), 0.004, 0.85)) - base
+    # shine and shadow change the brightness a little everywhere and the renderer makes its own: only clear differences count.
+    # Between clipped hairs the photo shows skin, which is no hair colour
+    lum = d @ [0.2126, 0.7152, 0.0722]
+    keep = np.sign(lum) * np.clip(np.abs(lum) - 0.25, 0, 1.1) / np.maximum(np.abs(lum), 1e-6)
+    thick = smoothstep(0.75, 0.98, m["map"][7] / 255.0) * smoothstep(0.002, 0.006, m["map"][2] * 0.4e-3)
+    d = d * (np.abs(keep) * thick)[..., None]
+    ratio = np.clip((base + d) / base, 0.35, 2.2)
+    ch = np.clip(np.round(128 + 64 * np.log2(ratio)), 0, 255).astype(np.uint8).transpose(2, 0, 1)
+    return encode(m["head"].C, m["map"], ch, m.get("rows"))
+
+
+def _chin_y(head):
+    """the chin's height as the groom generator finds it (HeadModel::chinY): the lowest point of the front of the face"""
+    V, C = head.V, head.C
+    m = (np.abs(V[:, 0] - C[0]) < 0.015) & (V[:, 2] > C[2] + 0.06) & (V[:, 1] < C[1] - 0.05)
+    return float(V[m, 1].min()) if m.any() else float(C[1] - 0.125)
+
+
+def _hem(head, c, seen, flow, fields, init, rep, views, obs):
+    """where loose hair ends: density 0 on the neck the side and back photos see bare, and lengths that reach down to there.
+    Hair longer than the neck is cut at the lowest height the photos show"""
+    az, el = head.az2, head.el2
+    back = np.maximum(smoothstep(62, 78, np.abs(az)), smoothstep(-22, -32, el))
+    bare = smooth(((c < -0.2) & (seen > 0.3) & (el < 10) & (head.anat < -0.008)).astype(float), 1.0) * back
+    # bare below stays bare: hair does not come back under its own hem
+    for i in range(head.shape[0] - 2, -1, -1):
+        bare[i] = np.where(el[i] < -5, np.maximum(bare[i], bare[i + 1]), bare[i])
+    # the ears and the temples the side photos show uncovered; the hairline itself keeps a margin
+    ear = np.any([np.isin(o["at"], EARS) & (o["cosv"] > 0.35) for v, o in zip(views, obs) if v.get("around")] or [np.zeros(head.shape, bool)], axis=0)
+    temple = (c < -0.2) & (seen > 0.3) & (head.anat < -0.010) & (np.abs(az) > 30) & (el < 40)
+    bare = np.maximum(bare, smooth((ear | temple).astype(float), 0.8))
+    dens = 1.0 - np.clip(bare, 0, 1)
+    f = (init or {}).get("fields", {})
+    p = float(f.get("curlPattern", 1.4))
+    if p < 2.7:                                                                    # crossing layers look like curls to the texture measure: waves
+        fields["curlPattern"] = round(1.4 + 0.35 * (p - 1.0), 2)
+    lows = []
+    for v, o in zip(views, obs):
+        if not v.get("around"):
+            continue
+        ys = np.nonzero((o["hair"] > 0).sum(1) > 0.012 * o["m_px"])[0]
+        if len(ys):
+            p, _ = v["project"](np.stack([head.C, head.C - [0, 0.1, 0]]))
+            lows.append(((ys[-1] - p[0, 1]) / (p[1, 1] - p[0, 1]) * 0.1, ys[-1] >= o["hair"].shape[0] - 3))
+    if lows:
+        low = float(np.median([a for a, _ in lows]))                                # below the head centre, metres
+        rep["hem_below_centre_cm"], rep["hem_cut_by_photo"] = round(100 * low, 1), bool(np.mean([b for _, b in lows]) > 0.5)
+        over = 100 * (low + 0.13)                                                   # from the crown over the back of the head
+        fields.update(lengthSideCm=round(float(np.clip(max(100 * low + 5, 8), 8, 70)), 1), lengthBackCm=round(float(np.clip(max(100 * low + 6, 8), 8, 70)), 1),
+                      lengthTopCm=round(float(np.clip(over, 10, 75)), 1), cutEnabled=not rep["hem_cut_by_photo"], cutFrontDropCm=0.0,
+                      cutHeightCm=round(float(np.clip(100 * (head.C[1] - low - _chin_y(head)) - 0.3, -60, 10)), 1))
+    # a parting is where the combing direction turns from one side to the other over the forehead
+    e = smooth(flow[..., 0], 1.0)[(head.el2[::FINE, 0] > 44) & (head.el2[::FINE, 0] < 72)].mean(0)
+    a_ = head.az[::FINE]
+    i = [j for j in np.nonzero((e[:-1] < -0.12) & (e[1:] >= -0.12))[0] if abs(a_[j]) < 60 and e[j + 1: j + 5].max() > 0.12]
+    if i:
+        x = float(np.sin(np.radians(a_[i[0]] + STEP / 2)) * 0.6)                    # of the half width of the skull
+        fields.update(part="center" if abs(x) < 0.12 else "side", partOffset=round(x / 0.75, 2))
+        rep["part"] = [fields["part"], fields["partOffset"]]
+    vis = [float(np.isin(o["L"], EARS).sum()) / o["m_px"] ** 2 for v, o in zip(views, obs) if v.get("around") and v["name"] != "back"]
+    if vis:                                                                        # an ear seen whole measures ~14 cm^2
+        fields["tuckBehindEars"] = bool(np.median(vis) > 0.0009)
+        rep["ear_seen_cm2"] = round(1e4 * float(np.median(vis)), 1)
+    return dens
 
 
 def _stands_up(head, obs):

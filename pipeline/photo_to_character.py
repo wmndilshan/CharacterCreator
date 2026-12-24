@@ -1471,6 +1471,12 @@ class CraniumDeform:
 FACIAL_HAIR = os.environ.get("FB_FACIAL_HAIR", "1") != "0"
 
 
+def melanin_sigma(eu: float, ph: float) -> np.ndarray:
+    """absorption the renderers use for a pigment (core/include/fbhair/Melanin.hpp melaninSigma)"""
+    e, p = eu * np.array([0.419, 0.697, 1.37]), ph * np.array([0.187, 0.4, 1.05])
+    return np.array([0.658 * e[0] ** 0.920, 0.607 * e[1] ** 0.755 + 0.732 * p[1], 0.693 * e[2] ** 0.535 + 0.384 * p[2]])
+
+
 def melanin_from_colour(lin_rgb) -> tuple[float, float]:
     """Eumelanin / pheomelanin whose fibre colour (core/include/fbhair/Melanin.hpp, melaninAlbedo) best matches a
     measured linear hair colour. A grid search: the model is 2-D and cheap."""
@@ -1478,10 +1484,7 @@ def melanin_from_colour(lin_rgb) -> tuple[float, float]:
     best, arg = 1e9, (6.0, 0.3)
     for eu in np.linspace(0.5, 12.0, 47):
         for ph in np.linspace(0.0, 4.0, 21):
-            e = eu * np.array([0.419, 0.697, 1.37])
-            p_ = ph * np.array([0.187, 0.4, 1.05])
-            sig = np.array([0.658 * e[0] ** 0.920, 0.607 * e[1] ** 0.755 + 0.732 * p_[1], 0.693 * e[2] ** 0.535 + 0.384 * p_[2]])
-            alb = np.exp(-sig * 1.6)
+            alb = np.exp(-melanin_sigma(eu, ph) * 1.6)
             err = float(np.sum((np.log(alb) - np.log(c)) ** 2))
             if err < best:
                 best, arg = err, (float(eu), float(ph))
@@ -1603,8 +1606,9 @@ def fit_cheek_width(posed, masks, observed, rotation, scale, focal, tx, ty, imag
 def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Path | None,
                  gender: str, out_dir: Path, landmarks_json: Path | None = None,
                  alignment_dir: Path | None = None, eye_render: Path | None = None,
-                 identity_prior: Path | None = None, aux_views: list | None = None) -> dict:
-    """aux_views: [(path, photo_view record or None)] extra camera views of the same person (Stage 2d)"""
+                 identity_prior: Path | None = None, aux_views: list | None = None, around_photos: dict | None = None) -> dict:
+    """aux_views: [(path, photo_view record or None)] extra camera views of the same person (Stage 2d);
+    around_photos: {"left" | "right" | "back": path} for the ears and the hair (photo_around.py)"""
     out_dir.mkdir(parents=True, exist_ok=True)
     al_views = {}
     front_parse = None
@@ -2357,12 +2361,22 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         print("eyelid opening:", json.dumps(lids_report), file=sys.stderr)
     # the person's own ears (phase 14): from here every stage sees the fitted auricles
     import photo_ears
-    seen_views, ears_report = None, None
+    seen_views, ears_report, around, around_report = None, None, [], {}
+    around_photos = {n: p for n, p in (around_photos or {}).items() if p}
     if full_skin:
         try:
             seen_views = photo_refine.photo_views(out_dir, photos, {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty},
                                                   stereo if stereo_used else None, stereo_model, V_neutral_5023)
-            V_e, ears_report = photo_ears.fit(V_neutral_5023, F, masks["left_ear"], masks["right_ear"], seen_views,
+            try:                             # side and back photos: placed on the finished head, for the ears and the hair
+                import photo_around
+                around, around_report = photo_around.views_around(
+                    out_dir, V_neutral_5023, F, [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])],
+                    [np.asarray(masks["left_ear"]), np.asarray(masks["right_ear"])],
+                    np.einsum("lk,lkc->lc", lmk_b, V_neutral_5023[F[lmk_f]]), R_cam, seen_views[0],
+                    [(n, p) for n, p in around_photos.items() if n != "back"], around_photos.get("back"), log=lambda s: print(s, file=sys.stderr))
+            except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
+                around, around_report = [], {"error": f"{type(e).__name__}: {e}"[:200]}
+            V_e, ears_report = photo_ears.fit(V_neutral_5023, F, masks["left_ear"], masks["right_ear"], seen_views + around,
                                               log=lambda s: print(s, file=sys.stderr))
             V_neutral_5023, V_posed_5023 = V_e, V_posed_5023 + (V_e - V_neutral_5023)
         except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
@@ -2545,7 +2559,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             def to_object(V):
                 return verts_f5 + apply_transfer(V - verts_f5[:5023], op) + (delta_v if not stereo_used else 0.0)
             skin_report = {"mode": "full", **photo_refine.skin(
-                out_dir, seen_views, V_obj_posed, np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), to_object, stereo_model,
+                out_dir, seen_views + around, V_obj_posed, np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), to_object, stereo_model,
                 uvs, tris_v, tris_vt, V_neutral_5023, np.r_[masks["left_ear"], masks["right_ear"]],
                 ears_fitted=bool(ears_report and ears_report["accepted"]))}
             # brows and short stubble are in the skin now; strands on top would draw them twice
@@ -2574,11 +2588,13 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                         fh_meta.get("regions", {}).get(k, {}).get("coverage", 0.0) for k in ("moustache", "chin")) > 0.08)
     # the person's own hair (phase 14): the measured map refines the starting style; without it the style stands
     import photo_hair
-    if seen_views and photo_hair.MODE != "off" and hair_photo.get("front") and not fv_pts:
+    hair_measured = None
+    if seen_views and photo_hair.MODE != "off" and hair_photo.get("front"):
         try:
             m = photo_hair.measure(V_neutral_5023, F, np.r_[masks["left_ear"], masks["right_ear"]],
-                                   [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])], seen_views, hair_photo.get("init"),
+                                   [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])], seen_views + around, hair_photo.get("init"),
                                    log=lambda s: print(s, file=sys.stderr))
+            hair_measured = m
             if m:
                 init = hair_photo.setdefault("init", {}) or {}
                 init.update({"class": m["report"].get("class"), "base_style": m["base_style"], "fields": {**init.get("fields", {}), **m["fields"]}})
@@ -2588,15 +2604,21 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
             hair_photo["measured"] = {"error": f"{type(e).__name__}: {e}"[:200]}
 
+    hair_colour_measured = False
     if skin_report["mode"] == "full":
         # the light on the hair is the light on the skin: its cast, and an underexposed photo lifted towards medium skin
         import hair_analysis
         lum = float(np.dot(skin_report["tone_linear"], (0.2126, 0.7152, 0.0722)))
-        colour = hair_analysis.hair_colour([(bgr, front_parse)] + tq_parses, np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0),
-                                           clipped=(hair_photo.get("init") or {}).get("class") == "short")
+        colour = hair_analysis.hair_colour([(bgr, front_parse)] + tq_parses + [(v["bgr"], v["parse"]) for v in around], np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0),
+                                           clipped=(hair_photo.get("init") or {}).get("class") == "short"
+                                           and not (around and (hair_photo.get("measured") or {}).get("clipped_share", 1.0) < 0.3))
         if colour is not None:
-            hair_eu, hair_pheo = melanin_from_colour(colour)
-            gray = hair_analysis.gray_share(colour) if (hair_photo.get("init") or {}).get("class") == "short" else 0.0
+            hair_eu, hair_pheo = melanin_from_colour(hair_analysis.fibre_colour(colour))
+            hair_colour_measured = True
+            if hair_measured is not None and around:             # seen from all sides: the colour as a map over the head
+                gain = np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0)
+                hair_photo["init"]["fields"]["photoHair"] = photo_hair.tinted(hair_measured, melanin_sigma(hair_eu, hair_pheo), gain)
+            gray = hair_analysis.gray_share(colour) if not around and (hair_photo.get("init") or {}).get("class") == "short" else 0.0
             if gray > 0.05:                                      # light without any warmth: grey hair, not blond
                 hair_eu, hair_pheo = max(hair_eu, 8.0), 0.2
                 if hair_photo.get("init"):
@@ -2631,6 +2653,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "photo_skin": skin_report,
         "eyelid_opening": lids_report,
         "photo_ears": ears_report,
+        "photos_around": around_report,
         "brows_in_skin": skin_report["mode"] == "full",
         "face_outline": outline_report,
         "observations": observations,
@@ -2647,10 +2670,13 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         },
         "photo_detail": json.loads((out_dir / "photo_relief.json").read_text()) if (out_dir / "photo_relief.json").exists() else {"enabled": False},
         "facial_hair": fh_meta,
-        "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path)) if v},
+        "source_photos": {k: str(Path(v).resolve()) for k, v in (("front", front_path), ("left", left_path), ("right", right_path),
+                                                                        ("back", around_photos.get("back"))) if v},
         "hair_photo": hair_photo,
     }
     hints = appearance_hints(alignment_dir, al_views, bgr, front_parse, iod_px, lms)
+    if hair_colour_measured:                 # the hints' colour is a rough guess from the aligned crops, and its streaks look dyed
+        hints = {k: v for k, v in hints.items() if k not in ("hair_eumelanin", "hair_pheomelanin") and not k.startswith("hair_highlight")}
     meta.update(hints)
     if not proute.is_default():            # research routing (phase 10) is recorded; the default meta is unchanged
         meta["routing"] = proute.provenance()
@@ -2697,6 +2723,7 @@ def main() -> int:
     ap.add_argument("--front", default="", help="Front portrait image path (.jpg/.png)")
     ap.add_argument("--left", default="", help="Optional left profile photo")
     ap.add_argument("--right", default="", help="Optional right profile photo")
+    ap.add_argument("--back", default="", help="Optional photo of the back of the head (hair and nape; the face is not in it)")
     ap.add_argument("--aux-view", action="append", default=[],
                     help="Optional extra photo of the same person from another angle (three-quarter, a second front), "
                          "repeatable: fitted as an extra camera on the shared identity (Stage 2d), gated, else ignored")
@@ -2726,6 +2753,7 @@ def main() -> int:
         res = detect_photo_only(front_p, Path(args.out)) if front_p else {"ok": False, "error": "Missing --front"}
         return 0 if res.get("ok") else 1
 
+    around_photos = {s: getattr(args, s) for s in ("left", "right", "back") if getattr(args, s)}
     given = {s: getattr(args, s) for s in ("left", "right") if getattr(args, s)}       # before the photo check
     views_rep, spare = None, []      # spare: side photos that turned out to be three-quarter views
     if VIEW_ROUTING != "off" and front_p is not None:
@@ -2743,6 +2771,9 @@ def main() -> int:
                     use_as_extra_view(slot, v, views_rep)
                 setattr(args, slot, "")
 
+    # a half-turned photo in a side slot serves as an extra view, not as a side of the head
+    around_photos = {s: p for s, p in around_photos.items()
+                     if s == "back" or abs(float((((views_rep or {}).get("views") or {}).get(s) or {}).get("yaw_deg", 90.0))) > 50}
     if views_rep is not None:     # extra views that passed the photo check, with their records (observed yaw)
         aux = [(Path(a), views_rep["views"][f"aux{k + 1}"]) for k, a in enumerate(args.aux_view)
                if views_rep["views"].get(f"aux{k + 1}", {}).get("route", {}).get("accept")]
@@ -2779,6 +2810,7 @@ def main() -> int:
         Path(args.eye_render) if args.eye_render else None,
         prior_p,
         aux,
+        around_photos,
     )
     if prior_required and res.get("ok") and not (res.get("identity_prior") or {}).get("used"):
         ip = res.get("identity_prior") or {}
