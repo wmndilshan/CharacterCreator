@@ -19,7 +19,7 @@ struct View {
     std::set<std::string> collapsed;      // collapsed channel groups
     std::vector<ClipKey> clipboard;
     // drag state
-    enum Mode { None, MoveKeys, Box, Handle, Scrub, MoveStrip, RangeStart, RangeEnd } mode = None;
+    enum Mode { None, MoveKeys, Box, Handle, Scrub, MoveStrip, TrimLeft, TrimRight, RangeStart, RangeEnd } mode = None;
     ImVec2 press;
     float pressT = 0.0f, pressV = 0.0f;
     std::vector<std::pair<KeyRef, TimelineKey>> orig;   // keys at press time
@@ -28,6 +28,12 @@ struct View {
     int strip = -1;
     float stripStart0 = 0.0f;
     int stripLayer0 = 0;
+    NlaStrip strip0;                      // the strip as it was when the drag began
+    float laneH = 34.0f;
+    // motion library
+    int libTab = 0;                       // 0 motions, 1 expressions, 2 clips
+    char libFind[48] = "";
+    std::string mgFit;                    // motion graph the canvas was last framed for
     bool moved = false;
     uint64_t lastHistoryVersion = 0;
 };
@@ -127,6 +133,170 @@ static void setSelectedInterp(Timeline& tl, KeyInterp ip) {
     for (auto& tr : tl.tracks) for (auto& k : tr.keys) if (k.selected) k.interp = ip;
 }
 
+// stick figure in a box: left limbs green, right limbs red, as animation tools colour them
+static void drawStick(ImDrawList* d, ImVec2 a, ImVec2 b, const StickPose& s, float alpha = 1.0f, float yaw = 0.45f) {
+    if (!s.ok) return;
+    static const int kBone[21][3] = {{0, 3, 0}, {3, 6, 0}, {6, 9, 0}, {9, 12, 0}, {12, 15, 0}, {9, 13, 1}, {13, 16, 1}, {16, 18, 1}, {18, 20, 1}, {20, 22, 1}, {9, 14, 2},
+                                     {14, 17, 2}, {17, 19, 2}, {19, 21, 2}, {21, 23, 2}, {0, 1, 1}, {1, 4, 1}, {4, 7, 1}, {0, 2, 2}, {2, 5, 2}, {5, 8, 2}};
+    const float h = b.y - a.y, k = h / 2.05f, cy = a.y + h * 0.47f, cx = 0.5f * (a.x + b.x), c = std::cos(yaw), sn = std::sin(yaw);
+    auto P = [&](int j) { return ImVec2(cx + (s.p[j].x * c + s.p[j].z * sn) * k, cy - s.p[j].y * k); };
+    const int A = int(255 * alpha);
+    const ImU32 col[3] = {IM_COL32(214, 220, 230, A), IM_COL32(112, 204, 140, A), IM_COL32(236, 122, 112, A)};
+    const float w = std::clamp(h * 0.045f, 1.1f, 3.0f);
+    for (const auto& e : kBone) if (e[2] == 2) d->AddLine(P(e[0]), P(e[1]), col[2], w);
+    for (const auto& e : kBone) if (e[2] == 0) d->AddLine(P(e[0]), P(e[1]), col[0], w * 1.25f);
+    for (const auto& e : kBone) if (e[2] == 1) d->AddLine(P(e[0]), P(e[1]), col[1], w);
+    d->AddLine(P(7), P(10), col[1], w); d->AddLine(P(8), P(11), col[2], w);
+    const ImVec2 hd = P(15), nk = P(12);
+    d->AddCircleFilled(ImVec2(hd.x + (hd.x - nk.x) * 0.6f, hd.y - h * 0.035f), h * 0.058f, col[0], 14);
+}
+
+static std::string clipped(const std::string& t, float w) {
+    if (ImGui::CalcTextSize(t.c_str()).x <= w) return t;
+    std::string s = t;
+    while (s.size() > 1 && ImGui::CalcTextSize((s + "..").c_str()).x > w) s.pop_back();
+    return s + "..";
+}
+
+// a library item lands on the timeline: the editor shows and plays it at once
+static bool addFromLibrary(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, const std::string& name, float t, int layer) {
+    Timeline& tl = *ctx.timeline;
+    const bool first = !tl.hasAnimation();
+    if (ctx.body && liveMotionActive(ctx.body)) { ctx.body->useMotionGraph = false; ctx.body->motion.setClip(-1); ctx.body->motion.playing = false; }
+    const int si = addLibraryStrip(tl, ctx.body, name, t, layer);
+    if (si < 0) { setStudioToast(ui, "That motion is not available"); return false; }
+    ui.nlaSelStrip = si;
+    if (ctx.body && !tl.faceClip(tl.strips[size_t(si)].clip)) ctx.body->enabled = true;
+    tl.nlaEnabled = true;
+    view().t1 = -1.0f; view().t0 = 0.0f;
+    if (first) { tl.time = tl.strips[size_t(si)].start; tl.playing = true; }
+    char msg[96];
+    std::snprintf(msg, sizeof(msg), "%s added at %.2f s", tl.strips[size_t(si)].name.c_str(), tl.strips[size_t(si)].start);
+    setStudioToast(ui, msg);
+    return true;
+}
+
+// searchable library: click adds at the playhead, dragging a tile onto the lanes adds it there
+static bool drawMotionLibrary(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, bool withClips) {
+    View& V = view();
+    Timeline& tl = *ctx.timeline;
+    bool changed = false;
+    static const ui20::Seg kTabs[3] = {{fbicon::kPersonStanding, "Motions", "Motions library", "Body motions: click to add at the playhead, or drag onto the lanes"},
+                                       {fbicon::kSmile, "Faces", "Expressions library", "Facial expressions: click to add at the playhead"},
+                                       {fbicon::kLayers, "Clips", "Clips", "Your own clips: pushed-down actions and baked motion graphs"}};
+    if (!withClips && V.libTab == 2) V.libTab = 0;
+    const int nt = withClips ? 3 : 2;
+    ui20::segmented("##animLib", &V.libTab, kTabs, nt, ui20::kDense, std::floor((ImGui::GetContentRegionAvail().x - float(nt - 1)) / float(nt)));
+    if (V.libTab == 2) {
+        if (ImGui::Button("Push Down", ImVec2(-1, 0))) {   // action -> clip + strip
+            if (tl.pushDownAction("Clip " + std::to_string(tl.clips.size() + 1)) >= 0) { changed = true; setStudioToast(ui, "Action pushed down to an NLA strip"); }
+            else setStudioToast(ui, "Nothing to push down: key the action first");
+        }
+        ui20::tip("Push Down", nullptr, "Store the keyed action as a clip and place it as a strip on a new layer");
+        static int selClip = 0;
+        for (size_t i = 0; i < tl.clips.size(); ++i) {
+            char lb[96];
+            std::snprintf(lb, sizeof(lb), "%s  (%.2fs)##clip%zu", tl.clips[i].name.c_str(), tl.clips[i].length, i);
+            if (ImGui::Selectable(lb, selClip == int(i))) selClip = int(i);
+        }
+        if (!tl.clips.empty()) {
+            selClip = std::clamp(selClip, 0, int(tl.clips.size()) - 1);
+            if (ImGui::Button("Add Strip at Playhead", ImVec2(-1, 0))) {
+                const float a = tl.snap(tl.time);
+                ui.nlaSelStrip = tl.addStrip(selClip, a, tl.freeLayer(a, a + tl.clips[size_t(selClip)].length, 1e-3f, tl.faceClip(selClip)));
+                changed = true;
+            }
+        } else ImGui::TextColored(kColTextMuted, "No clips yet. Key an action and\npress Push Down to store it.");
+        ImGui::Checkbox("Evaluate NLA", &tl.nlaEnabled);
+        return changed;
+    }
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##libFind", V.libTab ? "Search expressions" : "Search motions", V.libFind, sizeof(V.libFind));
+    uiProbeNote("Library search");
+    ImGui::BeginChild("##libScroll", ImVec2(0, 0));
+    const float avail = ImGui::GetContentRegionAvail().x, gap = 5.0f;
+    const int cols = std::max(2, int(avail / 96.0f));
+    const float cw = std::floor((avail - gap * float(cols - 1)) / float(cols));
+    int n = 0;
+    std::string cat;
+    for (const auto& it : motionLibrary(ctx.body)) {
+        if (it.face != (V.libTab == 1)) continue;
+        if (V.libFind[0] && !containsCI(it.name.c_str(), V.libFind) && !containsCI(it.category.c_str(), V.libFind)) continue;
+        if (it.category != cat) {
+            cat = it.category; n = 0;
+            ScopedFont sm(ctx.fontSmall);
+            ImGui::TextColored(kColTextMuted, "%s", cat.c_str());
+        }
+        if (n % cols) ImGui::SameLine(0, gap);
+        ++n;
+        ImGui::PushID(it.name.c_str());
+        bool hit = false;
+        if (it.face) {
+            int slot = 0;
+            for (size_t i = 0; i < kExprStyleLibrary.size(); ++i) if (it.name == kExprStyleLibrary[i].label) slot = int(i);
+            hit = previewCard(ctx, 1900 + slot, "expr/" + it.name, 0, it.name.c_str(), "Adds this expression at the playhead", false, cw, true);
+        } else {
+            const ImVec2 a = ImGui::GetCursorScreenPos(), sz(cw, 84.0f);
+            hit = ImGui::InvisibleButton("##tile", sz);
+            uiProbeNote("motion:" + it.name);
+            const bool hov = ImGui::IsItemHovered();
+            ImDrawList* d = ImGui::GetWindowDrawList();
+            const ImVec2 b(a.x + sz.x, a.y + sz.y);
+            d->AddRectFilled(a, b, hov ? IM_COL32(44, 52, 66, 255) : IM_COL32(30, 34, 42, 255), 5.0f);
+            d->AddRect(a, b, hov ? kU32Accent : kU32Border, 5.0f);
+            d->AddLine(ImVec2(a.x + 14, a.y + 61), ImVec2(b.x - 14, a.y + 61), IM_COL32(255, 255, 255, 22));
+            if (ImGui::IsItemVisible()) drawStick(d, ImVec2(a.x, a.y + 5), ImVec2(b.x, a.y + 65), stickOfMotion(*ctx.body, it.name, hov ? ImGui::GetTime() : 0.28 * it.duration));
+            {
+                ScopedFont sm(ctx.fontSmall);
+                const std::string nm = clipped(it.name, cw - 10.0f);
+                d->AddText(ImVec2(a.x + 5, b.y - 18), kU32TextPrimary, nm.c_str());
+                char du[16];
+                std::snprintf(du, sizeof(du), "%.1fs", it.duration);
+                d->AddText(ImVec2(b.x - ImGui::CalcTextSize(du).x - 5, a.y + 3), kU32TextDisabled, du);
+            }
+            ui20::tip(it.name.c_str(), nullptr, "Click: add at the playhead. Drag onto a lane: add it there.");
+            if (ImGui::BeginDragDropSource()) {
+                ImGui::SetDragDropPayload("FB_MOTION", it.name.c_str(), it.name.size() + 1);
+                ImGui::TextUnformatted(it.name.c_str());
+                ImGui::EndDragDropSource();
+            }
+        }
+        if (hit) changed |= addFromLibrary(ctx, ui, it.name, tl.time);
+        ImGui::PopID();
+    }
+    if (!n && cat.empty()) ImGui::TextColored(kColTextMuted, "Nothing matches.");
+    ImGui::EndChild();
+    return changed;
+}
+
+// columns by distance from the first state, so transitions read left to right
+static void arrangeGraph(MotionGraphPlayer& mg) {
+    if (mg.nodes().empty()) return;
+    std::map<int, int> depth;
+    std::vector<int> queue;
+    auto visit = [&](int id, int d0) { if (!depth.count(id)) { depth[id] = d0; queue.push_back(id); } };
+    for (const auto& n0 : mg.nodes()) {
+        visit(n0.id, 0);
+        for (size_t q = 0; q < queue.size(); ++q)
+            for (const auto& e : mg.edges()) if (e.fromNode == queue[q]) visit(e.toNode, depth[queue[q]] + 1);
+        queue.clear();
+    }
+    std::map<int, std::vector<int>> col;
+    for (const auto& n : mg.nodes()) col[depth[n.id]].push_back(n.id);
+    const int rows = std::max(2, int(std::ceil(std::sqrt(double(mg.nodes().size()) / 2.0))));
+    float x = 30.0f;
+    for (auto& [d0, ids] : col)
+        for (size_t i = 0; i < ids.size(); i += size_t(rows), x += 236.0f) {
+            const size_t k = std::min(ids.size() - i, size_t(rows));
+            for (size_t j = 0; j < k; ++j) {
+                MotionGraphNode n = mg.nodes()[size_t(mg.nodeIndexById(ids[i + j]))];
+                n.canvasX = x;
+                n.canvasY = 30.0f + (float(j) + 0.5f * float(size_t(rows) - k)) * 104.0f;
+                mg.updateNode(n.id, n);
+            }
+        }
+}
+
 }  // namespace anim18
 
 static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, const ViewportMetrics& vm) {
@@ -160,22 +330,37 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
         // ---------------- Phase 20 header: [editor tabs] | transport | frame/time | keying | menus
         const float ib = ui20::kDense;
         static const ui20::Seg kEd[5] = {
-            {fbicon::kTimer, "Timeline", "Timeline", "Summary of every key and NLA strip"},
+            {fbicon::kTimer, "Timeline", "Timeline", "Motions and expressions as strips: add from the library, drag, trim, cross-fade"},
             {fbicon::kDiamond, "Dope Sheet", "Dope Sheet", "Keys per channel: select, move, scale, copy"},
             {fbicon::kChartSpline, "Graph", "Graph Editor", "F-curves with values, units and Bezier tangents"},
             {fbicon::kLayers, "NLA", "NLA", "Clips as strips: move, trim, repeat, speed, blend"},
-            {fbicon::kWaypoints, "Motion Graph", "Motion Graph", "Interactive 2D Motion Map & Dijkstra SCC transitions"}};
+            {fbicon::kWaypoints, "Motion Graph", "Motion Graph", "States and transitions: a live, interactive motion"}};
         ui20::segmented("##AnimEditors", &ui.animEditor, kEd, 5, bh);
         ui20::vsep(bh);
-        // ---------------- transport
+        // ---------------- transport. Without anything on the timeline, Play runs what the character does live (motion or graph)
+        const bool live = !tl.hasAnimation() && liveMotionActive(ctx.body);
+        const bool livePlaying = live && (ctx.body->useMotionGraph ? ctx.body->motionGraph.playing : ctx.body->motion.playing);
+        const bool playing = live ? livePlaying : tl.playing;
+        auto togglePlay = [&]() {
+            if (live) { (ctx.body->useMotionGraph ? ctx.body->motionGraph.playing : ctx.body->motion.playing) = !livePlaying; return; }
+            if (!tl.hasAnimation()) setStudioToast(ui, "Nothing to play yet: add a motion or key a pose");
+            tl.playing = !tl.playing;
+            if (tl.playing && tl.time >= tl.playEnd() - 0.5f / tl.fps) tl.time = tl.rangeStart;
+            if (tl.playing && ctx.body && liveMotionActive(ctx.body)) { ctx.body->useMotionGraph = false; ctx.body->motion.setClip(-1); ctx.body->motion.playing = false; }
+        };
+        if (!io.WantTextInput && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Space, false)) togglePlay();
+        const bool overDock = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+        if (overDock && !io.WantTextInput && !ImGui::IsAnyItemActive()) {
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) { tl.time = io.KeyShift ? tl.rangeStart : std::max(0.0f, tl.snap(tl.time) - fstep); changed = true; }
+            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) { tl.time = io.KeyShift ? tl.playEnd() : std::min(tl.duration, tl.snap(tl.time) + fstep); changed = true; }
+        }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, 0.0f));
         if (ui20::iconButton(fbicon::kSkipBack, "Jump to start", "Shift+Left", nullptr, false, bh)) { tl.time = tl.rangeStart; changed = true; }
         ImGui::SameLine();
         if (ui20::iconButton(fbicon::kStepBack, "Previous frame", "Left", nullptr, false, bh)) { tl.time = std::max(0.0f, tl.snap(tl.time) - fstep); changed = true; }
         ImGui::SameLine();
-        if (ui20::iconButton(tl.playing ? fbicon::kPause : fbicon::kPlay, tl.playing ? "Pause" : "Play", "Space", nullptr, tl.playing, bh)) {
-            tl.playing = !tl.playing;
-            if (tl.playing && ctx.body && ctx.body->motion.active()) { ctx.body->motion.setClip(-1); ctx.body->motion.playing = false; }
+        if (ui20::iconButton(playing ? fbicon::kPause : fbicon::kPlay, playing ? "Pause" : "Play", "Space", nullptr, playing, bh)) {
+            togglePlay();
         }
         ImGui::SameLine();
         if (ui20::iconButton(fbicon::kStepForward, "Next frame", "Right", nullptr, false, bh)) { tl.time = std::min(tl.duration, tl.snap(tl.time) + fstep); changed = true; }
@@ -195,7 +380,25 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
         {
             ScopedFont mf(ctx.fontMono);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(kColTextMuted, "/ %d  %5.2fs", int(std::lround(tl.playEnd() * tl.fps)), tl.time);
+            ImGui::TextColored(kColTextMuted, "%5.2fs", tl.time);
+        }
+        ImGui::SameLine(0, kSp2);
+        {   // playback range, always in sight (as in Blender's timeline header)
+            int rs = int(std::lround(tl.rangeStart * tl.fps)), re = int(std::lround(tl.playEnd() * tl.fps));
+            ImGui::SetNextItemWidth(62.0f);
+            if (ImGui::DragInt("##startf", &rs, 0.25f, 0, std::max(0, re - 1), "In %d")) tl.rangeStart = std::clamp(float(rs) / tl.fps, 0.0f, float(re - 1) / tl.fps);
+            if (ImGui::IsItemDeactivatedAfterEdit()) commit = true;
+            uiProbeNote("Start frame");
+            ui20::tip("Start frame", nullptr, "First frame of the playback range");
+            ImGui::SameLine(0, 2);
+            ImGui::SetNextItemWidth(70.0f);
+            if (ImGui::DragInt("##endf", &re, 0.25f, rs + 1, 18000, "Out %d")) {   // past the end: the timeline grows
+                tl.duration = std::max(tl.duration, float(re) / tl.fps);
+                tl.rangeEnd = float(std::max(re, rs + 1)) / tl.fps;
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) commit = true;
+            uiProbeNote("End frame");
+            ui20::tip("End frame", nullptr, "Last frame of the playback range; a later frame makes the timeline longer");
         }
         ui20::vsep(bh);
         // keying
@@ -289,7 +492,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
         }
 
         // ---------------- body: channel list | editor area
-        const float listW = (ui.animEditor == 4) ? std::clamp(W * 0.25f, 260.0f, 345.0f) : std::clamp(W * 0.19f, 210.0f, 300.0f);
+        const float listW = (ui.animEditor == 4 || ui.animEditor == 0 || ui.animEditor == 3) ? std::clamp(W * 0.25f, 260.0f, 345.0f) : std::clamp(W * 0.19f, 210.0f, 300.0f);
         const ImVec2 area = ImGui::GetContentRegionAvail();
         std::vector<Row> rows = buildRows(tl, ch, ui);
         const float rowH = 20.0f, rulerH = 20.0f;
@@ -298,31 +501,8 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
         ImGui::BeginChild("##animList", ImVec2(listW, area.y), ImGuiChildFlags_Borders);
         {
             ScopedFont rf(ctx.fontRegular);
-            if (ui.animEditor == 3) {
-                ImGui::TextColored(kColTextMuted, "CLIPS (%zu)", tl.clips.size());
-                if (ImGui::Button("Push Down", ImVec2(-1, 0))) {   // action -> clip + strip
-                    if (tl.pushDownAction("Clip " + std::to_string(tl.clips.size() + 1)) >= 0) { commit = true; changed = true; setStudioToast(ui, "Action pushed down to an NLA strip"); }
-                    else setStudioToast(ui, "Nothing to push down: key the action first");
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Store the keyed action as a clip and place it as a strip on a new layer");
-                static int selClip = 0;
-                for (size_t i = 0; i < tl.clips.size(); ++i) {
-                    char lb[96];
-                    std::snprintf(lb, sizeof(lb), "%s  (%.2fs, %zu ch)##clip%zu", tl.clips[i].name.c_str(), tl.clips[i].length, tl.clips[i].tracks.size(), i);
-                    if (ImGui::Selectable(lb, selClip == int(i))) selClip = int(i);
-                }
-                if (!tl.clips.empty()) {
-                    selClip = std::clamp(selClip, 0, int(tl.clips.size()) - 1);
-                    if (ImGui::Button("Add Strip at Playhead", ImVec2(-1, 0))) {
-                        int layer = 0;
-                        while (tl.stripAt(layer, tl.time) >= 0) ++layer;
-                        ui.nlaSelStrip = tl.addStrip(selClip, tl.snap(tl.time), layer);
-                        commit = true; changed = true;
-                    }
-                }
-                ImGui::Checkbox("Evaluate NLA", &tl.nlaEnabled);
-                ImGui::Separator();
-                ImGui::TextColored(kColTextMuted, "Select a strip: its offset, speed,\nrepeats and blending appear above\nthe NLA lanes.");
+            if (ui.animEditor == 0 || ui.animEditor == 3) {
+                if (drawMotionLibrary(ctx, ui, ui.animEditor == 3)) commit = changed = true;
             } else if (ui.animEditor == 4) {
                 if (!ctx.body) {
                     ImGui::TextColored(kColTextMuted, "Body system unavailable.");
@@ -670,7 +850,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     }
                     ImGui::PopID();
                 }
-                if (rows.empty()) ImGui::TextColored(kColTextMuted, "No keys yet. Pose the body or\nface, then Key Pose / Key Face,\nor enable Auto-key.");
+                if (rows.empty()) ImGui::TextColored(kColTextMuted, "No keys yet. Pose the body or\nface and press Pose / Face (K),\nor turn a strip into keys.");
             }
         }
         ImGui::EndChild();
@@ -684,19 +864,40 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
         if (ui.animEditor == 4) {
             d->AddRectFilled(p0, ImVec2(p0.x + sz.x, p0.y + rulerH + 2.0f), kU32Surface);
             if (!ctx.body || !ctx.body->motionGraph.loaded()) {
-                d->AddText(ImVec2(p0.x + 12.0f, p0.y + 4.0f), kU32TextMuted, "STATE MACHINE — NO STATES");
+                d->AddText(ImVec2(p0.x + 12.0f, p0.y + 4.0f), kU32TextMuted, "No states yet: add one on the left");
             } else {
                 MotionGraphPlayer& mg = ctx.body->motionGraph;
                 const int curIdx = mg.nodeIndexById(mg.currentNode());
                 const char* curNm = (curIdx >= 0) ? mg.nodes()[size_t(curIdx)].name.c_str() : "-";
                 char hdr[200];
-                std::snprintf(hdr, sizeof(hdr), "STATE MACHINE [%s]  |  Active: %s (%.0f%%)  |  Drag cards, Drag right pin -> wire, DblClick: go, RDrag: pan, Wheel: zoom",
+                std::snprintf(hdr, sizeof(hdr), "%s    playing: %s  %.0f%%",
                               mg.presetName().c_str(), curNm, mg.currentNormalizedTime() * 100.0f);
                 d->AddText(ImVec2(p0.x + 10.0f, p0.y + 3.0f), kU32TextMuted, hdr);
+                ImGui::SetNextItemAllowOverlap();
                 ImGui::InvisibleButton("##mgCanvas", sz, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
                 const bool mgHovered = ImGui::IsItemHovered();
                 const ImVec2 mpMouse = io.MousePos;
 
+                const float baseW = 178.0f, baseH = 74.0f;
+                auto frameAll = [&]() {
+                    float x0 = 1e9f, yy0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                    for (const auto& n : mg.nodes()) { x0 = std::min(x0, n.canvasX); yy0 = std::min(yy0, n.canvasY); x1 = std::max(x1, n.canvasX + baseW); y1 = std::max(y1, n.canvasY + baseH); }
+                    ui.mgZoom = std::clamp(std::min((sz.x - 40.0f) / std::max(1.0f, x1 - x0), (sz.y - rulerH - 60.0f) / std::max(1.0f, y1 - yy0)), 0.45f, 1.25f);
+                    ui.mgPanX = 0.5f * (sz.x - (x1 + x0) * ui.mgZoom);
+                    ui.mgPanY = 0.5f * (sz.y - rulerH + 12.0f - (y1 + yy0) * ui.mgZoom);
+                };
+                {   // a graph that is opened, or a changed canvas size, starts with every state in view and none on top of another
+                    char key[160];
+                    std::snprintf(key, sizeof(key), "%s/%zu/%d/%d", mg.presetName().c_str(), mg.nodes().size(), int(sz.x), int(sz.y));
+                    if (V.mgFit != key && ui.mgDragNode < 0) {
+                        bool clash = false;
+                        for (const auto& n : mg.nodes()) for (const auto& o : mg.nodes())
+                            clash |= n.id < o.id && std::abs(n.canvasX - o.canvasX) < baseW && std::abs(n.canvasY - o.canvasY) < baseH;
+                        if (clash) arrangeGraph(mg);
+                        frameAll();
+                        V.mgFit = key;
+                    }
+                }
                 // Pan & Zoom
                 if (mgHovered && io.MouseWheel != 0.0f) {
                     const float zOld = ui.mgZoom;
@@ -710,10 +911,10 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     ui.mgPanX += io.MouseDelta.x;
                     ui.mgPanY += io.MouseDelta.y;
                 }
-                if (mgHovered && ImGui::IsKeyPressed(ImGuiKey_Home, false)) { ui.mgPanX = 0.0f; ui.mgPanY = 0.0f; ui.mgZoom = 1.0f; }
+                if (mgHovered && ImGui::IsKeyPressed(ImGuiKey_Home, false)) frameAll();
 
                 const float Z = ui.mgZoom;
-                const float cardW = 152.0f * Z, cardH = 56.0f * Z;
+                const float cardW = baseW * Z, cardH = baseH * Z;
                 const ImVec2 origin(p0.x + ui.mgPanX, p0.y + rulerH + ui.mgPanY);
                 auto cardRect = [&](const MotionGraphNode& nd) -> ImRect {
                     const ImVec2 tl(origin.x + nd.canvasX * Z, origin.y + nd.canvasY * Z);
@@ -771,6 +972,15 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     if (e.condOp == CondOp::Trigger) std::snprintf(ctxt, sizeof(ctxt), "%s!", e.condParam.c_str());
                     else if (e.condOp != CondOp::None) std::snprintf(ctxt, sizeof(ctxt), "%s%s%.1f", e.condParam.c_str(), condOpName(e.condOp), e.condValue);
                     else if (e.hasExitTime) std::snprintf(ctxt, sizeof(ctxt), "exit %.0f%%", e.exitTime * 100.0f);
+                    // a condition is written only where it can be read: not half under a state card
+                    if (ctxt[0] && !selE) {
+                        const ImVec2 ts = ImGui::CalcTextSize(ctxt);
+                        const ImRect want(mid.x - ts.x * 0.5f - 4.0f, mid.y - ts.y * 0.5f - 2.0f, mid.x + ts.x * 0.5f + 4.0f, mid.y + ts.y * 0.5f + 2.0f);
+                        for (const auto& n : mg.nodes()) {
+                            const ImVec2 q(p0.x + ui.mgPanX + n.canvasX * Z, p0.y + rulerH + ui.mgPanY + n.canvasY * Z);
+                            if (want.Overlaps(ImRect(q, ImVec2(q.x + baseW * Z, q.y + baseH * Z)))) { ctxt[0] = 0; break; }
+                        }
+                    }
                     if (ctxt[0]) {
                         const ImVec2 ts = ImGui::CalcTextSize(ctxt);
                         const ImRect pr(ImVec2(mid.x - ts.x * 0.5f - 4.0f, mid.y - ts.y * 0.5f - 2.0f),
@@ -815,11 +1025,21 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     d->AddRectFilled(r.Min, ImVec2(r.Max.x, r.Min.y + 18.0f * Z), hdrCol, 6.0f, ImDrawFlags_RoundCornersTop);
                     d->AddRect(r.Min, r.Max, isSel ? kU32Warn : (isTgt ? kU32Accent : (isHov ? kU32Accent : IM_COL32(80, 90, 105, 210))), 6.0f, 0, isSel ? 2.0f : 1.2f);
 
-                    d->AddText(ImVec2(r.Min.x + 8.0f * Z, r.Min.y + 2.0f * Z), IM_COL32(246, 249, 255, 255), nd.name.c_str());
+                    ImFont* cf = ImGui::GetFont();
+                    const float fs = std::clamp(ImGui::GetFontSize() * Z, 8.0f, 17.0f);
+                    const ImVec4 textBox(r.Min.x, r.Min.y, r.Max.x - 4.0f, r.Max.y);
+                    d->AddText(cf, fs, ImVec2(r.Min.x + 8.0f * Z, r.Min.y + 1.0f * Z), IM_COL32(246, 249, 255, 255), nd.name.c_str(), nullptr, 0.0f, &textBox);
+                    if (nd.kind != StateNodeKind::Pose) {   // the state's motion; it moves while it plays or is pointed at
+                        const std::string motion = nd.kind == StateNodeKind::BlendSpace2D ? (nd.blendChildren.empty() ? std::string() : nd.blendChildren.front().clipName)
+                                                 : nd.clipName.empty() ? std::string("Dance (MediaPipe)") : nd.clipName;
+                        const double mt = (isCur || isHov ? ImGui::GetTime() : 0.6) + (nd.clipName.empty() ? double(nd.startFrame) / 30.0 : 0.0);
+                        if (!motion.empty()) drawStick(d, ImVec2(r.Max.x - 60.0f * Z, r.Min.y + 19.0f * Z), ImVec2(r.Max.x - 4.0f * Z, r.Max.y - 7.0f * Z), stickOfMotion(*ctx.body, motion, mt));
+                    }
                     const std::string sub = (nd.kind == StateNodeKind::BlendSpace2D) ? "2D BlendSpace"
                                           : ((nd.kind == StateNodeKind::Pose) ? ("Pose: " + posePresetNames()[size_t(std::clamp(nd.poseIndex, 0, int(posePresetNames().size()) - 1))])
                                                                               : (nd.clipName.empty() ? "Mocap" : nd.clipName));
-                    d->AddText(ImVec2(r.Min.x + 8.0f * Z, r.Min.y + 22.0f * Z), kU32TextMuted, sub.c_str());
+                    const ImVec4 subBox(r.Min.x, r.Min.y, r.Max.x - 58.0f * Z, r.Max.y);
+                    d->AddText(cf, fs * 0.9f, ImVec2(r.Min.x + 8.0f * Z, r.Min.y + 24.0f * Z), kU32TextMuted, sub.c_str(), nullptr, r.GetWidth() - 66.0f * Z, &subBox);
 
                     if (isCur) {
                         d->AddRectFilled(ImVec2(r.Min.x + 4.0f, r.Max.y - 6.0f), ImVec2(r.Max.x - 4.0f, r.Max.y - 2.0f), IM_COL32(20, 24, 30, 220), 2.0f);
@@ -881,9 +1101,31 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     }
                     ui.mgDragNode = -1;
                 }
+                if (mgHovered && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameAll();
                 if (mgHovered && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                     if (ui.mgSelEdge >= 0) { mg.removeEdge(ui.mgSelEdge); ui.mgSelEdge = -1; }
                     else if (ui.mgSelNode >= 0 && mg.nodes().size() > 1) { mg.removeNode(ui.mgSelNode); ui.mgSelNode = mg.currentNode(); }
+                }
+                {   // canvas tools
+                    ImGui::SetCursorScreenPos(ImVec2(p0.x + 8.0f, p0.y + rulerH + 7.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 0.0f));
+                    if (ui20::iconButton(fbicon::kMaximize2, "Frame all states", "F", nullptr, false, ui20::kDense, true, false)) frameAll();
+                    ImGui::SameLine();
+                    if (ui20::iconButton(fbicon::kGitBranch, "Arrange states", nullptr, "Lay the states out left to right along their transitions", false, ui20::kDense, true, false)) { arrangeGraph(mg); frameAll(); }
+                    ImGui::SameLine();
+                    const bool toTl = ui20::iconLabelButton(fbicon::kFilm, "To timeline##mgTl", nullptr, "Record 8 seconds of this graph as an editable strip on the timeline");
+                    uiProbeNote("To timeline");
+                    if (toTl) {
+                        ui.nlaSelStrip = liveToTimeline(tl, *ctx.body, 8.0f, tl.snap(tl.time));
+                        if (ui.nlaSelStrip < 0) { ctx.body->useMotionGraph = true; ui.nlaSelStrip = liveToTimeline(tl, *ctx.body, 8.0f, tl.snap(tl.time)); }
+                        if (ui.nlaSelStrip >= 0) { ctx.body->enabled = true; ui.animEditor = 0; V.t1 = -1.0f; tl.playing = true; commit = changed = true; setStudioToast(ui, "Motion graph recorded to the timeline"); }
+                    }
+                    ImGui::PopStyleVar();
+                    if (ui.mgSelNode < 0 && ui.mgSelEdge < 0) {
+                        ScopedFont sm(ctx.fontSmall);
+                        d->AddText(ImVec2(p0.x + 10.0f, p0.y + sz.y - 20.0f), kU32TextDisabled,
+                                   "Double-click a state to go there   |   drag from its right dot to another state to connect   |   right-drag pans, wheel zooms");
+                    }
                 }
                 d->PopClipRect();
             }
@@ -1006,7 +1248,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
             d->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + sz.x, y + rowH), IM_COL32(255, 255, 255, 10));
             d->AddText(ImVec2(p0.x + 4, y + 3), kU32TextMuted, "Summary");
             for (float t : tl.keyTimes()) drawDiamond(ImVec2(tx(t), y + rowH * 0.5f), 6.0f, kU32Accent, false);
-            for (const auto& s : tl.strips) d->AddRectFilled(ImVec2(tx(s.start), y + rowH - 3), ImVec2(tx(s.end(tl.clips)), y + rowH - 1), s.muted ? kU32Border : kU32Good);
+            if (dope) for (const auto& s : tl.strips) d->AddRectFilled(ImVec2(tx(s.start), y + rowH - 3), ImVec2(tx(s.end(tl.clips)), y + rowH - 1), s.muted ? kU32Border : kU32Good);
             y += rowH;
             if (dope) {
                 for (const Row& r : rows) {
@@ -1037,9 +1279,6 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                     }
                     y += rowH;
                 }
-            } else {
-                d->AddText(ImVec2(p0.x + 12, y + 6), kU32TextMuted, tl.hasAnimation() ? "Summary of all keys and NLA strips. Dope Sheet / Graph Editor / NLA for editing."
-                                                                                  : "No animation yet: pose the character and press Key Pose / Key Face (or enable Auto-key).");
             }
         } else if (ui.animEditor == 2) {
             // ------------------------------------------------- Graph Editor: F-curves with Bezier handles (Phase 20 axes)
@@ -1152,42 +1391,103 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                 legendY += 15.0f;
             }
             if (graphTracks.empty()) d->AddText(ImVec2(p0.x + 52, lane0.y + 22), kU32TextMuted, "No curves: key some channels, then tick them in the channel list.");
-        } else {
-            // ------------------------------------------------- NLA: layers with strips
+        }
+        const bool lanes = ui.animEditor == 0 || ui.animEditor == 3;
+        if (lanes) {
+            // ------------------------------------------------- lanes with strips (Timeline and NLA), the active action on top
+            const float top = lane0.y + (ui.animEditor == 0 ? rowH : 0.0f) + (ui.animEditor == 3 ? 24.0f : 0.0f);
+            const float room = p0.y + sz.y - top;
             int layers = 1;
-            for (const auto& s : tl.strips) layers = std::max(layers, s.layer + 2);
-            const float lh = std::min(34.0f, laneH / float(std::max(1, layers)));
-            for (int L = 0; L < layers; ++L) {
-                const float yb = lane0.y + laneH - lh * float(L + 1);
-                d->AddRectFilled(ImVec2(p0.x, yb), ImVec2(p0.x + sz.x, yb + lh - 2), (L & 1) ? IM_COL32(255, 255, 255, 6) : IM_COL32(255, 255, 255, 12));
-                char b[24]; std::snprintf(b, sizeof(b), "Layer %d", L);
-                d->AddText(ImVec2(p0.x + 4, yb + 2), kU32TextDisabled, b);
-            }
-            if (tl.hasKeys()) {   // the active action evaluates on top of the strips (Blender order)
-                const float yb = lane0.y + 2;
+            for (const auto& s : tl.strips) layers = std::max(layers, s.layer + 1);
+            ++layers;   // an empty lane to drop into
+            const float lh = std::clamp(room / float(layers), 24.0f, 58.0f);
+            V.laneH = lh;
+            float yTop = top;
+            if (ui.animEditor == 3 && tl.hasKeys()) {   // the active action evaluates on top of the strips (Blender order)
                 float a0 = 1e9f, a1 = -1e9f;
                 for (auto& tr : tl.tracks) for (auto& k : tr.keys) { a0 = std::min(a0, k.t); a1 = std::max(a1, k.t); }
-                d->AddRectFilled(ImVec2(tx(a0), yb), ImVec2(std::max(tx(a1), tx(a0) + 6), yb + 14), IM_COL32(226, 172, 88, 140), 3.0f);
-                d->AddText(ImVec2(tx(a0) + 4, yb), IM_COL32(20, 20, 20, 255), "Action");
+                d->AddRectFilled(ImVec2(tx(a0), yTop), ImVec2(std::max(tx(a1), tx(a0) + 6), yTop + 14), IM_COL32(226, 172, 88, 140), 3.0f);
+                d->AddText(ImVec2(tx(a0) + 4, yTop), IM_COL32(20, 20, 20, 255), "Action");
+                yTop += 17.0f;
             }
-            for (size_t i = 0; i < tl.strips.size(); ++i) {
+            auto laneY = [&](int L) { return yTop + lh * float(layers - 1 - L); };
+            auto layerAt = [&](float y) { return std::clamp(layers - 1 - int(std::floor((y - yTop) / lh)), 0, layers - 1); };
+            for (int L = 0; L < layers; ++L) {
+                const float yb = laneY(L);
+                d->AddRectFilled(ImVec2(p0.x, yb), ImVec2(p0.x + sz.x, yb + lh - 2), (L & 1) ? IM_COL32(255, 255, 255, 5) : IM_COL32(255, 255, 255, 11));
+            }
+            std::vector<size_t> order(tl.strips.size());
+            for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return tl.strips[a].start < tl.strips[b].start; });
+            for (size_t i : order) {
                 const NlaStrip& s = tl.strips[i];
-                const float yb = lane0.y + laneH - lh * float(s.layer + 1);
-                const ImRect r(ImVec2(tx(s.start), yb + 3), ImVec2(std::max(tx(s.end(tl.clips)), tx(s.start) + 8), yb + lh - 5));
+                const bool okClip = s.clip >= 0 && s.clip < int(tl.clips.size());
+                const float yb = laneY(s.layer), e = s.end(tl.clips);
+                const ImRect r(ImVec2(tx(s.start), yb + 2), ImVec2(std::max(tx(e), tx(s.start) + 8), yb + lh - 4));
                 stripRects.push_back({int(i), r});
                 uiProbeRect("strip:" + std::to_string(i), r.Min.x, r.Min.y, r.Max.x, r.Max.y);
-                const bool sel = ui.nlaSelStrip == int(i);
-                d->AddRectFilled(r.Min, r.Max, s.muted ? IM_COL32(80, 84, 92, 200) : (s.blend == 1 ? IM_COL32(150, 110, 200, 220) : IM_COL32(75, 183, 139, 220)), 4.0f);
-                if (sel) d->AddRect(r.Min, r.Max, kU32Warn, 4.0f, 0, 2.0f);
-                // repeat boundaries + blend ramps
-                const float clen = (s.clip >= 0 && s.clip < int(tl.clips.size())) ? tl.clips[size_t(s.clip)].length / std::max(0.01f, s.speed) : 0.0f;
-                for (int k = 1; k < s.repeats; ++k) d->AddLine(ImVec2(tx(s.start + clen * k), r.Min.y), ImVec2(tx(s.start + clen * k), r.Max.y), IM_COL32(0, 0, 0, 120));
-                if (s.blendIn > 0) d->AddLine(ImVec2(r.Min.x, r.Max.y), ImVec2(tx(s.start + s.blendIn), r.Min.y), IM_COL32(255, 255, 255, 150));
-                if (s.blendOut > 0) d->AddLine(ImVec2(tx(s.end(tl.clips) - s.blendOut), r.Min.y), ImVec2(r.Max.x, r.Max.y), IM_COL32(255, 255, 255, 150));
-                char b[96]; std::snprintf(b, sizeof(b), "%s%s x%d", s.name.c_str(), s.speed != 1.0f ? " (speed)" : "", s.repeats);
-                d->AddText(ImVec2(r.Min.x + 5, r.Min.y + 2), IM_COL32(15, 18, 22, 255), b);
+                if (r.GetWidth() > 24.0f) uiProbeRect("trim:" + std::to_string(i), r.Max.x - 6, r.Min.y, r.Max.x, r.Max.y);
+                const bool sel = ui.nlaSelStrip == int(i), face = tl.faceClip(s.clip);
+                const ImU32 body = s.muted ? IM_COL32(58, 62, 70, 255) : s.blend == 1 ? IM_COL32(92, 70, 130, 255) : face ? IM_COL32(134, 92, 44, 255) : IM_COL32(38, 92, 104, 255);
+                const ImU32 head = s.muted ? IM_COL32(80, 84, 92, 255) : s.blend == 1 ? IM_COL32(128, 98, 178, 255) : face ? IM_COL32(196, 138, 66, 255) : IM_COL32(56, 142, 156, 255);
+                const float hh = lh >= 34.0f ? 15.0f : r.GetHeight();
+                d->AddRectFilled(r.Min, r.Max, body, 4.0f);
+                d->AddRectFilled(r.Min, ImVec2(r.Max.x, r.Min.y + hh), head, 4.0f, hh < r.GetHeight() ? ImDrawFlags_RoundCornersTop : 0);
+                d->PushClipRect(r.Min, r.Max, true);
+                if (okClip && !face && hh < r.GetHeight() - 14.0f) {   // the poses along the strip
+                    const float ph = r.GetHeight() - hh - 2.0f, step = std::max(20.0f, ph * 0.95f);
+                    for (float x = std::max(r.Min.x, p0.x - step); x < std::min(r.Max.x, p0.x + sz.x); x += step) {
+                        const float t = xt(x + step * 0.5f);
+                        float local, w;
+                        if (tl.stripTime(i, t, local, w)) drawStick(d, ImVec2(x, r.Min.y + hh + 1), ImVec2(x + step, r.Min.y + hh + 1 + ph), stickOfClip(tl.clips[size_t(s.clip)], local), s.muted ? 0.35f : 0.85f);
+                    }
+                }
+                const float cyc = s.cycle(tl.clips);
+                if (cyc * pxPerS > 7.0f) for (int k = 1; k < s.repeats; ++k) {
+                    const float x = tx(s.start + cyc * float(k));
+                    d->AddLine(ImVec2(x, r.Min.y), ImVec2(x, r.Max.y), IM_COL32(0, 0, 0, 110));
+                }
+                // fades: the part where this strip is not yet (or no longer) at full weight is darkened
+                const float fi = std::min(tl.fadeIn(i), e - s.start), fo = std::min(s.blendOut, e - s.start);
+                if (fi > 1e-3f) {
+                    d->AddTriangleFilled(r.Min, ImVec2(tx(s.start + fi), r.Min.y), ImVec2(r.Min.x, r.Max.y), IM_COL32(10, 12, 16, 150));
+                    d->AddLine(ImVec2(r.Min.x, r.Max.y), ImVec2(tx(s.start + fi), r.Min.y), IM_COL32(255, 255, 255, 170), 1.3f);
+                }
+                if (fo > 1e-3f) {
+                    d->AddTriangleFilled(ImVec2(tx(e - fo), r.Min.y), ImVec2(r.Max.x, r.Min.y), r.Max, IM_COL32(10, 12, 16, 150));
+                    d->AddLine(ImVec2(tx(e - fo), r.Min.y), r.Max, IM_COL32(255, 255, 255, 170), 1.3f);
+                }
+                {
+                    ScopedFont sm(ctx.fontSmall);
+                    std::string b = s.name;
+                    char x[40];
+                    if (s.repeats > 1) { std::snprintf(x, sizeof(x), "  x%d", s.repeats); b += x; }
+                    if (std::abs(s.speed - 1.0f) > 1e-3f) { std::snprintf(x, sizeof(x), "  %.2gx", s.speed); b += x; }
+                    d->AddText(ImVec2(std::max(r.Min.x, p0.x) + 6, r.Min.y + 1), IM_COL32(250, 252, 255, 255), b.c_str());
+                }
+                d->PopClipRect();
+                const bool hovS = hovered && r.Contains(m);
+                d->AddRect(r.Min, r.Max, sel ? kU32Warn : hovS ? kU32Accent : IM_COL32(0, 0, 0, 130), 4.0f, 0, sel ? 2.0f : 1.0f);
+                if (sel || hovS) for (float x : {r.Min.x + 2.5f, r.Max.x - 2.5f}) d->AddLine(ImVec2(x, r.Min.y + 4), ImVec2(x, r.Max.y - 4), IM_COL32(255, 255, 255, 200), 2.0f);
             }
-            if (tl.strips.empty()) d->AddText(ImVec2(p0.x + 12, lane0.y + 8), kU32TextMuted, "No strips: key an action, then Push Down (left) to make a clip.");
+            if (tl.strips.empty() && (ui.animEditor == 0 || !tl.hasKeys())) {
+                const char* line = liveMotionActive(ctx.body) ? "This motion plays live. Put it on the timeline to cut, blend and edit it."
+                                                              : "Click a motion on the left, or drag it here.";
+                d->AddText(ImVec2(p0.x + sz.x * 0.5f - ImGui::CalcTextSize(line).x * 0.5f, laneY(0) + 6.0f), kU32TextMuted, line);
+            }
+            // a library tile hovering over the lanes shows where it will land
+            if (const ImGuiPayload* pl = ImGui::GetDragDropPayload(); pl && pl->IsDataType("FB_MOTION") && ImRect(ImVec2(p0.x, top), ImVec2(p0.x + sz.x, p0.y + sz.y)).Contains(m)) {
+                const std::string nm = static_cast<const char*>(pl->Data);
+                const int L = layerAt(m.y);
+                const float t = snapT(xt(m.x)), dur = std::max(3.0f, ctx.body ? ctx.body->motion.clipDurationByName(nm) : 3.0f);
+                d->AddRectFilled(ImVec2(tx(t), laneY(L) + 2), ImVec2(tx(t + dur), laneY(L) + lh - 4), IM_COL32(72, 169, 230, 70), 4.0f);
+                d->AddRect(ImVec2(tx(t), laneY(L) + 2), ImVec2(tx(t + dur), laneY(L) + lh - 4), kU32Accent, 4.0f);
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    bool faces = false;
+                    for (const auto& s : tl.strips) faces |= s.layer == L && tl.faceClip(s.clip);
+                    if (addFromLibrary(ctx, ui, nm, t, faces ? -1 : L)) commit = changed = true;
+                }
+            }
         }
         d->PopClipRect();
 
@@ -1218,16 +1518,28 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                 for (auto r : selectedKeys(tl)) V.orig.push_back({r, tl.tracks[size_t(r.track)].keys[size_t(r.key)]});
             } else if (hit.kind == 3) {
                 ui.nlaSelStrip = hit.strip;
-                V.mode = View::MoveStrip; V.strip = hit.strip; V.stripStart0 = tl.strips[size_t(hit.strip)].start; V.stripLayer0 = tl.strips[size_t(hit.strip)].layer;
+                V.strip = hit.strip; V.strip0 = tl.strips[size_t(hit.strip)]; V.stripStart0 = V.strip0.start; V.stripLayer0 = V.strip0.layer;
+                V.mode = View::MoveStrip;
+                for (auto& [i, r] : stripRects) if (i == hit.strip && r.GetWidth() > 24.0f)
+                    V.mode = cp.x > r.Max.x - 7.0f ? View::TrimRight : cp.x < r.Min.x + 7.0f ? View::TrimLeft : View::MoveStrip;
             } else {
-                if (!io.KeyShift && ui.animEditor != 3) clearSelection(tl);
+                if (!io.KeyShift && !lanes) clearSelection(tl);
                 V.mode = ui.animEditor == 0 ? View::Scrub : (ui.animEditor == 3 ? View::Scrub : View::Box);
-                if (ui.animEditor == 3) ui.nlaSelStrip = -1;
+                if (lanes) ui.nlaSelStrip = -1;
             }
         }
         if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             const float dt = xt(m.x) - V.pressT;
             if (std::abs(m.x - V.press.x) > 2 || std::abs(m.y - V.press.y) > 2) V.moved = true;
+            // edges stick to the playhead and to other strips' ends
+            auto magnet = [&](float t, float len) {
+                float best = 7.0f / std::max(1.0f, pxPerS), out = t;
+                auto test = [&](float at) { for (float o : {0.0f, len}) if (std::abs(t + o - at) < best) { best = std::abs(t + o - at); out = at - o; } };
+                if (!V.snap || io.KeyCtrl) return t;
+                test(tl.time);
+                for (size_t i = 0; i < tl.strips.size(); ++i) if (int(i) != V.strip) { test(tl.strips[i].start); test(tl.strips[i].end(tl.clips)); }
+                return out;
+            };
             switch (V.mode) {
                 case View::Scrub: tl.time = snapT(xt(m.x)); changed = true; break;
                 case View::RangeStart: tl.rangeStart = std::clamp(snapT(xt(m.x)), 0.0f, tl.playEnd() - 1.0f / tl.fps); break;
@@ -1259,10 +1571,31 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                 }
                 case View::MoveStrip: {
                     NlaStrip& s = tl.strips[size_t(V.strip)];
-                    s.start = std::max(0.0f, V.snap ? tl.snap(V.stripStart0 + dt) : V.stripStart0 + dt);
-                    const int layers = std::max(1, int(laneH / 30.0f));
-                    s.layer = std::clamp(V.stripLayer0 + int(std::round((V.press.y - m.y) / std::min(34.0f, laneH / float(layers)))), 0, 16);
+                    s.start = std::max(0.0f, magnet(V.snap ? tl.snap(V.stripStart0 + dt) : V.stripStart0 + dt, s.end(tl.clips) - s.start));
+                    s.layer = std::clamp(V.stripLayer0 + int(std::round((V.press.y - m.y) / std::max(1.0f, V.laneH))), 0, 16);
                     // the duration grows on release only: growing it here rescaled the view under the pointer mid-drag
+                    changed = true;
+                    break;
+                }
+                case View::TrimRight: {   // shorter: the clip is cut; longer than the clip: it loops; Alt: it is stretched
+                    NlaStrip& s = tl.strips[size_t(V.strip)];
+                    const NlaStrip& o = V.strip0;
+                    const float len = tl.clips[size_t(s.clip)].length, fr = 1.0f / std::max(1.0f, tl.fps);
+                    const float e = std::max(o.start + 2.0f * fr, magnet(V.snap ? tl.snap(o.end(tl.clips) + dt) : o.end(tl.clips) + dt, 0.0f)), want = e - o.start;
+                    if (io.KeyAlt) { s.speed = std::clamp(o.speed * (o.end(tl.clips) - o.start) / want, 0.05f, 20.0f); }
+                    else if (want * o.speed <= len - o.clipIn + 1e-3f) { s.repeats = 1; s.clipOut = o.clipIn + want * o.speed; if (s.clipOut > len - 1e-3f) s.clipOut = -1.0f; }
+                    else { s.clipOut = o.repeats > 1 ? o.clipOut : -1.0f; s.repeats = std::clamp(int(std::lround(want / s.cycle(tl.clips))), 1, 100); }
+                    changed = true;
+                    break;
+                }
+                case View::TrimLeft: {
+                    NlaStrip& s = tl.strips[size_t(V.strip)];
+                    const NlaStrip& o = V.strip0;
+                    const float cyc = o.cycle(tl.clips), e = o.end(tl.clips), fr = 1.0f / std::max(1.0f, tl.fps);
+                    const float st = std::clamp(magnet(V.snap ? tl.snap(o.start + dt) : o.start + dt, 0.0f), 0.0f, e - 2.0f * fr);
+                    if (io.KeyAlt) { s.start = st; s.speed = std::clamp(o.speed * (e - o.start) / (e - st), 0.05f, 20.0f); }
+                    else if (o.repeats > 1) { s.repeats = std::clamp(int(std::lround((e - st) / cyc)), 1, 100); s.start = std::max(0.0f, e - cyc * float(s.repeats)); }
+                    else { s.clipOut = o.out(tl.clips); s.clipIn = std::clamp(o.clipIn + (st - o.start) * o.speed, 0.0f, s.clipOut - fr); s.start = e - (s.clipOut - s.clipIn) / o.speed; }
                     changed = true;
                     break;
                 }
@@ -1281,12 +1614,41 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
                 if (!V.moved) tl.time = snapT(xt(m.x)), changed = true;   // plain click on empty space: move the playhead
             }
             if (V.mode == View::MoveKeys && V.moved) { sortAll(tl); commit = true; }
-            if (V.mode == View::MoveStrip && V.strip >= 0 && V.strip < int(tl.strips.size())) tl.duration = std::max(tl.duration, tl.strips[size_t(V.strip)].end(tl.clips));
-            if (V.mode == View::Handle || V.mode == View::MoveStrip || V.mode == View::RangeStart || V.mode == View::RangeEnd) commit = true;
+            if ((V.mode == View::MoveStrip || V.mode == View::TrimLeft || V.mode == View::TrimRight) && V.strip >= 0 && V.strip < int(tl.strips.size())) tl.duration = std::max(tl.duration, tl.strips[size_t(V.strip)].end(tl.clips));
+            if (V.mode == View::Handle || V.mode == View::MoveStrip || V.mode == View::TrimLeft || V.mode == View::TrimRight || V.mode == View::RangeStart || V.mode == View::RangeEnd) commit = true;
             V.mode = View::None;
         }
+        if (hovered && V.mode == View::None && hit.kind == 3)
+            for (auto& [i, r] : stripRects) if (i == hit.strip && r.GetWidth() > 24.0f && (m.x > r.Max.x - 7.0f || m.x < r.Min.x + 7.0f)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        // strip commands, shared by the menu and the keyboard
+        auto stripCmd = [&](int c) {
+            const int si = ui.nlaSelStrip;
+            if (si < 0 || si >= int(tl.strips.size())) return;
+            if (c == 0) { const int n = tl.splitStrip(si, tl.time); if (n < 0) { setStudioToast(ui, "Move the playhead inside the strip to split it"); return; } ui.nlaSelStrip = n; }
+            else if (c == 1) ui.nlaSelStrip = tl.duplicateStrip(si);
+            else if (c == 2) tl.strips[size_t(si)].muted = !tl.strips[size_t(si)].muted;
+            else if (c == 3) { tl.unpackStrip(si); ui.nlaSelStrip = -1; ui.animEditor = 1; setStudioToast(ui, "The strip is now editable keys"); }
+            else { tl.removeStrip(si); ui.nlaSelStrip = -1; }
+            commit = changed = true;
+        };
+        if (lanes && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && hit.kind == 3) { ui.nlaSelStrip = hit.strip; ImGui::OpenPopup("##stripCtx"); }
+        if (ImGui::BeginPopup("##stripCtx")) {
+            if (ImGui::MenuItem("Split at playhead", "S")) stripCmd(0);
+            if (ImGui::MenuItem("Duplicate strip", "Ctrl+D")) stripCmd(1);
+            if (ImGui::MenuItem("Mute / unmute", "M")) stripCmd(2);
+            if (ImGui::MenuItem("Edit keys")) stripCmd(3);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Delete strip", "Del")) stripCmd(4);
+            ImGui::EndPopup();
+        }
+        if (lanes && hovered && !io.WantTextInput && ui.nlaSelStrip >= 0) {
+            if (ImGui::IsKeyPressed(ImGuiKey_S, false) && !io.KeyCtrl) stripCmd(0);
+            else if (ImGui::IsKeyPressed(ImGuiKey_D, false) && (io.KeyCtrl || io.KeyShift)) stripCmd(1);
+            else if (ImGui::IsKeyPressed(ImGuiKey_M, false)) stripCmd(2);
+            else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || (ImGui::IsKeyPressed(ImGuiKey_X, false) && !io.KeyCtrl)) stripCmd(4);
+        }
         // context menu (right click): interpolation, copy/paste/delete
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (hovered && !lanes && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             if (hit.kind == 1) { TimelineKey& k = tl.tracks[size_t(hit.ref.track)].keys[size_t(hit.ref.key)]; if (!k.selected) { clearSelection(tl); k.selected = true; } }
             ImGui::OpenPopup("##animCtx");
         }
@@ -1304,7 +1666,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
             ImGui::EndPopup();
         }
         // keyboard (while the editor is hovered)
-        if (hovered && !io.WantTextInput) {
+        if (hovered && !lanes && !io.WantTextInput) {
             if (ImGui::IsKeyPressed(ImGuiKey_A, false) && !io.KeyCtrl) { if (io.KeyAlt) clearSelection(tl); else for (auto& tr : tl.tracks) for (auto& k : tr.keys) k.selected = true; }
             if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || (ImGui::IsKeyPressed(ImGuiKey_X, false) && !io.KeyCtrl)) { if (deleteSelected(tl)) commit = changed = true; }
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(tl);
@@ -1321,21 +1683,69 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
             d->AddRectFilled(ImVec2(tx(tl.time) - ts.x * 0.5f, p0.y), ImVec2(tx(tl.time) + ts.x * 0.5f, p0.y + rulerH - 2), IM_COL32(225, 106, 112, 255), 3.0f);
             d->AddText(ImVec2(tx(tl.time) - ts.x * 0.5f, p0.y + 2), IM_COL32(20, 20, 24, 255), tb);
         }
+        // ---------------- a motion or graph that plays live is one click away from being editable
+        if (ui.animEditor <= 1 && !tl.hasAnimation() && ctx.body && liveMotionActive(ctx.body)) {
+            const char* lb = "Put the playing motion on the timeline##liveTl";
+            const float bw = ImGui::CalcTextSize(lb, nullptr, true).x + 44.0f;
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + sz.x * 0.5f - bw * 0.5f, p0.y + sz.y - 44.0f));
+            if (ui20::iconLabelButton(fbicon::kFilm, lb, nullptr, "Records what the character is doing as a strip")) {
+                ui.nlaSelStrip = liveToTimeline(tl, *ctx.body, 0.0f, 0.0f);
+                if (ui.nlaSelStrip >= 0) { ui.animEditor = 0; V.t0 = 0.0f; V.t1 = -1.0f; tl.time = 0.0f; tl.playing = true; commit = changed = true; }
+            }
+        } else if (ui.animEditor == 1 && !tl.hasKeys() && !tl.strips.empty()) {
+            const int si = std::clamp(ui.nlaSelStrip, 0, int(tl.strips.size()) - 1);
+            const std::string lb = "Edit the keys of \"" + tl.strips[size_t(si)].name + "\"##unpack";
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + sz.x * 0.5f - ImGui::CalcTextSize(lb.c_str(), nullptr, true).x * 0.5f - 22.0f, p0.y + sz.y * 0.5f - 10.0f));
+            if (ui20::iconLabelButton(fbicon::kKeyRound, lb.c_str(), nullptr, "Turns the strip into keys you can move, scale and delete")) { ui.nlaSelStrip = si; stripCmd(3); }
+        }
+        // ---------------- Timeline: tools of the selected strip
+        if (ui.animEditor == 0 && ui.nlaSelStrip >= 0 && ui.nlaSelStrip < int(tl.strips.size())) {
+            NlaStrip& s = tl.strips[size_t(ui.nlaSelStrip)];
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + sz.x - 330.0f, p0.y + sz.y - 32.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 0.0f));
+            if (ui20::iconButton(fbicon::kScissors, "Split strip", "S", "Cut at the playhead", false, ui20::kDense, true, false)) stripCmd(0);
+            ImGui::SameLine();
+            if (ui20::iconButton(fbicon::kCopy, "Duplicate strip", "Ctrl+D", nullptr, false, ui20::kDense, true, false)) stripCmd(1);
+            ImGui::SameLine();
+            if (ui20::iconButton(s.muted ? fbicon::kEyeOff : fbicon::kEye, "Mute strip", "M", nullptr, s.muted, ui20::kDense, true, false)) stripCmd(2);
+            ImGui::SameLine();
+            if (ui20::iconButton(fbicon::kKeyRound, "Edit keys", nullptr, "Turn the strip into keys in the Dope Sheet and Graph Editor", false, ui20::kDense, true, false)) stripCmd(3);
+            ImGui::SameLine();
+            if (ui20::iconButton(fbicon::kTrash2, "Delete strip", "Del", nullptr, false, ui20::kDense, true, false)) stripCmd(4);
+            if (ui.nlaSelStrip >= 0 && ui.nlaSelStrip < int(tl.strips.size())) {
+                NlaStrip& q = tl.strips[size_t(ui.nlaSelStrip)];
+                ImGui::SameLine(0, 8);
+                ImGui::SetNextItemWidth(76);
+                if (ImGui::DragFloat("##stSpeed", &q.speed, 0.01f, 0.05f, 20.0f, "Speed %.2f")) { q.speed = std::max(0.05f, q.speed); changed = true; }
+                uiProbeNote("Strip speed");
+                if (ImGui::IsItemDeactivatedAfterEdit()) { tl.duration = std::max(tl.duration, q.end(tl.clips)); commit = true; }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(76);
+                if (ImGui::DragInt("##stLoops", &q.repeats, 0.05f, 1, 100, "Loops %d")) { q.repeats = std::max(1, q.repeats); changed = true; }
+                uiProbeNote("Strip loops");
+                if (ImGui::IsItemDeactivatedAfterEdit()) { tl.duration = std::max(tl.duration, q.end(tl.clips)); commit = true; }
+            }
+            ImGui::PopStyleVar();
+        }
         // ---------------- NLA strip properties (compact row over the lanes)
         if (ui.animEditor == 3 && ui.nlaSelStrip >= 0 && ui.nlaSelStrip < int(tl.strips.size())) {
             NlaStrip& s = tl.strips[size_t(ui.nlaSelStrip)];
             ScopedFont sm(ctx.fontSmall);
-            ImGui::SetCursorScreenPos(ImVec2(p0.x + 70.0f, p0.y + rulerH + 2.0f));
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + 6.0f, p0.y + rulerH + 2.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5, 2));
             bool e = false, done = false;
             auto fld = [&](const char* lbl, float* v, float spd, float lo, float hi, const char* fmt) {
-                ImGui::SetNextItemWidth(70); e |= ImGui::DragFloat(lbl, v, spd, lo, hi, fmt); done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
+                // the name sits inside the field, so the whole row fits a narrow window
+                ImGui::PushID(lbl);
+                ImGui::SetNextItemWidth(ImGui::CalcTextSize(lbl).x + 50.0f); e |= ImGui::DragFloat("##v", v, spd, lo, hi, (std::string(lbl) + " " + fmt).c_str()); uiProbeNote(lbl);
+                ImGui::PopID();
+                done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
             };
             ImGui::TextColored(kColAccent, "%s", s.name.c_str()); ImGui::SameLine(0, 8);
             fld("Start", &s.start, 0.02f, 0.0f, 600.0f, "%.2fs");
             fld("Speed", &s.speed, 0.01f, 0.05f, 20.0f, "%.2fx");
-            ImGui::SetNextItemWidth(48); e |= ImGui::DragInt("Repeats", &s.repeats, 0.05f, 1, 100); done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
-            ImGui::SetNextItemWidth(60); e |= ImGui::SliderFloat("Influence", &s.influence, 0.0f, 1.0f, "%.2f"); done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(76); e |= ImGui::DragInt("##nlaRepeats", &s.repeats, 0.05f, 1, 100, "Repeats %d"); uiProbeNote("Repeats"); done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(94); e |= ImGui::SliderFloat("##nlaInfluence", &s.influence, 0.0f, 1.0f, "Influence %.2f"); uiProbeNote("Influence"); done |= ImGui::IsItemDeactivatedAfterEdit(); ImGui::SameLine(0, 6);
             fld("Blend in", &s.blendIn, 0.01f, 0.0f, 10.0f, "%.2fs");
             fld("Blend out", &s.blendOut, 0.01f, 0.0f, 10.0f, "%.2fs");
             static const char* kBl[2] = {"Replace", "Add"};
@@ -1348,7 +1758,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
             ImGui::PopStyleVar();
             if (e) { s.speed = std::max(0.05f, s.speed); s.repeats = std::max(1, s.repeats); changed = true; }
             if (done) { tl.duration = std::max(tl.duration, s.end(tl.clips)); commit = true; }
-            if (del) { tl.strips.erase(tl.strips.begin() + ui.nlaSelStrip); ui.nlaSelStrip = -1; commit = changed = true; }
+            if (del) { tl.removeStrip(ui.nlaSelStrip); ui.nlaSelStrip = -1; commit = changed = true; }
         }
         // ---------------- Phase 20 graph view tools (bottom-right): normalise units, fit selection, fit all
         if (ui.animEditor == 2) {
@@ -1424,7 +1834,7 @@ static void drawAnimationDock(CharacterCreatorContext& ctx, CharacterCreatorActi
     ImGui::PopStyleVar();
     if (commit) gHistory.pushIfChanged(ctx);
     V.lastHistoryVersion = studioHistoryVersion();
-    if ((changed || commit) && tl.hasAnimation()) {   // every edit previews immediately through the evaluated timeline
+    if ((changed || commit) && (tl.hasAnimation() || tl.drivesChannels())) {   // every edit previews immediately through the evaluated timeline
         tl.apply(ch);
         ctx.dirtyGeometry = true;
     }

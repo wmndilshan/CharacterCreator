@@ -82,6 +82,12 @@ def main():
         ap("face.beard", preset="Clean shaven")
         st = beard()
         check("Clean shaven removes the layer", not st["enabled"], st)
+        check("Clean shaven also asks for the skin without the photographed beard", st.get("photoSkin") == 0, st)
+        try:
+            ap("face.beard", photo=True)
+            check("a head without a photographed beard refuses photo=true", False)
+        except BridgeError as e:
+            check("a head without a photographed beard refuses photo=true", "UNAVAILABLE" in str(e), str(e))
         b.call("studio.load_project", dir=proj)
         b.call("studio.wait_for_idle", timeout_ms=120000)
         st = beard()

@@ -44,6 +44,7 @@ The allowlist:
 - `test_identity_fusion` (several photos to one identity: weights, order, duplicates, a different person, the fusion switch, three-quarter photos in a side slot; no model is loaded)
 - `test_identity_prior`
 - `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
+- `test_photo_beard` (the shaved skin: a painted beard is replaced by skin tone while lips, nose and upper face stay; a beardless skin is left alone; an unseen patch under the chin is continued)
 - `test_photo_expression`
 - `test_photo_observations`
 - `test_photo_orbit`
@@ -66,7 +67,7 @@ They write only inside `tempfile` directories. To add a module, check it for imp
 
 | Kind | Files | Output |
 |---|---|---|
-| Native editor drivers (fixed output under `artifacts/`) | `test_animation`, `test_animation_ui`, `test_beard`, `test_capture`, `test_feature_editor`, `test_garment`, `test_groom_expression`, `test_hair_builder`, `test_internal_api`, `test_manual_groom`, `test_pattern_window`, `test_pose_hd`, `test_previews` (also clears `cache/previews`), `test_rig_cache`, `test_studio`, `test_appearance_editor`, `test_render_features`, `test_manual_conversion`, `bench_hair_scenes`, `bench_render_features`, `hair_style_sheet`, `render_matrix`, `render_compare`, `e2e_harness`, `run_all` | built-in default, replaced on each run |
+| Native editor drivers (fixed output under `artifacts/`) | `test_animation`, `test_animation_ui`, `test_beard`, `test_capture`, `test_feature_editor`, `test_garment`, `test_groom_expression`, `test_hair_builder`, `test_internal_api`, `test_manual_groom`, `test_motion_studio`, `test_pattern_window`, `test_pose_hd`, `test_previews` (also clears `cache/previews`), `test_rig_cache`, `test_studio`, `test_appearance_editor`, `test_render_features`, `test_manual_conversion`, `bench_hair_scenes`, `bench_render_features`, `hair_style_sheet`, `render_matrix`, `render_compare`, `e2e_harness`, `run_all` | built-in default, replaced on each run |
 | Subject-name argument | `test_face_mesh [subject]`, `test_accessories [subject]` | `artifacts/tests/<name>/<subject>`; subject must match `[A-Za-z0-9_-]+` |
 | Output path argument | `test_photo_workflow <obs> <out> --allow-studio-photo-overwrite`, `test_recon_integration <subject_dir> <gender> <out>`, `test_photo_persistence <meta> [rig] [out]`, `test_photo_dialog <out> <build_dir>[=name] ...` (or `<out> --bridge-build <front> <left> <right> [--prior <json>]`), `test_photo_workspace <src>`, `capture_head_views <tag> <head> [out_root]`, `ui_review <head> <out>`, `test_assistant_launch <head> <out>` | must be new, or created earlier by the same driver |
 | Temporary directory | `test_neck_weld [character_meta.json]` (edit + undo leaves every head vertex in place) | a new `tempfile` directory |

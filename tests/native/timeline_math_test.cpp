@@ -167,6 +167,63 @@ int main() {
         legacy.fromJson("{\"schema\":\"facebuilder-timeline-1\",\"duration\":2,\"fps\":30,\"tracks\":[]}");
         check("Phase 15-19 timelines load with Euler joints (unchanged playback)", !legacy.quatJoints, legacy.quatJoints, 0);
     }
+    {   // strips: trim, automatic cross-fade, hold, split, unpack, release
+        auto clip = [](const char* id, float a, float b, float len) {
+            NlaClip c;
+            c.name = id; c.length = len; c.source = std::string("motion:") + id;
+            TimelineTrack t;
+            t.id = "body.j16.z";
+            t.keys = {{0.0f, a, KeyInterp::Linear}, {len, b, KeyInterp::Linear}};
+            c.tracks.push_back(t);
+            return c;
+        };
+        auto at = [](const Timeline& t, float x) { float v = -999.0f; t.evaluateChannel("body.j16.z", x, v); return v; };
+        Timeline tl;
+        tl.duration = 20.0f;
+        tl.clips = {clip("a", 0.0f, 40.0f, 4.0f), clip("b", 80.0f, 80.0f, 4.0f)};
+        tl.addStrip(0, 1.0f, 0);
+        tl.strips[0].clipIn = 1.0f; tl.strips[0].clipOut = 3.0f;
+        check("trimmed strip: length follows the trim", near(tl.strips[0].end(tl.clips), 3.0, 1e-4), tl.strips[0].end(tl.clips), 3);
+        check("trimmed strip: plays the trimmed part", near(at(tl, 2.0f), 20.0, 1e-3), at(tl, 2.0f), 20);
+        tl.addStrip(1, 2.0f, 0);
+        check("overlap in a layer cross-fades by itself", near(tl.fadeIn(1), 1.0, 1e-4), tl.fadeIn(1), 1);
+        check("cross-fade midpoint lies halfway along the turn", near(at(tl, 2.5f), 0.5 * (25.0 + 80.0), 0.01), at(tl, 2.5f), 52.5);
+        tl.strips[1].start = 5.0f;
+        check("a gap holds the last pose, not the next one", near(at(tl, 4.9f), 30.0, 1e-3), at(tl, 4.9f), 30);
+        float before[40], worst = 0.0f;
+        for (int i = 0; i < 40; ++i) before[i] = at(tl, 0.25f * float(i));
+        const int right = tl.splitStrip(0, 1.7f);
+        for (int i = 0; i < 40; ++i) worst = std::max(worst, std::abs(at(tl, 0.25f * float(i)) - before[i]));
+        check("split: playback is unchanged", right > 0 && worst < 1e-2f, worst, 0);
+        Timeline lp;
+        lp.duration = 20.0f;
+        lp.clips = {clip("a", 0.0f, 40.0f, 2.0f)};
+        lp.addStrip(0, 0.0f, 0);
+        lp.strips[0].repeats = 4;
+        for (int i = 0; i < 40; ++i) before[i] = at(lp, 0.19f * float(i) + 0.01f);
+        lp.splitStrip(0, 5.0f);
+        worst = 0.0f;
+        for (int i = 0; i < 40; ++i) worst = std::max(worst, std::abs(at(lp, 0.19f * float(i) + 0.01f) - before[i]));
+        check("split inside a looped strip: playback is unchanged", lp.strips.size() > 2 && worst < 1e-2f, worst, 0);
+        Timeline un;
+        un.duration = 8.0f;
+        un.clips = {clip("a", 0.0f, 40.0f, 4.0f)};
+        un.addStrip(0, 1.0f, 0);
+        const float mid = at(un, 3.0f);
+        check("unpack: the strip becomes keys with the same motion", un.unpackStrip(0) && un.strips.empty() && un.clips.empty() && un.hasKeys() && near(at(un, 3.0f), mid, 1e-3), at(un, 3.0f), mid);
+        float live = 7.0f;
+        std::vector<TimelineChannel> ch(1);
+        ch[0].id = "body.j16.z"; ch[0].get = [&]() { return live; }; ch[0].set = [&](float v) { live = v; };
+        un.time = 3.0f;
+        un.apply(ch);
+        const float driven = live;
+        un.tracks.clear();
+        un.apply(ch);
+        check("removing the animation returns the channel to its own value", near(driven, mid, 1e-3) && near(live, 7.0, 1e-6), live, 7);
+        Timeline rt;
+        rt.fromJson(lp.toJson());
+        check("trims survive save / load", rt.strips.size() == lp.strips.size() && near(at(rt, 5.3f), at(lp, 5.3f), 1e-3), at(rt, 5.3f), at(lp, 5.3f));
+    }
     std::printf("{\"pass\": %d, \"fail\": %d}\n", gPass, gFail);
     return gFail ? 1 : 0;
 }

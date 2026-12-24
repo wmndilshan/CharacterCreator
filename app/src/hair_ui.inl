@@ -889,14 +889,24 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
             static const char* const kBeardIcons[] = {"clean", "light_stubble", "heavy_stubble", "short_beard", "full_beard",
                                                       "goatee", "moustache", "chin_strap", "circle_beard", "mutton_chops"};
             const ImVec2 b0 = ImGui::GetCursorScreenPos();
-            for (int i = 0; i < std::min(fb::FBBeardRenderer::presetCount(), int(std::size(kBeardIcons))); ++i) {
+            const int styles = std::min(fb::FBBeardRenderer::presetCount(), int(std::size(kBeardIcons)));
+            const bool fromPhoto = ctx.beardPhoto && bd.photoSkin >= 0.5f;
+            for (int i = 0; i < styles; ++i) {
                 hair20::tileSlot(i, hair20::tileCols(avail), b0);
                 const char* name = fb::FBBeardRenderer::presetName(i);
                 std::string cap = name;
                 if (const size_t gap = cap.find(' '); gap != std::string::npos) cap[gap] = '\n';
-                const bool sel = bd.enabled ? (bd.preset == i && i > 0) : i == 0;
+                const bool sel = !fromPhoto && (bd.enabled ? (bd.preset == i && i > 0) : i == 0);
                 if (hair20::iconTile(name, cap.c_str(), fb::FBBeardRenderer::presetDesc(i), std::string("beard_") + kBeardIcons[i], sel, hair20::tileSize(avail), 2)) {
                     fb::FBBeardRenderer::applyPreset(i, bd);
+                    anyCommit = true;
+                }
+            }
+            if (ctx.beardPhoto) {
+                hair20::tileSlot(styles, hair20::tileCols(avail), b0);
+                if (hair20::iconTile("From photo", "From\nphoto", "The beard the photos show, in the skin and as strands", "beard_photo", fromPhoto,
+                                     hair20::tileSize(avail), 2)) {
+                    bd = *ctx.beardPhoto;
                     anyCommit = true;
                 }
             }
@@ -905,7 +915,8 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
         if (bd.enabled) {
             const fb::FBBeardParams def;
             for (const auto& f : fb::beardFields()) {
-                if (f.ptr == &fb::FBBeardParams::eumelanin || f.ptr == &fb::FBBeardParams::pheomelanin || f.ptr == &fb::FBBeardParams::gray) continue;
+                if (f.ptr == &fb::FBBeardParams::eumelanin || f.ptr == &fb::FBBeardParams::pheomelanin || f.ptr == &fb::FBBeardParams::gray ||
+                    f.ptr == &fb::FBBeardParams::photoSkin) continue;   // the style tiles choose it
                 char fmt[24];
                 std::snprintf(fmt, sizeof(fmt), "%%.%df%s%s", *f.unit ? 1 : 2, *f.unit ? " " : "", f.unit);
                 hair20::pSlider(f.name, f.label, &(bd.*(f.ptr)), f.lo, f.hi, def.*(f.ptr), fmt, ctx.fontMono);

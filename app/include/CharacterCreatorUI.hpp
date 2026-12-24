@@ -5,6 +5,8 @@
 #include "GarmentEngine.hpp"
 #include "MeshEditor.hpp"
 #include "Timeline.hpp"
+#include "MotionLibrary.hpp"
+#include "FaceMuscles.hpp"
 #include "Camera.hpp"
 #include "FBBrowRenderer.hpp"
 #include "FBBeardRenderer.hpp"
@@ -80,7 +82,7 @@ struct CharacterCreatorUIState {
     int tool = 0;                     // viewport tool: 0 Select 1 Move 2 Rotate 3 Scale 4 Orbit 5 Pan 6 Zoom 7 Pose 8 Sculpt 9 Weight 10 Render
     bool gizmoLocal = true;           // local / world gizmo axes
     bool gizmoSnap = false;           // 15 deg / 1 cm snapping
-    int animEditor = 1;               // 0 Timeline 1 Dope Sheet 2 Graph Editor 3 NLA 4 Motion Graph
+    int animEditor = 0;               // 0 Timeline 1 Dope Sheet 2 Graph Editor 3 NLA 4 Motion Graph
     bool autoKey = false;             // auto-key: committed channel edits are keyed at the playhead
     std::string dopeFilter;           // channel name filter (Dope Sheet / Graph Editor)
     int dopeGroupMask = 0xFF;         // Body, Face, Eyes, FACS, Root (bit per group)
@@ -311,6 +313,7 @@ struct CharacterCreatorContext {
     PartAssetLibrary* partLibrary = nullptr;
     FBBrowParams* brow = nullptr;
     FBBeardParams* beard = nullptr;       // facial hair (FBBeardRenderer)
+    const FBBeardParams* beardPhoto = nullptr;   // the photo head's own beard; null without one
     FBBrowRenderer* browRenderer = nullptr;
     BodySystem* body = nullptr;
     GarmentEngine* garments = nullptr;   // in-app garment engine

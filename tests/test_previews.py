@@ -126,7 +126,7 @@ def main():
         # expressions (Facial tab) and body presets (Body tab)
         b.call("studio.click_control", selector={"label": "Facial", "panel": "FBModifyDock", "role": "tab"})
         time.sleep(0.5)
-        b.call("studio.click_control", selector={"label": "Expr", "panel": "FBModifyDock"})
+        b.call("studio.click_control", selector={"label": "Expression", "panel": "FBModifyDock"})
         CATS = ["01-Happy", "02-Sad", "03-Angry", "04-Surprised", "05-Fear & Disgust", "06-Brows & Eyes"]
         for ci in range(6):
             # every expression category (the cards show one category at a time): open the combo, pick the item

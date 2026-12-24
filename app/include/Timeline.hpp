@@ -7,6 +7,7 @@
 // strips with offset, speed, repeats, influence, blend in/out and replace/add blending. The NLA is evaluated under the
 // active action (the keyed tracks), as in Blender: a channel keyed in the action overrides the strips.
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,7 @@ struct NlaClip {
     std::string name;
     float length = 1.0f;             // seconds (last key time, at least one frame)
     std::vector<TimelineTrack> tracks;
+    std::string source;              // library item it was made from ("motion:Walk ...", "expression:..."): reused, not baked twice
 };
 
 struct NlaStrip {
@@ -64,6 +66,8 @@ struct NlaStrip {
     int clip = 0;
     int layer = 0;                   // evaluated bottom (0) to top
     float start = 0.0f;              // seconds on the scene timeline
+    float clipIn = 0.0f;             // trimmed part of the clip that plays, in clip seconds
+    float clipOut = -1.0f;           // < 0: the clip's end
     float speed = 1.0f;              // playback rate (>0)
     int repeats = 1;
     float influence = 1.0f;
@@ -71,6 +75,8 @@ struct NlaStrip {
     int blend = 0;                   // 0 replace, 1 add
     bool muted = false;
     bool selected = false;
+    float out(const std::vector<NlaClip>& clips) const;    // resolved clipOut
+    float cycle(const std::vector<NlaClip>& clips) const;  // seconds of one repeat on the scene timeline
     float end(const std::vector<NlaClip>& clips) const;
 };
 
@@ -104,7 +110,10 @@ public:
     int keyChannels(const std::vector<TimelineChannel>& ch, bool onlyChanged);
     int deleteKeysAt(float t);
     // Drive every bound channel that has a track or NLA strips. Returns the number of channels written.
-    int apply(const std::vector<TimelineChannel>& ch) const;
+    // A channel that stops being animated (its strip or last key was removed) returns to the value it had before.
+    int apply(const std::vector<TimelineChannel>& ch);
+    bool drivesChannels() const { return !rest_.empty(); }    // apply() still has values to hand back
+    void forgetRest() { rest_.clear(); }                      // another character was loaded: its values are the new rest
     bool evaluateChannel(const std::string& id, float t, float& out) const;   // action over NLA; false if not animated
     // orientation-interpolated joint (body.jN.*) Euler degrees at t; false when the joint is not quaternion-keyed
     bool evaluateJointQuat(int joint, float t, float outDeg[3]) const;
@@ -117,9 +126,23 @@ public:
     int pushDownAction(const std::string& name);    // stores the action as a clip + strip at 0 on a new top layer
     int addStrip(int clip, float start, int layer);
     int stripAt(int layer, float t) const;
+    // seconds over which strip i fades in: its own blend, or the overlap with an earlier strip of its layer (cross-fade)
+    float fadeIn(size_t i) const;
+    // clip time and weight of strip i at scene time t; false outside the strip
+    bool stripTime(size_t i, float t, float& local, float& weight) const;
+    int splitStrip(int strip, float t);             // cuts at t; index of the right part, -1 when t is not inside
+    int duplicateStrip(int strip);                  // copy placed behind the original
+    void removeStrip(int strip);                    // library clips nothing uses any more go with it
+    bool unpackStrip(int strip);                    // the strip's motion becomes editable keys of the action
+    int freeLayer(float a, float b, float overlap, bool face) const;   // lowest layer of that kind with room for [a, b]
+    bool faceClip(int clip) const;                  // the clip moves no body channel
 
     std::string toJson() const;
     bool fromJson(const std::string& text);
+
+private:
+    bool evaluateNla(const std::string& id, float t, float& out) const;
+    std::map<std::string, float> rest_;             // values the driven channels had before the timeline moved them
 };
 
 }  // namespace fb

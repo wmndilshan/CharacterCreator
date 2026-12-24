@@ -107,6 +107,7 @@ void FBBeardRenderer::applyPreset(int i, FBBeardParams& p) {
     p.moustache = q.mou; p.chin = q.chin; p.cheeks = q.chk; p.sideburns = q.sb; p.neck = q.neck;
     p.cheekLineMm = q.cheekLine; p.neckLineMm = q.neckLine; p.jawBandMm = q.jawBand;
     p.edgeSoftness = q.soft; p.widthScale = q.width; p.messiness = q.mess; p.curl = q.curl;
+    p.photoCoverage = 0.0f; p.photoSkin = 0.0f;   // a chosen style replaces the photographed beard, in the strands and in the skin
 }
 
 bool FBBeardRenderer::init(const std::string& shaderDir, std::string& err) {

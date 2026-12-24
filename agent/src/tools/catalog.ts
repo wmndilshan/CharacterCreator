@@ -75,7 +75,9 @@ async function apply(ctx: ToolContext, op: string, args: Record<string, unknown>
 }
 const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short beard", "Full beard", "Goatee", "Moustache", "Chin strap", "Circle beard", "Mutton chops"] as const;
 const BEARD_FIELDS = ["lengthMm", "density", "moustache", "chin", "cheeks", "sideburns", "neck", "cheekLineMm", "neckLineMm", "jawBandMm", "edgeSoftness",
-  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage"] as const;
+  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage", "photoSkin"] as const;
+const FACE_MUSCLES = ["Inner brow", "Outer brow L", "Outer brow R", "Upper lid L", "Upper lid R", "Cheek raiser L", "Cheek raiser R", "Nose", "Upper lip", "Mouth corner L", "Mouth corner R",
+  "Lower lip", "Jaw", "Brow squeeze", "Lower lid L", "Lower lid R", "Cheek puff L", "Cheek puff R", "Chin"] as const;
 const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
   "face.browAsym", "face.blink", "face.blinkL", "face.blinkR", "face.jaw", "face.jawShift", "face.jawFwd"];
 
@@ -195,14 +197,16 @@ const characterTools: ToolDef[] = [
       ". values refine it: lengthMm 0.3..60 (~0.7 light stubble, 2-3 heavy stubble, 5-10 short beard, 20+ full beard), density 0.2..2, " +
       "zone coverage 0..1 (moustache, chin, cheeks, sideburns, neck), cheekLineMm -15..15 and neckLineMm -20..20 move those edges up (+), " +
       "jawBandMm 0..40 (>0 keeps a band along the jaw: chin strap), edgeSoftness 0..1, widthScale 0.5..2, messiness 0..1, curl 0..1, " +
-      "colour eumelanin 0.5..12 (8-10 dark brown), pheomelanin 0..6 (warmth), gray 0..1 (share of white hairs). enabled false = clean shaven.",
+      "colour eumelanin 0.5..12 (8-10 dark brown), pheomelanin 0..6 (warmth), gray 0..1 (share of white hairs). enabled false = clean shaven. On a photo head any style also swaps the photographed beard in the skin for shaved skin.",
     schema: z.object({
       preset: z.enum(BEARD_PRESETS).optional(),
       enabled: z.boolean().optional(),
+      photo: z.boolean().optional().describe("true: back to the beard the photos show (photo heads only)"),
       values: z.array(z.object({ param: z.enum(BEARD_FIELDS), value: z.number() })).max(18).optional(),
     }),
     run: (a, ctx) => guard(ctx, async () => {
       const args: Record<string, unknown> = {};
+      if (a.photo) args.photo = true;
       if (a.preset) args.preset = a.preset;
       if (a.enabled !== undefined) args.enabled = a.enabled;
       if (a.values?.length) args.values = Object.fromEntries(a.values.map((v) => [v.param, v.value]));
@@ -210,6 +214,20 @@ const characterTools: ToolDef[] = [
       const b = (await ctx.studio.state()).beard ?? {};
       const msg = r.enabled ? `beard ${r.preset}: length ${Number(b.lengthMm).toFixed(1)} mm, density ${Number(b.density).toFixed(2)}, grey ${Number(b.gray).toFixed(2)}` : "clean shaven";
       return ok(msg, ctx, "command", { data: { applied: r.applied, beard: b } });
+    }),
+  }),
+  defineTool({
+    name: "face.move_muscle", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Pull facial muscles as in Edit Facial: up (+ lifts / contracts, - lowers) and side (+ outwards) in units of the muscle's range; reset lets go first. L / R are the character's sides; " +
+      "symmetric moves both. Jaw opens with up < 0. Key the result with animation.key_current.",
+    schema: z.object({
+      moves: z.array(z.object({ muscle: z.enum(FACE_MUSCLES), up: z.number().min(-2).max(2).default(0), side: z.number().min(-2).max(2).default(0), reset: z.boolean().default(false) })).min(1).max(19),
+      symmetric: z.boolean().default(true)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const out = [];
+      for (const m of a.moves) out.push(await apply(ctx, "face.muscle", { ...m, symmetric: a.symmetric }));
+      return ok(out.map((r: any) => `${r.muscle}: ${r.controls.map((c: any) => `${c.control} ${(+c.value).toFixed(2)}`).join(", ")}`).join("; "), ctx, "command", { data: out });
     }),
   }),
   defineTool({
@@ -932,6 +950,63 @@ const animationTools: ToolDef[] = [
       else strip = (await ctx.studio.call("cmd.timeline", { op: "push_down", name: a.name ?? "Clip" })).strip;
       const r = await ctx.studio.call("cmd.timeline", { op: "set_strip", strip, start: a.start_s, speed: a.speed, repeats: a.repeats, ...(a.layer !== undefined ? { layer: a.layer } : {}) });
       return ok(`strip ${strip}: ${r.start}s..${r.end.toFixed(2)}s x${r.repeats} @${r.speed}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "animation.library", risk: "read", scopes: ["Animation"],
+    description: "Body motions and facial expressions that can be placed on the timeline (name, category, seconds per loop).",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("cmd.timeline", { op: "list_motions" });
+      return ok(`${r.motions.length} motions, ${r.expressions.length} expressions`, ctx, "read", { data: { motions: r.motions, expressions: r.expressions } });
+    }),
+  }),
+  defineTool({
+    name: "animation.add_motions", risk: "edit", scopes: ["Animation"],
+    description: "Place library motions / expressions on the timeline as editable strips, in order. Motions share a layer and cross-fade where they overlap; without start_s each " +
+      "follows the previous one of its kind. seconds: how long it plays (loops or is cut). from_live records what the character does now (active motion or motion graph). Names from animation.library.",
+    schema: z.object({
+      items: z.array(z.object({
+        kind: z.enum(["motion", "expression", "from_live"]), name: z.string().max(64).optional(), start_s: z.number().min(0).optional(),
+        seconds: z.number().min(0.2).max(120).optional(), crossfade_s: z.number().min(0).max(5).optional()
+      })).min(1).max(24),
+      clear_first: z.boolean().default(false), play: z.boolean().default(true)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.clear_first) await ctx.studio.call("cmd.timeline", { op: "clear" });
+      const end: Record<string, number> = {}, placed: any[] = [];
+      for (const it of a.items) {
+        if (it.kind !== "from_live" && !it.name) throw new BridgeError("INVALID_PARAMS", "name is needed for a motion or expression");
+        const lane = it.kind === "expression" ? "face" : "body";
+        const op = it.kind === "motion" ? "add_motion" : it.kind === "expression" ? "add_expression" : "from_live";
+        const r = await ctx.studio.call("cmd.timeline", { op, name: it.name, t: it.start_s ?? end[lane] ?? 0, seconds: it.seconds, crossfade: it.crossfade_s });
+        end[lane] = lane === "body" ? Math.max(0, r.end - (it.crossfade_s ?? 0.35)) : r.end;
+        placed.push(r);
+      }
+      if (a.play) await ctx.studio.call("cmd.timeline", { op: "play" });
+      return ok(placed.map((r) => `${r.name} ${r.start.toFixed(2)}..${r.end.toFixed(2)}s`).join(", "), ctx, "command", { data: { strips: placed } });
+    }),
+  }),
+  defineTool({
+    name: "animation.edit_strip", risk: "edit", scopes: ["Animation"],
+    description: "Edit a strip (index from animation.inspect nla.strips): split at time_s, duplicate, delete, edit_keys (turn it into keyframes), or set start_s / speed / repeats / layer / " +
+      "influence / blend_in_s / blend_out_s / clip_in_s / clip_out_s (trim, seconds inside the clip) / muted. clear removes the whole animation.",
+    schema: z.object({
+      action: z.enum(["set", "split", "duplicate", "delete", "edit_keys", "clear"]), strip: z.number().int().min(0).optional(), time_s: z.number().min(0).optional(),
+      start_s: z.number().min(0).optional(), speed: z.number().min(0.05).max(20).optional(), repeats: z.number().int().min(1).max(100).optional(), layer: z.number().int().min(0).max(16).optional(),
+      influence: z.number().min(0).max(1).optional(), blend_in_s: z.number().min(0).max(10).optional(), blend_out_s: z.number().min(0).max(10).optional(),
+      clip_in_s: z.number().min(0).optional(), clip_out_s: z.number().min(0).optional(), muted: z.boolean().optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.action === "clear") { await ctx.studio.call("cmd.timeline", { op: "clear" }); return ok("timeline cleared", ctx, "command"); }
+      if (a.strip === undefined) throw new BridgeError("INVALID_PARAMS", "strip index needed");
+      if (a.action === "split" && a.time_s === undefined) throw new BridgeError("INVALID_PARAMS", "split needs time_s");
+      const op = { set: "set_strip", split: "split_strip", duplicate: "duplicate_strip", delete: "remove_strip", edit_keys: "unpack_strip" }[a.action];
+      const set = a.action !== "set" ? {} : { start: a.start_s, speed: a.speed, repeats: a.repeats, layer: a.layer, influence: a.influence, blend_in: a.blend_in_s, blend_out: a.blend_out_s,
+        clip_in: a.clip_in_s, clip_out: a.clip_out_s, muted: a.muted };
+      const args = Object.fromEntries(Object.entries({ op, strip: a.strip, t: a.time_s, ...set }).filter(([, v]) => v !== undefined));
+      const r = await ctx.studio.call("cmd.timeline", args);
+      return ok(`${a.action} strip ${a.strip}`, ctx, "command", { data: r });
     }),
   }),
   defineTool({

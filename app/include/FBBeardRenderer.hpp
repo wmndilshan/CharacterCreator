@@ -39,6 +39,7 @@ struct FBBeardParams {
     float gray = 0.0f;           // [0, 1] share of white hairs
     float shadow = 0.5f;         // [0, 1] skin shadow under short hair (hair below the skin shows through)
     float photoCoverage = 0.0f;  // [0, 1] 0 = zone model only, 1 = follicle density from the photo's coverage map
+    float photoSkin = 1.0f;      // [0, 1] >= 0.5 keeps the beard painted into a photo head's skin, below it the shaved skin is used
 };
 
 struct BeardField {
@@ -69,7 +70,8 @@ inline const std::vector<BeardField>& beardFields() {
         {"pheomelanin", 0.0f, 6.0f, "Warmth (pheomelanin)", "", &FBBeardParams::pheomelanin},
         {"gray", 0.0f, 1.0f, "Grey", "", &FBBeardParams::gray},
         {"shadow", 0.0f, 1.0f, "Skin shadow", "", &FBBeardParams::shadow},
-        {"photoCoverage", 0.0f, 1.0f, "Photo coverage", "", &FBBeardParams::photoCoverage}};
+        {"photoCoverage", 0.0f, 1.0f, "Photo coverage", "", &FBBeardParams::photoCoverage},
+        {"photoSkin", 0.0f, 1.0f, "Photographed skin", "", &FBBeardParams::photoSkin}};
     return f;
 }
 

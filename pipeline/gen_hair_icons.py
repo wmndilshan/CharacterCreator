@@ -794,6 +794,8 @@ ICONS["beard_light_stubble"] = lambda ic: (face_low(ic), full_beard(ic, 0, fill=
 ICONS["beard_heavy_stubble"] = lambda ic: (face_low(ic), full_beard(ic, 0, fill=SOFT, edge=HEAD, dots=True))
 ICONS["beard_short_beard"] = lambda ic: (face_low(ic), full_beard(ic, 2))
 ICONS["beard_full_beard"] = lambda ic: (face_low(ic), full_beard(ic, 15))
+ICONS["beard_photo"] = lambda ic: (face_low(ic), full_beard(ic, 0), [ic.line(np.array([(50 + s * 42, y + t * 9), (50 + s * 42, y), (50 + s * 33, y)], float), 1.8)
+                                                                      for s in (-1, 1) for y, t in ((18, 1), (90, -1))])
 ICONS["beard_moustache"] = lambda ic: (face_low(ic), ic.hair(MOUST, MOUST_ST))
 
 

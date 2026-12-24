@@ -254,6 +254,8 @@ struct ResearchState {
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
     fb::FBBeardParams beardParams;
+    fb::FBBeardParams beardPhoto;   // the photographed beard as measured, to return to after trying styles
+    bool hasBeardPhoto = false;
     std::string beardPhotoSource;   // beard_coverage.png the beard's photoCoverage samples (empty: zone model only)
     fb::FBBeardRenderer* beardRenderer = nullptr;
     const fb::Texture2D* regionMaskTex = nullptr;
@@ -273,12 +275,25 @@ ResearchState gResearch;
 // skin.png of a photo build with the full-face skin: its dark areas are the person's (lashes, brow tails, stubble), so the
 // shader's cleanup of old baked temple smudges must leave it alone while it is the active atlas
 std::string gPhotoSkinPath;
+// the same head's skin with the beard removed (pipeline/photo_beard.py) and the photographed one it stands in for; empty: none
+std::string gShavenSkinPath, gBeardedSkinPath;
+// the skin follows the facial hair choice: whichever of the two is active, the one the beard asks for is bound
+static void syncShavenSkin(const fb::FaceMeshData& mesh) {
+    if (gShavenSkinPath.empty()) return;
+    std::string& a = gResearch.skinAtlasOverride;
+    std::string active = a;                                // empty: the head's own material, as after a launch
+    if (active.empty())
+        for (const auto& kv : mesh.materials) if (kv.second.name == "Material_Skin") active = kv.second.diffuseTexPath;
+    if (active != gShavenSkinPath && fs::path(active).lexically_normal() != fs::path(gBeardedSkinPath).lexically_normal()) return;
+    a = gResearch.beardParams.photoSkin < 0.5f ? gShavenSkinPath : gBeardedSkinPath;
+}
 static bool photoSkinActive(const fb::FaceMeshData& mesh) {
     if (gPhotoSkinPath.empty()) return false;
     std::string active = gResearch.skinAtlasOverride;      // empty: the head's own material, as when it was opened at launch
     if (active.empty())
         for (const auto& kv : mesh.materials)
             if (kv.second.name == "Material_Skin") active = kv.second.diffuseTexPath;
+    if (!gShavenSkinPath.empty() && active == gShavenSkinPath) return true;
     return active == gPhotoSkinPath || fs::path(active).lexically_normal() == fs::path(gPhotoSkinPath).lexically_normal();
 }
 static int templeBakeMode(const fb::FaceMeshData& mesh) { return photoSkinActive(mesh) ? 2 : gResearch.cleanTempleBake; }
@@ -2835,7 +2850,7 @@ int main(int argc, char** argv) {
                 }
                 jm["face_detail_dir"] = "face_detail";
             }
-            for (const char* k : {"head_obj", "rig_json", "skin_png", "eye_png"}) {
+            for (const char* k : {"head_obj", "rig_json", "skin_png", "skin_shaven_png", "eye_png"}) {
                 const std::string v = jm.value(k, std::string());
                 if (!v.empty()) jm[k] = (dst / fs::path(v).filename()).string();
             }
@@ -2873,11 +2888,15 @@ int main(int argc, char** argv) {
                 stbi_image_free(d);
             }
         }
+        gResearch.beardParams.photoSkin = 1.0f;
+        gResearch.hasBeardPhoto = false;
         if (!detected || px.empty()) {
             beardRenderer.setCoverageMap({}, 0, 0);
             gResearch.beardParams.photoCoverage = 0.0f;
             if (detected == false) gResearch.beardParams.enabled = false;
             gResearch.beardPhotoSource.clear();
+            gResearch.beardPhoto = gResearch.beardParams;
+            gResearch.hasBeardPhoto = !gShavenSkinPath.empty();   // stubble that is only in the skin
             return;
         }
         beardRenderer.setCoverageMap(std::move(px), w, h);
@@ -2893,7 +2912,8 @@ int main(int argc, char** argv) {
         bp.gray = std::clamp(fh.value("gray_est", 0.0f), 0.0f, 1.0f);
         bp.density = std::clamp(fh.value("density_est", 1.0f), 0.2f, 2.0f);
         bp.shadow = std::clamp(fh.value("shadow_est", 0.6f), 0.0f, 1.0f);
-        gResearch.beardParams = bp;
+        gResearch.beardParams = gResearch.beardPhoto = bp;
+        gResearch.hasBeardPhoto = true;
         gResearch.beardPhotoSource = covPng;
         std::cerr << "[photo] facial hair: coverage map " << w << "x" << h << " length " << bp.lengthMm << " mm, eu "
                   << bp.eumelanin << ", grey " << bp.gray << "\n";
@@ -2970,6 +2990,8 @@ int main(int argc, char** argv) {
             exprParams.sculpt.earProtrusionDeg = -4.5f;
             exprParams.sculpt.earCartilageRelief = 0.55f;
             gPhotoSkinPath.clear();                    // the previous head's
+            gShavenSkinPath.clear();
+            gBeardedSkinPath.clear();
             syncSubjectAppearance();
             if (!sPng.empty() && fs::exists(sPng)) {
                 if (textures.find(sPng) == textures.end()) {
@@ -2979,6 +3001,16 @@ int main(int argc, char** argv) {
                 }
                 gResearch.skinAtlasOverride = sPng;
                 gResearch.skinGrade.skinAtlasPreset = 4;
+                const std::string shaved = jm.value("skin_shaven_png", std::string());
+                if (!shaved.empty() && fs::exists(shaved)) {
+                    auto tex = std::make_unique<fb::Texture2D>();
+                    std::string terr;
+                    if (tex->loadFromFile(shaved, true, terr)) {
+                        textures[shaved] = std::move(tex);
+                        gShavenSkinPath = shaved;
+                        gBeardedSkinPath = sPng;
+                    }
+                }
             }
             if (jm.contains("iris_tint") && jm["iris_tint"].is_array() && jm["iris_tint"].size() == 3) {
                 gResearch.eyeGrade.irisTint = glm::vec3(
@@ -3910,14 +3942,17 @@ int main(int argc, char** argv) {
         }
     };
     auto applyTimelineNow = [&]() -> bool {   // drive body + face from the clip at timeline.time
-        if (!timeline.hasAnimation()) return false;
+        if (!timeline.hasAnimation() && !timeline.drivesChannels()) return false;
         auto ch = fb::buildCharacterChannels(&exprParams, gBody);
         timeline.apply(ch);
-        bool face = false;
-        for (const auto& tr : timeline.tracks) face |= (tr.id.rfind("face.", 0) == 0 || tr.id.rfind("gaze.", 0) == 0 || tr.id.rfind("facs.", 0) == 0);
+        bool face = false, bodyTracks = false;       // of the action and of the strips
+        auto look = [&](const std::vector<fb::TimelineTrack>& ts) {
+            for (const auto& tr : ts) (tr.id.rfind("body.", 0) == 0 ? bodyTracks : face) = true;
+        };
+        look(timeline.tracks);
+        if (timeline.nlaEnabled) for (const auto& s : timeline.strips) if (s.clip >= 0 && s.clip < int(timeline.clips.size())) look(timeline.clips[size_t(s.clip)].tracks);
         if (gBody) {
-            bool bodyTracks = false;
-            for (const auto& tr : timeline.tracks) bodyTracks |= tr.id.rfind("body.", 0) == 0;
+            if (bodyTracks) gBody->useMotionGraph = false;
             if (bodyTracks && gBody->motion.active()) { gBody->motion.setClip(-1); gBody->motion.playing = false; }
             gBody->markPoseDirty();
         }
@@ -4175,6 +4210,7 @@ int main(int argc, char** argv) {
                 gGarmentEngine->applyVisuals(gBody->garments());
             }
         }
+        syncShavenSkin(meshData);
         if (on) {
             syncBodyToneToFace();
             const bool plainNeck = gBody->neckOverwritten(meshData);

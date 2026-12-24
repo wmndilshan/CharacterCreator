@@ -1369,7 +1369,9 @@
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
                 ccCtx.brow = &gResearch.browParams;
+                syncShavenSkin(meshData);
                 ccCtx.beard = &gResearch.beardParams;
+                ccCtx.beardPhoto = gResearch.hasBeardPhoto ? &gResearch.beardPhoto : nullptr;
                 ccCtx.browRenderer = &browRenderer;
                 ccCtx.skinBuilder = &skinBuilder;
                 ccCtx.eyeBuilder = &eyeBuilder;
@@ -1649,6 +1651,7 @@
                             gGarmentEngine->requestFit("project loaded", "final");
                         } else gFBH->status = "Garment document refused: " + ge;
                     }
+                    timeline.forgetRest();
                     if (app.contains("timeline")) timeline.fromJson(app["timeline"].dump());
                     if (app.contains("expr_state")) {
                         const auto& e = app["expr_state"];

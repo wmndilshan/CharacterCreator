@@ -693,7 +693,7 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -936,6 +936,10 @@
                     } else if (op == "face.beard") {   // facial hair: preset, on/off and fields (same table as the Hair panel)
                         if (!ctx.beard) { bad("UNAVAILABLE", "facial hair unavailable"); return; }
                         fb::FBBeardParams nb = *ctx.beard;
+                        if (v.value("photo", false)) {   // back to the beard the photos show
+                            if (!ctx.beardPhoto) { bad("UNAVAILABLE", "this head has no photographed beard"); return; }
+                            nb = *ctx.beardPhoto;
+                        }
                         if (v.contains("preset")) {
                             const int pi = v["preset"].is_number_integer() ? v["preset"].get<int>()
                                          : fb::FBBeardRenderer::presetIndex(v["preset"].is_string() ? v["preset"].get<std::string>() : std::string());
@@ -946,7 +950,10 @@
                             }
                             fb::FBBeardRenderer::applyPreset(pi, nb);
                         }
-                        if (v.contains("enabled")) nb.enabled = v["enabled"].get<bool>();
+                        if (v.contains("enabled")) {
+                            nb.enabled = v["enabled"].get<bool>();
+                            if (!nb.enabled) nb.photoSkin = 0.0f;   // off means shaved, in the skin too
+                        }
                         nlohmann::json applied = nlohmann::json::object();
                         if (v.contains("values")) {
                             if (!v["values"].is_object()) { bad("INVALID_PARAMS", "values must be {field: number}"); return; }
@@ -965,6 +972,23 @@
                         res["applied"] = applied;
                         res["enabled"] = nb.enabled;
                         res["preset"] = fb::FBBeardRenderer::presetName(nb.preset);
+                    } else if (op == "face.muscle") {   // the muscles of Edit Facial: pull by an amount, set a control, or let go
+                        if (!ctx.expr) { bad("UNAVAILABLE", "no head"); return; }
+                        const int z = fb::faceMuscleIndex(v.value("muscle", std::string()));
+                        if (z < 0) {
+                            std::string names;
+                            for (int i = 0; i < fb::kFaceMuscleCount; ++i) names += std::string(i ? ", " : "") + fb::kFaceMuscles[i].name;
+                            bad("UNKNOWN_MUSCLE", "muscles: " + names); return;
+                        }
+                        const bool sym = v.value("symmetric", true);
+                        const double up = num("up", 0.0), side = num("side", 0.0);
+                        if (std::abs(up) > 2.0 || std::abs(side) > 2.0) { bad("OUT_OF_RANGE", "up and side lie in [-2, 2] (1 = the muscle's full range)"); return; }
+                        if (v.value("reset", false)) fb::resetFaceMuscle(*ctx.expr, z, sym);
+                        if (up != 0.0 || side != 0.0) fb::moveFaceMuscle(*ctx.expr, z, float(up), float(side), sym);
+                        nlohmann::json cs = nlohmann::json::array();
+                        for (const auto& c : fb::faceMuscleControls(*ctx.expr, z, sym).own) cs.push_back({{"control", c.label}, {"value", *c.value}, {"lo", c.lo}, {"hi", c.hi}});
+                        res["muscle"] = fb::kFaceMuscles[z].name; res["motion"] = fb::kFaceMuscles[z].motion; res["controls"] = cs;
+                        ctx.dirtyGeometry = true;
                     } else if (op == "face.morph_preset") {   // the morph browser's shape presets (same function as the cards)
                         if (!ctx.expr || !ctx.nose) { bad("UNAVAILABLE", "no head"); return; }
                         const int fi = fb::featureMorphIndex(v.value("name", std::string()));
@@ -2480,7 +2504,7 @@
                             const int si = op == "add_strip" ? tl.addStrip(params.value("clip", -1), float(params.value("start", 0.0)), params.value("layer", 0))
                                                              : params.value("strip", -1);
                             if (si < 0 || si >= int(tl.strips.size())) { bridgeFailReq(r, "NOT_FOUND", "no such strip/clip"); return; }
-                            if (op == "remove_strip") { tl.strips.erase(tl.strips.begin() + si); tl.apply(chans); ctx.dirtyGeometry = true; done({{"strips", tl.strips.size()}}); return; }
+                            if (op == "remove_strip") { tl.removeStrip(si); tl.apply(chans); ctx.dirtyGeometry = true; done({{"strips", tl.strips.size()}}); return; }
                             fb::NlaStrip& s = tl.strips[size_t(si)];
                             s.start = std::max(0.0f, float(params.value("start", double(s.start))));
                             s.speed = std::clamp(float(params.value("speed", double(s.speed))), 0.05f, 20.0f);
@@ -2491,11 +2515,59 @@
                             if (params.contains("blend")) s.blend = params["blend"].get<std::string>() == "add" ? 1 : 0;
                             if (params.contains("layer")) s.layer = std::max(0, params["layer"].get<int>());
                             s.muted = params.value("muted", s.muted);
+                            if (params.contains("clip_in") || params.contains("clip_out")) {
+                                const float len = tl.clips[size_t(s.clip)].length;
+                                const float a = float(params.value("clip_in", double(s.clipIn))), b = float(params.value("clip_out", double(s.clipOut)));
+                                if (a < 0.0f || a >= len || (b >= 0.0f && (b <= a || b > len + 1e-3f))) { bridgeFailReq(r, "OUT_OF_RANGE", "clip_in / clip_out must lie in [0, " + std::to_string(len) + "], in before out"); return; }
+                                s.clipIn = a; s.clipOut = b;
+                            }
                             tl.duration = std::max(tl.duration, s.end(tl.clips));
                             tl.apply(chans);
                             ctx.dirtyGeometry = true;
                             done({{"strip", si}, {"start", s.start}, {"end", s.end(tl.clips)}, {"speed", s.speed}, {"repeats", s.repeats}});
-                        } else { bridgeFailReq(r, "INVALID_PARAMS", "op must be set_time|play|pause|set_range|insert_key|delete_key|move_key|set_interp|evaluate|push_down|add_strip|set_strip|remove_strip"); }
+                        } else if (op == "list_motions") {
+                            nlohmann::json mo = nlohmann::json::array(), ex = nlohmann::json::array();
+                            for (const auto& it : fb::motionLibrary(ctx.body)) (it.face ? ex : mo).push_back({{"name", it.name}, {"category", it.category}, {"duration", it.duration}});
+                            bridge.reply(pp.conn, pp.id, {{"path", "read"}, {"motions", mo}, {"expressions", ex}});
+                            bridgePending.erase(r);
+                        } else if (op == "add_motion" || op == "add_expression" || op == "from_live") {
+                            // the library function behind the Animation panel's tiles; a taken place moves the strip behind its neighbour
+                            int si = -1;
+                            const float sec = float(std::clamp(params.value("seconds", 0.0), 0.0, 120.0));
+                            if (op == "from_live") {
+                                if (!fb::liveMotionActive(ctx.body)) { bridgeFailReq(r, "NOTHING_PLAYING", "no live motion or motion graph is active"); return; }
+                                si = fb::liveToTimeline(tl, *ctx.body, sec, std::max(0.0f, t));
+                            } else {
+                                if (ctx.body && op == "add_motion") { ctx.body->useMotionGraph = false; ctx.body->motion.setClip(-1); ctx.body->motion.playing = false; ctx.body->enabled = true; }
+                                const std::string name = params.value("name", std::string());
+                                bool known = false;
+                                for (const auto& it : fb::motionLibrary(ctx.body)) known |= it.face == (op == "add_expression") && apply19::lc(it.name).find(apply19::lc(name)) != std::string::npos;
+                                if (name.empty() || !known) { bridgeFailReq(r, "UNKNOWN_MOTION", "'" + name + "' is not in the library (cmd.timeline op=list_motions)"); return; }
+                                si = fb::addLibraryStrip(tl, ctx.body, name, std::max(0.0f, t), params.value("layer", -1), float(std::clamp(params.value("crossfade", 0.35), 0.0, 5.0)), sec);
+                            }
+                            if (si < 0) { bridgeFailReq(r, "FAILED", "the motion could not be placed"); return; }
+                            tl.nlaEnabled = true;
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            const fb::NlaStrip& s = tl.strips[size_t(si)];
+                            done({{"strip", si}, {"name", s.name}, {"layer", s.layer}, {"start", s.start}, {"end", s.end(tl.clips)}, {"crossfade", tl.fadeIn(size_t(si))}, {"duration", tl.duration}});
+                        } else if (op == "split_strip" || op == "duplicate_strip" || op == "unpack_strip") {
+                            const int si = params.value("strip", -1);
+                            if (si < 0 || si >= int(tl.strips.size())) { bridgeFailReq(r, "NOT_FOUND", "no such strip"); return; }
+                            const int n = op == "split_strip" ? tl.splitStrip(si, t) : op == "duplicate_strip" ? tl.duplicateStrip(si) : (tl.unpackStrip(si) ? 0 : -1);
+                            if (n < 0) { bridgeFailReq(r, "OUT_OF_RANGE", "the time is not inside the strip"); return; }
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            if (op == "unpack_strip") done({{"tracks", tl.tracks.size()}, {"strips", tl.strips.size()}});
+                            else done({{"strip", n}, {"start", tl.strips[size_t(n)].start}, {"end", tl.strips[size_t(n)].end(tl.clips)}, {"strips", tl.strips.size()}});
+                        } else if (op == "clear") {
+                            tl.tracks.clear(); tl.strips.clear(); tl.clips.clear();
+                            tl.playing = false; tl.time = tl.rangeStart = 0.0f; tl.rangeEnd = -1.0f;
+                            tl.apply(chans);
+                            ctx.dirtyGeometry = true;
+                            done({{"strips", 0}, {"tracks", 0}});
+                        } else { bridgeFailReq(r, "INVALID_PARAMS", "op must be set_time|play|pause|set_range|insert_key|delete_key|move_key|set_interp|evaluate|push_down|add_strip|set_strip|remove_strip|"
+                                                                    "list_motions|add_motion|add_expression|from_live|split_strip|duplicate_strip|unpack_strip|clear"); }
                     } else if (m == "cmd.camera") {
                         const std::string view = params.value("view", std::string());
                         static const std::map<std::string, int> kViews = {{"full", 0}, {"upper", 1}, {"back", 2}, {"face", 3}, {"three_quarter", 4}};

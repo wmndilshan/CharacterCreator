@@ -2401,6 +2401,8 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
 #include "pictograms.inl"
 #include "skin_ui.inl"
 #include "hair_ui.inl"
+#include "face_map_ui.inl"
+namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, const std::string& name, float t, int layer = -1); }
 #include "photo_workspace_ui.inl"
 #include "mesh_editor_ui.inl"
 #include "groom_ui.inl"
@@ -2738,203 +2740,85 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
             if (ui.rightTab == 5 || searching) {
                 if (ctx.expr) {
                     if (!searching) {
-                        studioSectionHeader("Edit Facial Studio", ctx.fontBold);
-                        trackSlider("Expressiveness", &ctx.expr->expressiveness, 0.0f, 1.5f, 1.0f, "%.2f", ctx.dirtyGeometry);
-                        if (searchShows("Mirror Symmetry", flt)) ImGui::Checkbox("Mirror Symmetry", &ui.muscleSymmetry);
-                        gHistory.symFacs = ui.muscleSymmetry;
-                        ImGui::SameLine();
-                        if (ImGui::Button("Zero All", ImVec2(-1.0f, 22.0f))) {
-                            if (act.applyExpressionPreset) act.applyExpressionPreset(ExpressionPreset::Neutral);
-                            ui.activeViseme = -1;
-                            gHistory.pushIfChanged(ctx);
-                            setStudioToast(ui, "Facial expression zeroed");
+                        studioSectionHeader("Edit Facial", ctx.fontBold);
+                        {   // Muscle | Expression | Modify, then the two special boards
+                            struct Sub { const char* label; int tab; };
+                            static constexpr Sub kMain[3] = {{"Muscle", 0}, {"Expression", 2}, {"Modify", 4}}, kMore[2] = {{"Viseme", 3}, {"Control board", 1}};
+                            const float aw = ImGui::GetContentRegionAvail().x;
+                            for (int s = 0; s < 3; ++s) {
+                                if (s) ImGui::SameLine(0.0f, 3.0f);
+                                if (studioTabBtn(kMain[s].label, ui.editFacialSubTab == kMain[s].tab, ImVec2(std::floor((aw - 6.0f) / 3.0f), 27.0f), ctx.fontSemibold)) ui.editFacialSubTab = kMain[s].tab;
+                            }
+                            for (int s = 0; s < 2; ++s) {
+                                if (s) ImGui::SameLine(0.0f, 3.0f);
+                                if (studioTabBtn(kMore[s].label, ui.editFacialSubTab == kMore[s].tab, ImVec2(std::floor((aw - 3.0f) / 2.0f), 22.0f), ctx.fontSmall)) ui.editFacialSubTab = kMore[s].tab;
+                            }
                         }
                         ImGui::Spacing();
-                        static constexpr const char* kEFSub[5] = {"Muscle", "Board", "Expr", "Viseme", "FACS"};
-                        float sw5 = std::floor((ImGui::GetContentRegionAvail().x - 12.0f) * 0.20f);
-                        for (int s = 0; s < 5; ++s) {
-                            if (s > 0) ImGui::SameLine(0.0f, 3.0f);
-                            if (studioTabBtn(kEFSub[s], ui.editFacialSubTab == s, ImVec2(sw5, 24.0f), ctx.fontSemibold)) {
-                                ui.editFacialSubTab = s;
-                            }
+                        trackSlider("Expressiveness", &ctx.expr->expressiveness, 0.0f, 1.5f, 1.0f, "%.2f", ctx.dirtyGeometry);
+                        ImGui::Checkbox("Symmetrical selection", &ui.muscleSymmetry);
+                        uiProbeNote("Mirror Symmetry");
+                        gHistory.symFacs = ui.muscleSymmetry;
+                        {
+                            const float bw = std::floor((ImGui::GetContentRegionAvail().x - 6.0f) / 3.0f);
+                            auto keyFace = [&](bool all) {
+                                if (!ctx.timeline) return;
+                                Timeline& tl = *ctx.timeline;
+                                const int n = tl.keyChannels(buildCharacterChannels(ctx.expr, nullptr), !all);
+                                char msg[80];
+                                std::snprintf(msg, sizeof(msg), n ? "%d face channels keyed at frame %d" : "The face has not changed since the last key", n, int(std::lround(tl.time * tl.fps)));
+                                setStudioToast(ui, msg);
+                                gHistory.pushIfChanged(ctx);
+                            };
+                            auto zero = [&]() {
+                                if (act.applyExpressionPreset) act.applyExpressionPreset(ExpressionPreset::Neutral);
+                                for (float& a : ctx.expr->au) a = 0.0f;
+                                ui.activeViseme = -1; ui.activeExprStyle = -1;
+                                ctx.dirtyGeometry = true;
+                            };
+                            if (ImGui::Button("Zero All", ImVec2(bw, 24.0f))) { zero(); gHistory.pushIfChanged(ctx); setStudioToast(ui, "Facial expression zeroed"); }
+                            ui20::tip("Zero All", nullptr, "Back to the neutral face");
+                            ImGui::SameLine(0, 3);
+                            if (ImGui::Button("Set Key", ImVec2(bw, 24.0f))) keyFace(false);
+                            ui20::tip("Set Key", nullptr, "Key the changed face channels at the playhead");
+                            ImGui::SameLine(0, 3);
+                            if (ImGui::Button("Default Key", ImVec2(bw, 24.0f))) { zero(); keyFace(true); }
+                            ui20::tip("Default Key", nullptr, "Key the neutral face at the playhead: the expression returns to rest there");
                         }
                         ImGui::Spacing();
                     }
 
-                    // --- Sub-tab 0: Interactive Anatomical Muscle Map ---
+                    // --- Sub-tab 0: the muscle map: a clay head whose muscles are pulled with the mouse ---
                     if (!searching && ui.editFacialSubTab == 0) {
-                        const float mapW = ImGui::GetContentRegionAvail().x;
-                        const float mapH = 216.0f;
-                        ImVec2 mp0 = ImGui::GetCursorScreenPos();
-                        ImGui::InvisibleButton("##MuscleMapPad", ImVec2(mapW, mapH));
-                        ImDrawList* dl = ImGui::GetWindowDrawList();
-                        const float cx = mp0.x + mapW * 0.5f;
-                        const float cy = mp0.y + mapH * 0.5f;
-                        const float scM = std::min(mapW / 240.0f, mapH / 220.0f);
-                        auto P = [&](float dx, float dy) -> ImVec2 {
-                            return ImVec2(cx + dx * scM, cy + dy * scM);
-                        };
-
-                        // Clean dark slate backdrop + stylized head contour
-                        dl->AddRectFilled(mp0, ImVec2(mp0.x + mapW, mp0.y + mapH), IM_COL32(15, 19, 27, 255), 6.0f);
-                        dl->AddRect(mp0, ImVec2(mp0.x + mapW, mp0.y + mapH), kU32Border, 6.0f);
-                        // Cranium / face silhouette
-                        ImVec2 headPoly[] = {
-                            P(0, -96), P(44, -88), P(66, -54), P(68, -6), P(60, 44),
-                            P(38, 82), P(0, 96), P(-38, 82), P(-60, 44), P(-68, -6), P(-66, -54), P(-44, -88)
-                        };
-                        dl->AddConvexPolyFilled(headPoly, 12, IM_COL32(34, 41, 56, 255));
-                        dl->AddPolyline(headPoly, 12, IM_COL32(72, 86, 112, 220), ImDrawFlags_Closed, 1.5f);
-                        // Ears + nose + mouth guide lines
-                        dl->AddRect(P(-77, -22), P(-66, 18), IM_COL32(72, 86, 112, 180), 4.0f);
-                        dl->AddRect(P(66, -22),  P(77, 18),  IM_COL32(72, 86, 112, 180), 4.0f);
-                        dl->AddLine(P(0, -34), P(0, 14), IM_COL32(90, 108, 138, 120), 1.0f);
-                        dl->AddLine(P(-28, 42), P(28, 42), IM_COL32(110, 130, 165, 150), 1.2f);
-
-                        struct MZone { int id; int mirror; float x0, y0, x1, y1; const char* name; };
-                        // 13 clickable muscle regions covering 11 anatomical groups (with L/R mirror pairs)
-                        static constexpr MZone kZones[13] = {
-                            {0,  0, -24, -68,  24, -50, "Inner Brow"},
-                            {1,  2, -56, -64, -24, -46, "Outer Brow (L)"},
-                            {2,  1,  24, -64,  56, -46, "Outer Brow (R)"},
-                            {3,  4, -52, -40, -16, -20, "Upper Lid & Eye (L)"},
-                            {4,  3,  16, -40,  52, -20, "Upper Lid & Eye (R)"},
-                            {5,  6, -58, -14, -24,  18, "Cheek & Squint (L)"},
-                            {6,  5,  24, -14,  58,  18, "Cheek & Squint (R)"},
-                            {7,  7, -14, -20,  14,  18, "Nose Scrunch"},
-                            {8,  8, -22,  24,  22,  38, "Upper Lip"},
-                            {9, 10, -48,  30, -22,  52, "Mouth Corner (L)"},
-                            {10, 9,  22,  30,  48,  52, "Mouth Corner (R)"},
-                            {11,11, -22,  46,  22,  66, "Lower Lip & Chin"},
-                            {12,12, -32,  68,  32,  90, "Jaw & Mandible"}
-                        };
-
-                        const ImVec2 mouse = ImGui::GetIO().MousePos;
-                        const bool mapHovered = ImGui::IsItemHovered();
-                        int hoveredZone = -1;
-                        for (const auto& z : kZones) {
-                            ImVec2 r0 = P(z.x0, z.y0);
-                            ImVec2 r1 = P(z.x1, z.y1);
-                            if (mapHovered && mouse.x >= r0.x && mouse.x <= r1.x && mouse.y >= r0.y && mouse.y <= r1.y) {
-                                hoveredZone = z.id;
-                            }
+                        drawMuscleMap(ctx, ui, anyCommit);
+                        const int z = std::clamp(ui.activeMuscleZone, 0, kFaceMuscleCount - 1);
+                        const FaceMuscle& mu = kFaceMuscles[z];
+                        std::string title = mu.name;
+                        if (ui.muscleSymmetry && mu.mirror != z) title = title.substr(0, title.size() - 2) + " (both sides)";
+                        ImGui::PushStyleColor(ImGuiCol_Text, kColAccent);
+                        ImGui::TextUnformatted(title.c_str());
+                        ImGui::PopStyleColor();
+                        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 46.0f);
+                        if (ImGui::SmallButton("Reset##muscle")) { resetFaceMuscle(*ctx.expr, z, ui.muscleSymmetry); ctx.dirtyGeometry = true; anyCommit = true; }
+                        uiProbeNote("Reset muscle");
+                        {
+                            ScopedFont sm(ctx.fontSmall);
+                            ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+                            ImGui::TextWrapped("%s.", mu.motion);
+                            ImGui::PopStyleColor();
                         }
-                        if (mapHovered && hoveredZone >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                            ui.activeMuscleZone = hoveredZone;
+                        const MuscleControls mc = faceMuscleControls(*ctx.expr, z, ui.muscleSymmetry);
+                        for (size_t k = 0; k < mc.own.size(); ++k) {
+                            const MuscleControl& c = mc.own[k];
+                            const float before = *c.value;
+                            trackSlider(c.label, c.value, c.lo, c.hi, 0.0f, c.hi > 10.0f ? "%.1f" : "%.2f", ctx.dirtyGeometry);
+                            if (*c.value != before) { ctx.expr->preset = ExpressionPreset::Custom; if (mc.mirror[k]) *mc.mirror[k] = *c.value; }
                         }
-                        const int activeZ = ui.activeMuscleZone;
-                        const int mirrorZ = (activeZ >= 0 && activeZ < 13) ? kZones[activeZ].mirror : activeZ;
-                        for (const auto& z : kZones) {
-                            ImVec2 r0 = P(z.x0, z.y0);
-                            ImVec2 r1 = P(z.x1, z.y1);
-                            bool isAct = (z.id == activeZ) || (ui.muscleSymmetry && z.id == mirrorZ);
-                            bool isHov = (z.id == hoveredZone);
-                            ImU32 fill = isAct ? IM_COL32(56, 189, 248, 88) : (isHov ? IM_COL32(56, 189, 248, 42) : IM_COL32(60, 74, 98, 45));
-                            ImU32 stroke = isAct ? IM_COL32(56, 189, 248, 255) : (isHov ? IM_COL32(148, 197, 238, 200) : IM_COL32(82, 96, 122, 160));
-                            dl->AddRectFilled(r0, r1, fill, 4.0f);
-                            dl->AddRect(r0, r1, stroke, 4.0f, 0, isAct ? 1.8f : 1.0f);
-                        }
-
-                        // Real-time interactive muscle drag directly on the face diagram
-                        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.5f)) {
-                            ImVec2 d = ImGui::GetIO().MouseDelta;
-                            const float dx = d.x * 0.008f;
-                            const float dy = -d.y * 0.008f; // upward drag is +
-                            auto& ex = *ctx.expr;
-                            ex.preset = ExpressionPreset::Custom;
-                            switch (activeZ) {
-                            case 0: // Inner Brow
-                                ex.browRaise = std::clamp(ex.browRaise + dy, -1.0f, 1.0f);
-                                ex.facs[10] = std::clamp(ex.facs[10] + dy, 0.0f, 1.2f);
-                                ex.facs[12] = std::clamp(ex.facs[12] - dy, 0.0f, 1.2f);
-                                break;
-                            case 1: // Outer Brow L
-                            case 2: // Outer Brow R
-                                if (ui.muscleSymmetry) {
-                                    ex.browRaise = std::clamp(ex.browRaise + dy, -1.0f, 1.0f);
-                                    ex.facs[11] = std::clamp(ex.facs[11] + dy, 0.0f, 1.2f);
-                                    ex.facs[12] = std::clamp(ex.facs[12] - dy, 0.0f, 1.2f);
-                                } else {
-                                    float sgn = (activeZ == 1) ? 1.0f : -1.0f;
-                                    ex.browAsym = std::clamp(ex.browAsym + dy * sgn, -1.0f, 1.0f);
-                                }
-                                break;
-                            case 3: // Eye L
-                            case 4: // Eye R
-                                if (ui.muscleSymmetry) {
-                                    ex.eyelidBlink = std::clamp(ex.eyelidBlink - dy, 0.0f, 1.0f);
-                                    ex.facs[13] = std::clamp(ex.facs[13] + dy, 0.0f, 1.2f);
-                                } else if (activeZ == 3) {
-                                    ex.eyelidBlinkL = std::clamp(ex.eyelidBlinkL - dy, 0.0f, 1.0f);
-                                } else {
-                                    ex.eyelidBlinkR = std::clamp(ex.eyelidBlinkR - dy, 0.0f, 1.0f);
-                                }
-                                break;
-                            case 5: // Cheek L
-                            case 6: // Cheek R
-                                if (ui.muscleSymmetry) {
-                                    ex.au[2] = std::clamp(ex.au[2] + dy, 0.0f, 1.5f);
-                                    ex.au[3] = ex.au[2];
-                                    ex.squintWeight = std::clamp(ex.squintWeight + dy * 0.7f, 0.0f, 1.0f);
-                                    ex.facs[16] = std::clamp(ex.facs[16] + dx, 0.0f, 1.2f);
-                                } else {
-                                    int idx = (activeZ == 5) ? 2 : 3;
-                                    ex.au[idx] = std::clamp(ex.au[idx] + dy, 0.0f, 1.5f);
-                                    ex.facs[16] = std::clamp(ex.facs[16] + std::abs(dx), 0.0f, 1.2f);
-                                }
-                                break;
-                            case 7: // Nose
-                                ex.facs[15] = std::clamp(ex.facs[15] + dy, 0.0f, 1.2f);
-                                ex.facs[19] = std::clamp(ex.facs[19] + std::abs(dx) * 0.6f, 0.0f, 1.2f);
-                                break;
-                            case 8: // Upper Lip
-                                ex.facs[7] = std::clamp(ex.facs[7] + dy, 0.0f, 1.2f);
-                                ex.au[4] = std::clamp(ex.au[4] + dy * 0.7f, 0.0f, 1.5f);
-                                ex.facs[5] = std::clamp(ex.facs[5] - dx, 0.0f, 1.2f);
-                                break;
-                            case 9: // Mouth Corner L
-                            case 10: // Mouth Corner R
-                                if (ui.muscleSymmetry) {
-                                    ex.au[0] = std::clamp(ex.au[0] + dy, 0.0f, 1.5f);
-                                    ex.au[1] = ex.au[0];
-                                    ex.facs[2] = std::clamp(ex.facs[2] + dy, 0.0f, 1.2f);
-                                    ex.facs[3] = ex.facs[2];
-                                    ex.facs[4] = std::clamp(ex.facs[4] - dy, 0.0f, 1.2f);
-                                    ex.facs[9] = std::clamp(ex.facs[9] + dx, 0.0f, 1.2f);
-                                    ex.facs[5] = std::clamp(ex.facs[5] - dx, 0.0f, 1.2f);
-                                } else if (activeZ == 9) {
-                                    ex.au[0] = std::clamp(ex.au[0] + dy, 0.0f, 1.5f);
-                                    ex.facs[2] = std::clamp(ex.facs[2] + dy, 0.0f, 1.2f);
-                                } else {
-                                    ex.au[1] = std::clamp(ex.au[1] + dy, 0.0f, 1.5f);
-                                    ex.facs[3] = std::clamp(ex.facs[3] + dy, 0.0f, 1.2f);
-                                }
-                                break;
-                            case 11: // Lower Lip & Chin
-                                ex.facs[8] = std::clamp(ex.facs[8] - dy, 0.0f, 1.2f);
-                                ex.facs[18] = std::clamp(ex.facs[18] + dy, 0.0f, 1.2f);
-                                ex.lipPurseWeight = std::clamp(ex.lipPurseWeight - dx, 0.0f, 1.0f);
-                                break;
-                            case 12: // Jaw & Mandible
-                                ex.jawAngleDeg = std::clamp(ex.jawAngleDeg - dy * 18.0f, 0.0f, 24.0f);
-                                ex.facs[0] = std::clamp(ex.facs[0] - dy, 0.0f, 1.2f);
-                                ex.jawShiftX = std::clamp(ex.jawShiftX + dx, -1.0f, 1.0f);
-                                break;
-                            default: break;
-                            }
-                            ctx.dirtyGeometry = true;
-                        }
-                        if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-
-                        ImGui::TextColored(kColAccent, "Active Muscle: %s",
-                                           (activeZ >= 0 && activeZ < 13) ? kZones[activeZ].name : "None");
-                        ImGui::TextWrapped("Drag a muscle region to sculpt expression.");
                         ImGui::Spacing();
-                        studioSectionHeader("Ocular Gaze & Quick Jaw", ctx.fontBold);
+                        studioSectionHeader("Eyes", ctx.fontBold);
                         trackSlider("Gaze Horizontal (deg)", &ctx.expr->eyeYawDeg, -24.0f, 24.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
                         trackSlider("Gaze Vertical (deg)", &ctx.expr->eyePitchDeg, -16.0f, 16.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
                         trackSlider("Eyelid Blink (Both)", &ctx.expr->eyelidBlink, 0.0f, 1.0f, 0.0f, "%.2f", ctx.dirtyGeometry);
-                        trackSlider("Jaw Open (deg)", &ctx.expr->jawAngleDeg, 0.0f, 24.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
                     }
 
                     // --- Sub-tab 1: Embedded HD Face Control Rig Board ---
@@ -2957,6 +2841,10 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                         int cols = 2;
                         float cw = std::floor((av - float(cols - 1) * 5.0f) / float(cols));
                         int colPos = 0;
+                        if (ui.activeExprStyle >= 0 && ui.activeExprStyle < int(kExprStyleLibrary.size()) && ctx.timeline &&
+                            ui20::iconLabelButton(fbicon::kFilm, "Add to timeline##exprTl", nullptr, "Place this expression as a strip at the playhead")) {
+                            if (anim18::addFromLibrary(ctx, ui, kExprStyleLibrary[size_t(ui.activeExprStyle)].label, ctx.timeline->time)) gHistory.pushIfChanged(ctx);
+                        }
                         for (int i = 0; i < int(kExprStyleLibrary.size()); ++i) {
                             const auto& es = kExprStyleLibrary[size_t(i)];
                             if (es.category != ui.exprCategory) continue;

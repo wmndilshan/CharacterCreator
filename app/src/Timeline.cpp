@@ -128,8 +128,7 @@ float TimelineTrack::evaluate(float t) const {
     if (keys.empty()) return 0.0f;
     if (t <= keys.front().t) return keys.front().v;
     if (t >= keys.back().t) return keys.back().v;
-    size_t i = 0;
-    while (i + 1 < keys.size() && keys[i + 1].t <= t) ++i;
+    const size_t i = size_t(std::upper_bound(keys.begin(), keys.end(), t, [](float x, const TimelineKey& k) { return x < k.t; }) - keys.begin()) - 1;
     const TimelineKey& a = keys[i];
     const TimelineKey& b = keys[i + 1];
     const float span = std::max(1e-6f, b.t - a.t);
@@ -206,9 +205,47 @@ TimelineTrack& Timeline::getOrAdd(const std::string& id) {
     return tracks.back();
 }
 
-float NlaStrip::end(const std::vector<NlaClip>& cl) const {
+float NlaStrip::out(const std::vector<NlaClip>& cl) const {
     const float len = (clip >= 0 && clip < int(cl.size())) ? cl[size_t(clip)].length : 0.0f;
-    return start + len * float(std::max(1, repeats)) / std::max(0.01f, speed);
+    return clipOut < 0.0f ? len : std::clamp(clipOut, clipIn, len);
+}
+float NlaStrip::cycle(const std::vector<NlaClip>& cl) const { return std::max(1e-4f, out(cl) - clipIn) / std::max(0.01f, speed); }
+float NlaStrip::end(const std::vector<NlaClip>& cl) const { return start + cycle(cl) * float(std::max(1, repeats)); }
+
+float Timeline::fadeIn(size_t i) const {
+    const NlaStrip& s = strips[i];
+    float f = s.blendIn;
+    if (s.blend != 0) return f;
+    const float e = s.end(clips);
+    for (size_t k = 0; k < strips.size(); ++k) {
+        const NlaStrip& o = strips[k];
+        if (k == i || o.layer != s.layer || o.muted || o.blend != 0) continue;
+        if (o.start > s.start || (o.start == s.start && k > i) || faceClip(o.clip) != faceClip(s.clip)) continue;
+        f = std::max(f, std::min(o.end(clips), e) - s.start);
+    }
+    return f;
+}
+
+bool Timeline::stripTime(size_t i, float t, float& local, float& w) const {
+    const NlaStrip& s = strips[i];
+    const float e = s.end(clips);
+    if (t < s.start || t > e) return false;
+    const float L = std::max(1e-4f, s.out(clips) - s.clipIn);
+    local = (t - s.start) * std::max(0.01f, s.speed);
+    if (local >= L * float(std::max(1, s.repeats)) - 1e-6f) local = L;
+    else local = std::fmod(local, L);
+    local += s.clipIn;
+    w = std::clamp(s.influence, 0.0f, 1.0f);
+    const float f = fadeIn(i);
+    if (f > 1e-6f) w *= std::clamp((t - s.start) / f, 0.0f, 1.0f);
+    if (s.blendOut > 1e-6f) w *= std::clamp((e - t) / s.blendOut, 0.0f, 1.0f);
+    return true;
+}
+
+bool Timeline::faceClip(int clip) const {
+    if (clip < 0 || clip >= int(clips.size())) return false;
+    for (const auto& tr : clips[size_t(clip)].tracks) if (tr.id.rfind("body.", 0) == 0) return false;
+    return !clips[size_t(clip)].tracks.empty();
 }
 
 bool Timeline::evaluateChannel(const std::string& id, float t, float& out) const {
@@ -220,47 +257,72 @@ bool Timeline::evaluateChannel(const std::string& id, float t, float& out) const
     }
     const TimelineTrack* act = find(id);
     if (act && !act->muted && !act->keys.empty()) { out = act->evaluate(t); return true; }
+    return evaluateNla(id, t, out);
+}
+
+bool Timeline::evaluateNla(const std::string& id, float t, float& out) const {
     if (!nlaEnabled || strips.empty()) return false;
     std::vector<size_t> order(strips.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return strips[a].layer < strips[b].layer; });
-    bool has = false;
-    float v = 0.0f;
-    // hold (Blender "hold" extrapolation): outside every strip the nearest strip's boundary value is kept
-    float holdV = 0.0f, holdDist = 1e30f;
-    bool holdHas = false;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return strips[a].layer != strips[b].layer ? strips[a].layer < strips[b].layer : strips[a].start < strips[b].start;
+    });
+    // a body joint turns as a whole: its three axes blend as one orientation, so cross-fades take the short way round
+    const bool joint = quatJoints && id.size() > 7 && id.rfind("body.j", 0) == 0;
+    const int nc = joint ? 3 : 1;
+    const int axis = joint ? std::clamp(id.back() - 'x', 0, 2) : 0;
+    const std::string stem = joint ? id.substr(0, id.size() - 1) : id;
+    struct Val { float v[3] = {0.0f, 0.0f, 0.0f}; bool any = false; };
+    auto tracksOf = [&](const NlaClip& c, const TimelineTrack* tr[3]) {
+        bool any = false;
+        for (int k = 0; k < 3; ++k) tr[k] = nullptr;
+        for (const auto& x : c.tracks) {
+            if (x.keys.empty() || x.id.compare(0, stem.size(), stem) != 0) continue;
+            for (int k = 0; k < nc; ++k)
+                if (joint ? (x.id.size() == stem.size() + 1 && x.id.back() == "xyz"[k]) : x.id == id) { tr[k] = &x; any = true; }
+        }
+        return any;
+    };
+    auto blendTo = [&](Val& a, const float b[3], float w) {
+        if (!joint || w >= 1.0f || (a.v[0] == b[0] && a.v[1] == b[1] && a.v[2] == b[2])) {
+            for (int k = 0; k < nc; ++k) a.v[k] += (b[k] - a.v[k]) * std::min(w, 1.0f);
+            return;
+        }
+        glm::quat q0 = eulerXYZToQuat(a.v), q1 = eulerXYZToQuat(b);
+        if (glm::dot(q0, q1) < 0.0f) q1 = -q1;
+        float hint[3];
+        for (int k = 0; k < 3; ++k) hint[k] = a.v[k] + (b[k] - a.v[k]) * w;
+        quatToEulerXYZ(glm::slerp(q0, q1, w), hint, a.v);
+    };
+    Val v, hold;
+    const TimelineTrack* tr[3];
+    // hold: before a strip starts to act, the one that ended last keeps its final value; before the first strip, its first value
+    float holdEnd = -1e30f, holdStart = 1e30f;
     for (size_t oi : order) {
         const NlaStrip& s = strips[oi];
         if (s.muted || s.clip < 0 || s.clip >= int(clips.size())) continue;
         const NlaClip& c = clips[size_t(s.clip)];
-        const TimelineTrack* tr = nullptr;
-        for (const auto& x : c.tracks) if (x.id == id && !x.keys.empty()) { tr = &x; break; }
-        if (!tr) continue;
         const float e = s.end(clips);
-        if (t >= s.start && t <= e) {
-            float local = (t - s.start) * std::max(0.01f, s.speed);
-            const float L = std::max(1e-4f, c.length);
-            if (local >= L * float(std::max(1, s.repeats)) - 1e-6f) local = L;
-            else local = std::fmod(local, L);
-            float w = std::clamp(s.influence, 0.0f, 1.0f);
-            if (s.blendIn > 1e-6f) w *= std::clamp((t - s.start) / s.blendIn, 0.0f, 1.0f);
-            if (s.blendOut > 1e-6f) w *= std::clamp((e - t) / s.blendOut, 0.0f, 1.0f);
-            const float cv = tr->evaluate(local);
-            if (s.blend == 1) v = (has ? v : 0.0f) + cv * w;
-            // replace: blend over the layers below; the bottom strip blends against the rest value 0 (Blender NLA), so
-            // its influence and blend-in / blend-out take effect (Phase 20 fix: they were ignored on the bottom layer)
-            else v = has ? v + (cv - v) * w : cv * w;
-            has = true;
-        } else {
-            const bool before = t < s.start;
-            const float d = before ? s.start - t : t - e;
-            // a strip that already ended wins over one that has not started at the same distance
-            const float score = before ? d + 1e-3f : d;
-            if (score < holdDist) { holdDist = score; holdV = before ? tr->evaluate(0.0f) : tr->evaluate(c.length); holdHas = true; }
-        }
+        const bool ended = t > e;
+        if (!(t < s.start || ended) || (ended ? e < holdEnd : (holdEnd > -1e29f || s.start >= holdStart)) || !tracksOf(c, tr)) continue;
+        if (ended) holdEnd = e; else holdStart = s.start;
+        for (int k = 0; k < nc; ++k) hold.v[k] = tr[k] ? tr[k]->evaluate(ended ? s.out(clips) : s.clipIn) : 0.0f;
+        hold.any = true;
     }
-    if (has) { out = v; return true; }
-    if (holdHas) { out = holdV; return true; }
+    for (size_t oi : order) {
+        const NlaStrip& s = strips[oi];
+        float local, w;
+        if (s.muted || s.clip < 0 || s.clip >= int(clips.size()) || !stripTime(oi, t, local, w) || !tracksOf(clips[size_t(s.clip)], tr)) continue;
+        float cv[3] = {0.0f, 0.0f, 0.0f};
+        for (int k = 0; k < nc; ++k) if (tr[k]) cv[k] = tr[k]->evaluate(local);
+        // the bottom strip fades from the pose held by the one before it, or from rest (0), as in Blender
+        if (!v.any && holdEnd > -1e29f) v = hold;
+        if (s.blend == 1) for (int k = 0; k < nc; ++k) v.v[k] += cv[k] * w;
+        else blendTo(v, cv, w);
+        v.any = true;
+    }
+    if (v.any) { out = v.v[axis]; return true; }
+    if (hold.any) { out = hold.v[axis]; return true; }
     return false;
 }
 
@@ -297,6 +359,94 @@ int Timeline::stripAt(int layer, float t) const {
     return -1;
 }
 
+int Timeline::splitStrip(int si, float t) {
+    if (si < 0 || si >= int(strips.size())) return -1;
+    const NlaStrip s = strips[size_t(si)];
+    const float cyc = s.cycle(clips), e = s.end(clips), eps = 0.5f / std::max(1.0f, fps);
+    if (t <= s.start + eps || t >= e - eps) return -1;
+    std::vector<NlaStrip> part;
+    const int k = std::min(int((t - s.start) / cyc + 1e-4f), std::max(1, s.repeats) - 1);
+    const float in = (t - s.start - cyc * float(k));
+    const bool cut = in > eps && in < cyc - eps;
+    const int before = cut ? k : int(std::lround((t - s.start) / cyc)), after = std::max(1, s.repeats) - before - (cut ? 1 : 0);
+    auto add = [&](float start, float a, float b, int rep) {
+        NlaStrip x = s;
+        x.start = start; x.clipIn = a; x.clipOut = b; x.repeats = rep; x.blendIn = x.blendOut = 0.0f;
+        part.push_back(x);
+    };
+    const float mid = s.clipIn + in * std::max(0.01f, s.speed);
+    if (before > 0) add(s.start, s.clipIn, s.clipOut, before);
+    if (cut) add(s.start + cyc * float(k), s.clipIn, mid, 1);
+    const size_t right = part.size();
+    if (cut) add(t, mid, s.clipOut, 1);
+    if (after > 0) add(s.start + cyc * float(before + (cut ? 1 : 0)), s.clipIn, s.clipOut, after);
+    part.front().blendIn = s.blendIn;
+    part.back().blendOut = s.blendOut;
+    strips[size_t(si)] = part.front();
+    for (size_t i = 1; i < part.size(); ++i) strips.push_back(part[i]);
+    return int(strips.size() - part.size() + right);
+}
+
+int Timeline::duplicateStrip(int si) {
+    if (si < 0 || si >= int(strips.size())) return -1;
+    NlaStrip s = strips[size_t(si)];
+    const float e = s.end(clips);
+    s.start = e;
+    s.layer = freeLayer(e, e + (e - strips[size_t(si)].start), 1e-3f, faceClip(s.clip));
+    s.selected = false;
+    strips.push_back(s);
+    duration = std::max(duration, s.end(clips));
+    return int(strips.size()) - 1;
+}
+
+void Timeline::removeStrip(int si) {
+    if (si < 0 || si >= int(strips.size())) return;
+    const int c = strips[size_t(si)].clip;
+    strips.erase(strips.begin() + si);
+    if (c < 0 || c >= int(clips.size()) || clips[size_t(c)].source.empty()) return;
+    for (const auto& s : strips) if (s.clip == c) return;
+    clips.erase(clips.begin() + c);
+    for (auto& s : strips) if (s.clip > c) --s.clip;
+}
+
+bool Timeline::unpackStrip(int si) {
+    if (si < 0 || si >= int(strips.size())) return false;
+    const NlaStrip s = strips[size_t(si)];
+    if (s.clip < 0 || s.clip >= int(clips.size())) return false;
+    const float a = s.clipIn, b = s.out(clips), cyc = s.cycle(clips), sp = std::max(0.01f, s.speed), e = s.end(clips), eps = 0.25f / std::max(1.0f, fps);
+    const NlaClip c = clips[size_t(s.clip)];
+    for (const auto& src : c.tracks) {
+        if (src.keys.empty()) continue;
+        TimelineTrack& dst = getOrAdd(src.id);
+        dst.keys.erase(std::remove_if(dst.keys.begin(), dst.keys.end(), [&](const TimelineKey& k) { return k.t >= s.start - eps && k.t <= e + eps; }), dst.keys.end());
+        for (int r = 0; r < std::max(1, s.repeats); ++r) {
+            const float t0 = s.start + cyc * float(r);
+            auto put = [&](TimelineKey k, float lt) {
+                k.t = t0 + (lt - a) / sp;
+                k.lt /= sp; k.rt /= sp; k.selected = false;
+                if (!dst.keys.empty() && k.t - dst.keys.back().t < eps && k.t >= dst.keys.back().t - eps) dst.keys.back() = k;
+                else dst.keys.push_back(k);
+            };
+            put({a, src.evaluate(a), src.keys.front().interp}, a);
+            for (const auto& k : src.keys) if (k.t > a + eps && k.t < b - eps) put(k, k.t);
+            put({b, src.evaluate(b), src.keys.back().interp}, b);
+        }
+        dst.sortKeys();
+    }
+    removeStrip(si);
+    duration = std::max(duration, e);
+    return true;
+}
+
+int Timeline::freeLayer(float a, float b, float overlap, bool face) const {
+    for (int L = 0;; ++L) {
+        bool room = true;
+        for (const auto& s : strips)
+            if (s.layer == L && (faceClip(s.clip) != face || (s.start < b - overlap && s.end(clips) > a + overlap))) { room = false; break; }
+        if (room) return L;
+    }
+}
+
 bool Timeline::hasKeys() const {
     for (const auto& t : tracks) if (!t.keys.empty()) return true;
     return false;
@@ -330,13 +480,19 @@ int Timeline::deleteKeysAt(float t) {
     return n;
 }
 
-int Timeline::apply(const std::vector<TimelineChannel>& ch) const {
+int Timeline::apply(const std::vector<TimelineChannel>& ch) {
     int n = 0;
     float v = 0.0f;
     for (const TimelineChannel& c : ch) {
-        if (!c.set || !evaluateChannel(c.id, time, v)) continue;
-        c.set(v);
-        ++n;
+        if (!c.set) continue;
+        if (evaluateChannel(c.id, time, v)) {
+            if (c.get) rest_.emplace(c.id, c.get());     // kept from the first time only
+            c.set(v);
+            ++n;
+        } else if (auto it = rest_.find(c.id); it != rest_.end()) {
+            c.set(it->second);
+            rest_.erase(it);
+        }
     }
     return n;
 }
@@ -375,8 +531,10 @@ std::string Timeline::toJson() const {
         for (const auto& t : ts) {
             nlohmann::json kj = nlohmann::json::array();
             for (const auto& k : t.keys) {
-                if (k.handleMode == 0) kj.push_back({k.t, k.v, int(k.interp)});
-                else kj.push_back({k.t, k.v, int(k.interp), k.lt, k.lv, k.rt, k.rv, k.handleMode});
+                // 1e-5 s / deg is far below a frame: baked motions stay small in the project and in every undo step
+                auto q = [](float x) { return std::round(double(x) * 1e5) / 1e5; };
+                if (k.handleMode == 0) kj.push_back({q(k.t), q(k.v), int(k.interp)});
+                else kj.push_back({q(k.t), q(k.v), int(k.interp), k.lt, k.lv, k.rt, k.rv, k.handleMode});
             }
             nlohmann::json o = {{"id", t.id}, {"keys", kj}};
             if (t.muted) o["muted"] = true;
@@ -388,11 +546,14 @@ std::string Timeline::toJson() const {
     if (rangeStart > 0.0f || rangeEnd >= 0.0f) j["range"] = {rangeStart, rangeEnd};
     if (!clips.empty() || !strips.empty()) {
         nlohmann::json cj = nlohmann::json::array(), sj = nlohmann::json::array();
-        for (const auto& c : clips) cj.push_back({{"name", c.name}, {"length", c.length}, {"tracks", tracksJson(c.tracks)}});
+        for (const auto& c : clips) {
+            cj.push_back({{"name", c.name}, {"length", c.length}, {"tracks", tracksJson(c.tracks)}});
+            if (!c.source.empty()) cj.back()["source"] = c.source;
+        }
         for (const auto& s : strips)
             sj.push_back({{"name", s.name}, {"clip", s.clip}, {"layer", s.layer}, {"start", s.start}, {"speed", s.speed}, {"repeats", s.repeats},
                           {"influence", s.influence}, {"blend_in", s.blendIn}, {"blend_out", s.blendOut}, {"blend", s.blend == 1 ? "add" : "replace"},
-                          {"muted", s.muted}});
+                          {"muted", s.muted}, {"clip_in", s.clipIn}, {"clip_out", s.clipOut}});
         j["nla"] = {{"enabled", nlaEnabled}, {"clips", cj}, {"strips", sj}};
     }
     return j.dump();
@@ -435,7 +596,7 @@ bool Timeline::fromJson(const std::string& text) {
         const auto& n = j["nla"];
         nlaEnabled = n.value("enabled", true);
         for (const auto& c : n.value("clips", nlohmann::json::array()))
-            clips.push_back({c.value("name", std::string("clip")), c.value("length", 1.0f), readTracks(c.value("tracks", nlohmann::json::array()))});
+            clips.push_back({c.value("name", std::string("clip")), c.value("length", 1.0f), readTracks(c.value("tracks", nlohmann::json::array())), c.value("source", std::string())});
         for (const auto& s : n.value("strips", nlohmann::json::array())) {
             NlaStrip st;
             st.name = s.value("name", std::string());
@@ -444,6 +605,7 @@ bool Timeline::fromJson(const std::string& text) {
             st.influence = s.value("influence", 1.0f); st.blendIn = s.value("blend_in", 0.0f); st.blendOut = s.value("blend_out", 0.0f);
             st.blend = s.value("blend", std::string("replace")) == "add" ? 1 : 0;
             st.muted = s.value("muted", false);
+            st.clipIn = std::max(0.0f, s.value("clip_in", 0.0f)); st.clipOut = s.value("clip_out", -1.0f);
             if (st.clip >= 0 && st.clip < int(clips.size())) strips.push_back(st);
         }
     }

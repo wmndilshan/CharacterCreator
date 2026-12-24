@@ -102,6 +102,8 @@ add_executable(character_creator
     src/BodySystem.cpp
     src/BodyMotion.cpp
     src/Timeline.cpp
+    src/MotionLibrary.cpp
+    src/FaceMuscles.cpp
     src/TimelineChannels.cpp
     src/GltfExporter.cpp
     src/GarmentEngine.cpp
