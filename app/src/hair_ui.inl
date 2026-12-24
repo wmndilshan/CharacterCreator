@@ -1127,6 +1127,10 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
     // ---- shape: morph-style sliders over the picked parts ----
     ui20::sectionTitle(fbicon::kSlidersHorizontal, "Shape", ctx.fontBold);
     {
+        if (!sp.photoHair.empty()) {
+            hair20::pSlider("hairline", "Match to photo", &sp.photoHairStrength, 0.0f, 1.0f, 1.0f, "%.2f", ctx.fontMono); commitIf(true);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hairline, lengths, volume and combing direction measured on the photographs.\nThe other sliders change the hair from there; 0 shows the style alone.");
+        }
         const float segW = std::floor((avail - 2.0f) / 4.0f);
         int part = sp.part == fbh::PartType::None ? 0 : (sp.part == fbh::PartType::Center ? 2 : (sp.partOffset > 0.0f ? 1 : 3));
         static const ui20::Seg ps[] = {{nullptr, "None", "No part", "No parting"}, {nullptr, "Left", "Part left", "Side part on the character's left"},

@@ -1,5 +1,5 @@
 // fbhair_cli — headless groom generation, exhaustive 100% rendered-strand audit, and preview.
-//   fbhair_cli --head <obj> --style <preset|spec.json> [--out dir] [--strands N] [--preview] [--sim-test]
+//   fbhair_cli --head <obj> --style <preset|spec.json> [--set fields.json] [--out dir] [--strands N] [--preview] [--sim-test]
 #include "fbhair/Groom.hpp"
 #include "fbhair/HairIO.hpp"
 #include "fbhair/HairSim.hpp"
@@ -72,13 +72,14 @@ static void preview(const fbh::HeadModel& H, const fbh::Groom& g, const std::str
 int main(int argc, char** argv) {
     std::string head, style = "bob_bangs", outDir, sdfCache = "facebuilder_opus_human_production_phase12/cache/sdf";
     int strands = 72000;
-    std::string auditPath, auditProject;
+    std::string auditPath, auditProject, setPath;     // --set: fields laid over the style, as a photo build does
     bool doPreview = false, all = false, simTest = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() { return std::string(argv[++i]); };
         if (a == "--head") head = next();
         else if (a == "--style") style = next();
+        else if (a == "--set") setPath = next();
         else if (a == "--out") outDir = next();
         else if (a == "--strands") strands = std::stoi(next());
         else if (a == "--audit-project") auditProject = next();
@@ -215,6 +216,11 @@ int main(int argc, char** argv) {
     } else {
         for (auto& p : presets) if (p.name == style) specs.push_back(p);
         if (specs.empty()) { std::cerr << "unknown style " << style << "\n"; return 4; }
+    }
+    if (!setPath.empty()) {
+        std::ifstream f(setPath);
+        const nlohmann::json fields = nlohmann::json::parse(f);
+        for (auto& sp : specs) { nlohmann::json j = sp; j.update(fields); const std::string n = sp.name; sp = j.get<fbh::StyleSpec>(); sp.name = n; }
     }
     int failures = 0;
     for (const auto& sp : specs) {

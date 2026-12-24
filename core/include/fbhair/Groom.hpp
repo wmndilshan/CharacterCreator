@@ -255,7 +255,7 @@ inline void transportFrames(const std::vector<glm::vec3>& p, const glm::vec3& n0
 // ---------------------------------------------------------------------------
 class Groomer {
 public:
-    Groomer(const HeadModel& head, const StyleSpec& spec, const GroomSettings& gs) : H(head), S(spec), G(gs) {
+    Groomer(const HeadModel& head, const StyleSpec& spec, const GroomSettings& gs) : H(head), S(spec), G(gs), photo_(PhotoHair::decode(spec.photoHair, spec.photoHairStrength)) {
         // diagnostics (style tuning): override spec fields without rebuilding presets
         if (const char* e = std::getenv("FBH_CURL_ONSET")) S.curlOnset = float(std::atof(e));
         if (const char* e = std::getenv("FBH_HAIRLINE_MM")) S.hairlineOffsetMm = float(std::atof(e));
@@ -291,26 +291,27 @@ public:
         float lenLoad = glm::clamp(std::max({S.lengthTopCm, S.lengthSideCm, S.lengthBackCm}) / 48.0f, 0.18f, 1.0f);
         int nStrands = int(float(G.targetStrands) * glm::clamp(S.density, 0.2f, 2.0f) * (1.0f - 0.22f * curlLoad * lenLoad));
         float occBoost = (S.curlPattern >= 2.5f && S.ties.empty()) ? 1.45f : 1.15f;
-        auto roots = H.sampleScalp(nStrands, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, 0.0f, rng, occBoost);
+        auto roots = H.sampleScalp(nStrands, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, 0.0f, rng, occBoost, ph());
         // hairline density ramp: thin out the first few millimetres
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         std::vector<ScalpPoint> fol;
         fol.reserve(roots.size());
         for (auto& r : roots) {
             float keep = 0.25f + 0.75f * glm::smoothstep(0.0f, 0.007f, r.scalpDist);
+            if (ph()) keep *= photo_.at(r.p).density;
             if (u01(rng) < keep) fol.push_back(r);
         }
         // a fringe is cut from a small, dense section: scale extra follicles inversely with bangsWispy so wispy/pixie fringes stay airy!
         if (S.bangsLengthCm > 0.1f) {
             float extraMult = 0.34f * std::max(0.18f, 1.0f - 0.85f * glm::clamp(S.bangsWispy, 0.0f, 1.0f));
-            auto extra = H.sampleScalp(int(float(nStrands) * extraMult), S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, 0.0f, rng, occBoost);
+            auto extra = H.sampleScalp(int(float(nStrands) * extraMult), S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, 0.0f, rng, occBoost, ph());
             int added = 0;
             for (auto& r : extra) if (isBang(r) && u01(rng) < 1.0f - 0.72f * S.bangsWispy) { fol.push_back(r); added++; }
             (void)added;
         }
         // baby hairs: on short cuts (a few cm or less) they read as a line of squiggles along the hairline, so fewer of them
         int nVellus = std::getenv("FBH_NO_VELLUS") ? 0 : int(float(fol.size()) * 0.02f * vellusShortness()); // (env: diagnostic)
-        auto vel = H.sampleScalp(nVellus * 3, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, -0.002f, rng);
+        auto vel = H.sampleScalp(nVellus * 3, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, -0.002f, rng, 1.0f, ph());
         std::vector<ScalpPoint> vellus;
         for (auto& v : vel) if (v.scalpDist < 0.006f && (int)vellus.size() < nVellus) vellus.push_back(v);
 
@@ -930,6 +931,8 @@ private:
     const HeadModel& H;
     StyleSpec S;
     GroomSettings G;
+    PhotoHair photo_;                                // decoded StyleSpec::photoHair (invalid = none)
+    const PhotoHair* ph() const { return photo_.valid() ? &photo_ : nullptr; }
 
     // tie geometry
     std::vector<glm::vec3> tieCenter_, tieAxis_, tieNormal_;
@@ -985,7 +988,7 @@ private:
         for (float el = -10.0f; el < 80.0f; el += 1.0f) {
             glm::vec3 n;
             glm::vec3 p = H.surfacePoint(0.0f, el, 0.0f, &n);
-            if (H.scalpDist(p, n, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f) > 0.0f) { frontHairlineY_ = p.y - 0.004f; break; }
+            if (H.scalpDist(p, n, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) > 0.0f) { frontHairlineY_ = p.y - 0.004f; break; }
         }
     }
     void setupTies() {
@@ -1112,7 +1115,7 @@ private:
         for (float el = t.startElevationDeg; el > -5.0f; el -= 1.0f) {
             glm::vec3 n;
             glm::vec3 q = H.surfacePoint(t.startAzimuthDeg, el, 0.0f, &n);
-            if (H.scalpDist(q, n, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f) < 0.006f) break;
+            if (H.scalpDist(q, n, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) < 0.006f) break;
             startEl = el;
         }
         sag(H.sphDir(t.startAzimuthDeg, startEl), l0, t0);
@@ -1219,6 +1222,10 @@ private:
             float low = 1.0f - glm::smoothstep(S.taperHeightDeg - 30.0f, S.taperHeightDeg + 10.0f, el);
             L = glm::mix(L, std::min(L, 0.6f), glm::clamp(S.taper, 0.0f, 1.0f) * low * (1.0f - top));
         }
+        if (ph()) {
+            const PhotoHair::Sample s = photo_.at(f.p);
+            if (s.lengthK != 1.0f) return std::max(0.25f, L * s.lengthK) * 0.01f;
+        }
         return std::max(S.taper > 0.0f ? 0.5f : 0.8f, L) * 0.01f;
     }
     // Geometric curl model (Andre-style types). Waves are planar sines; curls are helices whose
@@ -1299,7 +1306,13 @@ private:
               + back * (0.35f * top * partZone + 0.95f * templeLat)
               + glm::vec3(sx * 0.55f, 0.42f, -1.15f) * frontEdge;
         }
-        return safeNorm(projT(v, n), safeNorm(projT(down, n), glm::vec3(0, 0, -1)));
+        glm::vec3 t = safeNorm(projT(v, n), safeNorm(projT(down, n), glm::vec3(0, 0, -1)));
+        if (grp < 2 && ph()) {
+            const glm::vec3 pf = photo_.at(p).flow;
+            const float w = glm::clamp(glm::length(pf), 0.0f, 1.0f);
+            if (w > 0.02f) t = safeNorm(projT(t * (1.0f - w) + pf, n), t);
+        }
+        return t;
     }
 
     // ---- growth of an un-curled centre line
@@ -1314,6 +1327,12 @@ private:
         L *= curlShrink();
         float amp = curlModel().r;
         float lift = glm::clamp(S.rootLift, 0.0f, 1.0f);
+        // photographed hair: this strand's place in the layer between the scalp and the measured outer surface, and how
+        // firmly it keeps the photographed combing direction instead of falling
+        const PhotoHair::Sample phs = ph() && grp == 0 ? photo_.at(f.p) : PhotoHair::Sample{};
+        const float phLayer = 0.15f + 0.85f * std::sqrt(hash11(key ^ 0x77u));
+        const float phShort = 1.0f - glm::smoothstep(0.08f, 0.20f, L);
+        if (phs.heightW > 0.0f) lift = glm::mix(lift, glm::clamp(1.3f * phs.height / std::max(L, 0.004f), 0.0f, 1.0f), phs.heightW);
         glm::vec3 dir;
         if (S.flow == FlowMode::Radial && grp == 0) dir = safeNorm(f.n + vnoise3(f.p * 60.0f) * 0.6f);
         else dir = safeNorm(flowDir(f.p, f.n, grp) * (1.0f - 0.55f * lift) + f.n * (0.12f + 0.55f * lift));
@@ -1346,8 +1365,22 @@ private:
             glm::vec3 grav(0, -1, 0);
             float relax = std::min(1.0f, ds / std::max(0.005f, bend));
             if (S.flow == FlowMode::Radial && grp == 0) relax *= 0.25f;
+            PhotoHair::Sample phq;
+            float phFlow = 0.0f;
+            if (ph() && grp == 0) {
+                phq = photo_.at(p);
+                phFlow = glm::clamp(glm::length(phq.flow), 0.0f, 1.0f);
+                // skin the photos show bare: a strand lying across it ends (a fringe covers it and counts as hair there)
+                if (phq.hairlineW > 0.5f && phq.hairline < -0.005f && sd0 < 0.014f && p.y > H.chinY + 0.05f && s > 0.004f) break;
+                relax *= 1.0f - 0.85f * phFlow * phShort;
+            }
             dir = safeNorm(dir + (grav - dir) * relax);
             float shell = 0.0006f + volK * (lift * 0.004f * glm::smoothstep(0.0f, 0.03f, s) + bulkK * std::min(s, 0.18f)) + ampK * amp * 0.8f;
+            if (phq.heightW > 0.0f) {
+                // rises over about its own height; the volume sliders keep their meaning (1 = as photographed)
+                const float hs = 0.0006f + phq.height * volK * phLayer * glm::smoothstep(0.0f, 0.8f * phq.height * volK + 0.004f, s);
+                shell = glm::mix(shell, hs, phq.heightW);
+            }
             if (grp == 1) {
                 // 3-tier feathered fringe volume + gentle inward brow bevel (eliminates flat ruler visor & barcode needles!)
                 float depthLayer = glm::clamp(f.scalpDist / 0.036f, 0.0f, 1.0f);
@@ -1379,14 +1412,17 @@ private:
                                  * (1.0f - glm::smoothstep(frontHairlineY_ - 0.018f, frontHairlineY_ + 0.004f, f.p.y));
                 float antW = glm::smoothstep(H.C.z + 0.008f, H.C.z + 0.052f, p.z);
                 float medW = (1.0f - glm::smoothstep(0.042f, 0.076f, std::abs(p.x - H.C.x))) * (1.0f - 0.85f * templeRoot);
-                float steer = antW * medW;
+                float steer = antW * medW * (1.0f - phFlow);
                 if (steer > 1e-3f) {
                     shell = std::min(shell, glm::mix(shell, 0.0018f, steer));
                     dir = safeNorm(dir + glm::vec3(sx * 0.62f, 0.10f * (1.0f - templeRoot), -0.72f) * (steer * 0.78f));
                 }
             }
             if (sd0 < shell + 0.006f && !(S.flow == FlowMode::Radial && grp == 0))
-                dir = safeNorm(dir + flowDir(p, g, grp) * 0.30f);
+                dir = safeNorm(dir + flowDir(p, g, grp) * (0.30f + 0.5f * phFlow));
+            // photographed: neither above its layer of the measured surface
+            if (phq.heightW > 0.0f && sd0 > shell + 0.0015f)
+                dir = safeNorm(dir - g * (0.35f * phq.heightW * glm::smoothstep(0.0015f, 0.012f, sd0 - shell)));
             // loose hair lies against the head contour: once it has left its shell (e.g. after arching over an
             // ear) it turns back toward the head instead of continuing on a tangent into a sideways "wing"
             if (grp == 0 && S.flow != FlowMode::Radial && p.y > H.chinY - 0.02f && sd0 > shell + 0.008f && sd0 < 0.06f) {
@@ -1606,6 +1642,12 @@ private:
             glm::vec3 dir = safeNorm(projT(to, g) * 1.0f + to * 0.15f);
             glm::vec3 q = p + dir * std::min(ds, dist);
             float shell = shellBase + 0.0022f * std::min(1.0f, s / 0.15f);
+            if (ph() && !scalpBraid) {   // loosely gathered hair stands off the head as photographed and closes in on the tie
+                const PhotoHair::Sample ps = photo_.at(p);
+                const float hs = ps.height * (0.25f + 0.75f * std::sqrt(hash11(key ^ 0x77u))) * glm::smoothstep(0.0f, 0.8f * ps.height + 0.006f, s)
+                               * glm::smoothstep(0.0f, 1.5f * ps.height + 0.012f, dist - tr);
+                shell = glm::mix(shell, std::max(hs, shellBase), ps.heightW);
+            }
             // a section entering a scalp braid is lifted and folded in, not laid flat up to the braid edge: the raised
             // entry folds are what make the woven sections visible (flat routing read as a slicked helmet + ridge)
             if (scalpBraid) shell += band.empty() ? (t.raised ? 0.004f : 0.007f) * glm::smoothstep(0.035f, 0.004f, dist)
@@ -1639,7 +1681,7 @@ private:
             if (scalpBraid) {
                 for (int up = 0; up < 6; ++up) {
                     glm::vec3 gs; H.sdf(q, gs);
-                    if (H.scalpDist(q - gs * (shell + 0.0004f), gs, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f) > -0.001f) break;
+                    if (H.scalpDist(q - gs * (shell + 0.0004f), gs, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) > -0.001f) break;
                     q += safeNorm(projT(glm::vec3(0, 1, 0), gs)) * 0.002f;
                     float sd2 = H.sdf(q, gs);
                     if (sd2 < shell) q += gs * (shell - sd2);
@@ -2450,7 +2492,7 @@ private:
                 if (q.z > H.C.z + 0.042f && q.y < frontHairlineY_ && q.y > H.chinY - 0.05f && std::abs(q.x - H.C.x) < foreHalfW) {
                     glm::vec3 gs;
                     float sdSurf = H.sdf(q, gs);
-                    if (sdSurf < 0.014f && H.scalpDist(q - gs * sdSurf, gs, hl, np) < -0.014f) {
+                    if (sdSurf < 0.014f && H.scalpDist(q - gs * sdSurf, gs, hl, np, ph()) < -0.014f) {
                         if (k < 3) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
                         out.resize(k); baseT.resize(k); shadeOut.resize(k);
                         n = k;
@@ -2719,7 +2761,7 @@ private:
         double area = 0.0;
         for (const auto& t : H.bvh.tris) if (t.region == 0) {
             glm::vec3 c = toGlm(t.cent);
-            if (H.scalpDist(c, toGlm(t.fnorm), S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f) > 0 &&
+            if (H.scalpDist(c, toGlm(t.fnorm), S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) > 0 &&
                 glm::dot(toGlm(t.fnorm), glm::normalize(c - H.C)) > 0.15f) area += t.area;
         }
         float r = float(std::sqrt(area / std::max(1, nTarget)) * 0.92);
@@ -2821,7 +2863,7 @@ private:
             if (it != remap.end()) return it->second;
             glm::vec3 p = posOf(vi);
             glm::vec3 n = nrmOf(vi);
-            float sd = H.scalpDist(p, n, hl, np);
+            float sd = H.scalpDist(p, n, hl, np, ph());
             uint32_t id = uint32_t(out.scalpPos.size());
             out.scalpPos.push_back(p + n * 0.00035f);
             out.scalpNrm.push_back(n);
@@ -2832,8 +2874,8 @@ private:
                 glm::vec3 t1 = safeNorm(glm::cross(n, std::abs(n.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)), glm::vec3(1, 0, 0));
                 glm::vec3 t2 = glm::cross(n, t1);
                 const float h = 0.0015f;
-                glm::vec3 gsd = t1 * (H.scalpDist(p + t1 * h, n, hl, np) - H.scalpDist(p - t1 * h, n, hl, np)) +
-                                t2 * (H.scalpDist(p + t2 * h, n, hl, np) - H.scalpDist(p - t2 * h, n, hl, np));
+                glm::vec3 gsd = t1 * (H.scalpDist(p + t1 * h, n, hl, np, ph()) - H.scalpDist(p - t1 * h, n, hl, np, ph())) +
+                                t2 * (H.scalpDist(p + t2 * h, n, hl, np, ph()) - H.scalpDist(p - t2 * h, n, hl, np, ph()));
                 if (glm::length(gsd) > 1e-6f) {
                     glm::vec3 outDir = -glm::normalize(gsd);
                     if (glm::dot(outDir, fl) < 0.0f) outDir = -outDir;
@@ -2860,7 +2902,7 @@ private:
             glm::vec3 fn = toGlm(t.fnorm);
             if (c.y < H.C.y - 0.155f) continue;
             if (glm::dot(fn, glm::normalize(c - H.C)) < 0.05f) continue;
-            float sdC = H.scalpDist(c, fn, hl, np);
+            float sdC = H.scalpDist(c, fn, hl, np, ph());
             if (sdC < -0.026f) continue;
             float emC = H.earMaskDist(c, true);
             coarseTris.push_back({int(t.i0), int(t.i1), int(t.i2)});
@@ -2891,7 +2933,7 @@ private:
             if (cent.y < H.C.y - 0.15f) return;
             glm::vec3 fn = safeNorm(glm::cross(pb - pa, pc - pa), glm::vec3(0, 1, 0));
             if (glm::dot(fn, glm::normalize(cent - H.C)) < 0.1f) return;
-            if (H.scalpDist(cent, fn, hl, np) < -0.016f) return;
+            if (H.scalpDist(cent, fn, hl, np, ph()) < -0.016f) return;
             if (H.onAuricle(pa, 0.0012f) || H.onAuricle(pb, 0.0012f) || H.onAuricle(pc, 0.0012f)) return;
             if (H.earMaskDist(cent, true) < 0.0012f) return;
             out.scalpIdx.push_back(vtx(a));

@@ -290,6 +290,18 @@ if(CC_BUILD_TESTS)
     add_test(NAME render_features COMMAND render_features_test)
     set_tests_properties(render_features PROPERTIES LABELS "unit" TIMEOUT 120)
 
+    # photographed hair map: decoding, sampling, strength, saved with the style
+    add_executable(photo_hair_test "${CC_ROOT}/tests/native/photo_hair_test.cpp")
+    target_include_directories(photo_hair_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(photo_hair_test PRIVATE cc::glm)
+    target_compile_options(photo_hair_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(photo_hair_test)
+    if(MINGW)
+        target_link_options(photo_hair_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME photo_hair COMMAND photo_hair_test)
+    set_tests_properties(photo_hair PROPERTIES LABELS "unit")
+
     # groom expression language: grammar, functions, context variables, determinism, errors, limits
     add_executable(groom_expr_test "${CC_ROOT}/tests/native/groom_expr_test.cpp")
     target_include_directories(groom_expr_test PRIVATE "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")

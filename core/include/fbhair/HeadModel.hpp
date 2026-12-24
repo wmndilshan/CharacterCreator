@@ -4,6 +4,7 @@
 // FaceBuilder Final Production — head geometry, anatomical hairline, and 64^3 union SDF volume
 // for grooming, real-time physics, and 100% rendered-strand GPU/CPU collision safety.
 
+#include "PhotoHair.hpp"
 #include "HairProductionEngine.hpp" // v5h7::TriBVH, HeadAnatomy, hairlineSignedDist, SDF cache
 
 #include <glm/glm.hpp>
@@ -583,7 +584,8 @@ public:
     }
 
     // Anatomical hairline signed distance, adjustable by the style.
-    float scalpDist(const glm::vec3& p, const glm::vec3& n, float hairlineOffsetM, float napeOffsetM) const {
+    // photo: the hairline seen in photographs, where they saw one; the style's offsets still move it.
+    float scalpDist(const glm::vec3& p, const glm::vec3& n, float hairlineOffsetM, float napeOffsetM, const PhotoHair* photo = nullptr) const {
         float front = glm::smoothstep(C.z - 0.01f, C.z + 0.045f, p.z);
         float nape = (1.0f - glm::smoothstep(C.z - 0.03f, C.z + 0.0f, p.z)) * (1.0f - glm::smoothstep(C.y - 0.06f, C.y - 0.02f, p.y));
         glm::vec3 q = p - glm::vec3(0, hairlineOffsetM * front + napeOffsetM * nape, 0);
@@ -592,6 +594,10 @@ public:
         // drew the dark scalp base inside the concha.
         if (onAuricle(p)) return -0.01f;
         float d = float(v5h7::hairlineSignedDist(toV(q), toV(n), anat, false));
+        if (photo) {
+            const PhotoHair::Sample s = photo->at(p);
+            d = glm::mix(d, s.hairline - hairlineOffsetM * front - napeOffsetM * nape, s.hairlineW);
+        }
         // bare skin margin (4 mm) around the auricle root, so no root sits on the ear's edge
         float em = earMaskDist(p, true); // side projection at any depth: the face narrows in front of the ear
         if (em > 0.5f) return d;
@@ -630,7 +636,7 @@ public:
 
     // Area-weighted samples of the skin surface (region == 0, excluding Material_EarSkin region == 1) inside the hairline.
     std::vector<ScalpPoint> sampleScalp(int count, float hairlineOffsetM, float napeOffsetM, float minInsideM,
-                                        std::mt19937& rng, float occipitalBoost = 1.0f) const {
+                                        std::mt19937& rng, float occipitalBoost = 1.0f, const PhotoHair* photo = nullptr) const {
         std::vector<int> tri;
         std::vector<double> cdf;
         double acc = 0;
@@ -639,7 +645,7 @@ public:
             if (t.region != 0 || t.area < 1e-11) continue;
             glm::vec3 c = toGlm(t.cent);
             if (c.y < C.y - 0.155f) continue;
-            if (scalpDist(c, toGlm(t.fnorm), hairlineOffsetM, napeOffsetM) < -0.01f) continue;
+            if (scalpDist(c, toGlm(t.fnorm), hairlineOffsetM, napeOffsetM, photo) < -0.01f) continue;
             if (glm::dot(toGlm(t.fnorm), glm::normalize(c - C)) < 0.15f) continue;
             double w = t.area;
             // Boost posterior/nape & supra-auricular temple density for lush rear & side coverage
@@ -661,7 +667,7 @@ public:
             double w0 = 1 - r1, w1 = r1 * (1 - r2), w2 = r1 * r2;
             glm::vec3 p = toGlm(t.a * w0 + t.b * w1 + t.c * w2);
             glm::vec3 n = glm::normalize(toGlm(bvh.vnorm[t.i0] * w0 + bvh.vnorm[t.i1] * w1 + bvh.vnorm[t.i2] * w2));
-            float sd = scalpDist(p, n, hairlineOffsetM, napeOffsetM);
+            float sd = scalpDist(p, n, hairlineOffsetM, napeOffsetM, photo);
             if (sd < minInsideM) continue;
             out.push_back({p, n, sd});
         }

@@ -101,6 +101,10 @@ struct StyleSpec {
     float tipLighten = 0.10f;
     float gray = 0.0f;
 
+    // Hair measured on the person's photographs (PhotoHair.hpp); empty = none
+    std::string photoHair;
+    float photoHairStrength = 1.0f; // 0 = the parametric style alone .. 1 = as photographed
+
     std::vector<TieSpec> ties;
 };
 
@@ -156,7 +160,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TieRegion, {{TieRegion::All, "all"}, {TieRegion::To
     X(taper) X(taperHeightDeg) X(sideVolume) X(crownVolume) X(shortCurlDamping) \
     X(curlPattern) X(curlRadiusScale) X(curlIrregularity) X(curlOnset) X(clumping) X(clumpSizeMm) X(frizz) X(flyaways) \
     X(eumelanin) X(pheomelanin) X(pigmentVariation) X(highlightFraction) X(highlightEumelanin) \
-    X(highlightPheomelanin) X(tipLighten) X(gray)
+    X(highlightPheomelanin) X(tipLighten) X(gray) X(photoHair) X(photoHairStrength)
 
 #define FBH_TO_J(f) j[#f] = v.f;
 #define FBH_FROM_J(f) if (j.contains(#f)) j.at(#f).get_to(v.f);

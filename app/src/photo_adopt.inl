@@ -26,7 +26,9 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
     if (jm.contains("hair_photo") && jm["hair_photo"].is_object() && jm["hair_photo"].contains("init") && jm["hair_photo"]["init"].is_object())
         init = &jm["hair_photo"]["init"];
     const std::string cls = init ? init->value("class", std::string()) : std::string();
-    if (!hint.empty() && (!init || cls == "long")) {
+    // A hair map measured on the photographs (pipeline/photo_hair.py) already knows about ties and beats the hint.
+    const bool measured = init && init->contains("fields") && (*init)["fields"].is_object() && (*init)["fields"].contains("photoHair");
+    if (!hint.empty() && !measured && (!init || cls == "long")) {
         gFBH->applyPreset(hint);
     } else if (init) {
         const std::string base = init->value("base_style", std::string());
@@ -34,7 +36,7 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
         if (init->contains("fields") && (*init)["fields"].is_object()) {
             nlohmann::json spec = gFBH->spec;
             for (const auto& [k, v] : (*init)["fields"].items())
-                if (v.is_number() && spec.contains(k)) spec[k] = v;
+                if (spec.contains(k) && (v.is_number() ? spec[k].is_number() : v.type() == spec[k].type())) spec[k] = v;
             gFBH->spec = spec.get<fbh::StyleSpec>();
         }
     }

@@ -167,6 +167,7 @@
                       {"atlasOverride", gResearch.skinAtlasOverride}};
         if (gFBH) {
             nlohmann::json hs = gFBH->spec;
+            hs["photoHair"] = gFBH->spec.photoHair.empty() ? "" : "measured";   // ~40 kB of map text nobody reads here
             st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
                           {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"},
                           {"visible", istate.showHair},
