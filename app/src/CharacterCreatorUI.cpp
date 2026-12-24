@@ -814,7 +814,7 @@ static bool studioTabBtn(const char* label, bool active, ImVec2 sz, ImFont* font
 // set right before drawing a card: paints its picture while it has no texture (a drawing of the item instead of the
 // first letters of its name); consumed and cleared by studioAssetCard
 static std::function<void(ImDrawList*, ImVec2, float)> gCardPainter;
-static void paintHairPresetCard(ImDrawList* d, ImVec2 o, float s, const char* presetId);   // hair_ui.inl
+static void paintIconCard(ImDrawList* d, ImVec2 o, float s, const char* name);   // hair_ui.inl
 
 static bool studioAssetCard(int id, GLuint tex, const char* title, const char* subtitle,
                             bool selected, float cardW, glm::vec3 fallbackTint = glm::vec3(0.24f, 0.28f, 0.36f)) {
@@ -857,8 +857,9 @@ static bool studioAssetCard(int id, GLuint tex, const char* title, const char* s
     ImVec2 textMax(p.x + cardW - 4.0f, p.y + cardH - 3.0f);
     dl->PushClipRect(textMin, textMax, true);
     ImVec2 ts = ImGui::CalcTextSize(title);
-    float tx = (ts.x < cardW - 8.0f) ? (p.x + (cardW - ts.x) * 0.5f) : (p.x + 5.0f);
-    dl->AddText(ImVec2(tx, textMin.y), selected ? kU32Accent : kU32TextPrimary, title);
+    const float tk = std::clamp((cardW - 8.0f) / std::max(1.0f, ts.x), 0.8f, 1.0f);   // long names shrink a little before they clip
+    const float tx = p.x + std::max(4.0f, (cardW - ts.x * tk) * 0.5f);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * tk, ImVec2(tx, textMin.y + ts.y * (1.0f - tk) * 0.5f), selected ? kU32Accent : kU32TextPrimary, title);
     dl->PopClipRect();
 
     if (!gDragCardPayload.empty() && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
@@ -2254,7 +2255,11 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                         bool any = false, st = false;
                         for (const auto& h : kHairCatalog)
                             if ((ui.hairCategory == 0 || h.category == ui.hairCategory) && !previewTexOf(ctx, std::string("hair/") + h.id + "/primary", false, &st)) { any = true; break; }
-                        if (any) ImGui::TextColored(kColTextDisabled, "Drawings show each style; render to see them on this character");
+                        if (any) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, kColTextDisabled);
+                            ImGui::TextWrapped("Render to see the styles on this character");
+                            ImGui::PopStyleColor();
+                        }
                     }
                 }
                 for (size_t i = 0; i < kHairCatalog.size(); ++i) {
@@ -2267,7 +2272,7 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     // no stock thumbnail: those were rendered on a scanned subject, not on this character
                     bool sel = ctx.studio && (ctx.studio->spec.name == h.id);
                     const std::string hs = std::string("hair/") + h.id + "/";
-                    gCardPainter = [hid = h.id](ImDrawList* d, ImVec2 o, float s) { paintHairPresetCard(d, o, s, hid); };
+                    gCardPainter = [hid = h.id](ImDrawList* d, ImVec2 o, float s) { paintIconCard(d, o, s, hid); };
                     if (previewCard(ctx, 200 + int(i), hs + "primary", 0, h.label, "Rendered on this character (front / side / rear below)", sel, cardW,
                                     false, {hs + "front", hs + "side", hs + "rear"}, nullptr, ctx.previewHairBatch)) {
                         ui.compareOriginal = false;
@@ -2332,11 +2337,9 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     nextSlot();
                     gDragCardPayload = std::string("builtin:brow:") + std::to_string(i);
                     gDragCardHint = std::string("Apply to Character (") + kBrowNames[i] + ")";
-                    char rpath[64];
-                    std::snprintf(rpath, sizeof(rpath), "brows/brow_%zu.png", i);
-                    GLuint tex = gThumbCache.loadRel(ui.thumbsDir, rpath);
+                    gCardPainter = [i](ImDrawList* d, ImVec2 o, float s) { paintIconCard(d, o, s, ("brow_" + std::to_string(i)).c_str()); };
                     bool sel = ctx.brow && (ctx.brow->preset == int(i));
-                    if (studioAssetCard(500 + int(i), tex, kBrowNames[i], "Click or drag onto 3D viewport to fit", sel, cardW)) {
+                    if (studioAssetCard(500 + int(i), 0, kBrowNames[i], "Click or drag onto 3D viewport to fit", sel, cardW)) {
                         if (ctx.brow) {
                             ctx.brow->enabled = true;
                             ctx.brow->preset = int(i);
