@@ -2572,6 +2572,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             print(f"Warning: full-face skin failed, central skin kept ({skin_report['error']})", file=sys.stderr)
     if (out_dir / "beard_coverage.png").exists() and fh_meta.get("detected"):
         fh_meta["beard_coverage_png"] = str((out_dir / "beard_coverage.png").resolve())
+    shaved = {}
+    if skin_report["mode"] == "full" and fh_meta.get("detected"):      # the skin under the beard, for another beard or none
+        import photo_beard
+        shaved = photo_beard.build(out_dir)
     fh_meta["skin_provenance_png"] = str((out_dir / "skin_provenance.png").resolve())
 
     tq_parses = []
@@ -2629,6 +2633,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "head_obj": str(head_obj),
         "rig_json": str(rig_json),
         "skin_png": str(skin_png),
+        **shaved,
         "eye_png": str(eye_png) if eye_ok else "",
         "front_photo": str(front_path.resolve()),
         "img_width": int(W_img),
