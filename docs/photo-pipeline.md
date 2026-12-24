@@ -25,7 +25,9 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | 2. FLAME fit | shape + expression + jaw opening + camera fitted to the front view; the expression-only delta is saved for the native `PhotoMatchFLAME` preset while `head.obj` stays neutral | `photo_to_character.py` |
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth; a quality gate drops profiles no camera can explain and reverts a fit that degrades the front or moves the face too far (see [Side profiles](#side-profiles-quality-gate)) | `photo_to_character.py` (`build_side_targets`), `profile_gate.py` |
 | 2d. Extra views (`--aux-view`, experimental) | extra photos of the same person (three-quarters, a second front) fitted as perspective cameras on the shared identity, with per-view expression and visibility; gated, else ignored | `aux_views.py`, `photo_to_character.py` (`fit_aux_stage`) |
-| 3. Skin bake | photo projected into the FLAME UVs; eyes, mouth and brows excluded; frequency-separated delighting; multi-scale fill; atlas-resolution detail | `photo_to_character.py` |
+| 2f. Skin stereo | with one half-turned photo from each side, the skin detail the photos share measures the face shape ([below](#face-shape-from-skin-detail)); gated, else the stages above stand | `photo_stereo.py`, `photo_refine.py` |
+| 2g. Eyelids | the neutral head's eyelids are turned about the eyeball until the opening matches the front photo (at most 3 mm per lid; shut eyes are ignored); recorded as `eyelid_opening` | `photo_refine.py` (`fit_lids`) |
+| 3. Skin | every usable photo is projected onto the head and blended into one full-face skin map ([below](#full-face-skin)); if that fails, the older central-face bake stands | `photo_skin.py`, `photo_refine.py`, `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
 | 5. Real ears (`--ears real`) | AE-SSM real-scan auricles replace FLAME's ears; optional external code | `real_ears.py` |
 | 6. Scan detail (`--scan-detail on`) | scanned base head wrapped onto the subject; its fine colour detail, normal, roughness and specular baked into the FLAME UVs | `scan_wrap.py`, `scan_detail_bake.py` |
@@ -35,6 +37,49 @@ Outputs in `--out`: `head.obj`, `head.mtl`, `rig.json`, `skin.png`, `skin_normal
 what each optional stage did. `rig.json` also contains `photo_flame_expression`; select `PhotoMatchFLAME` in the editor,
 or use `face.expression name=photo_flame intensity=1`, to evaluate the photographed expression without changing the
 neutral identity.
+
+## Face shape from skin detail
+
+The learned identity prior guesses a shape from what a person looks like. Two photos from different directions hold
+more: pores, freckles and creases visible in both can be triangulated. `pipeline/photo_stereo.py` warps one photo onto
+the other through the current head, measures the remaining motion, and solves the cameras, focal lengths, a small
+expression per photo and the shared identity together, five times. It needs no calibration.
+
+**What to photograph:** the front, and the face turned about 45° to each side, with the same expression, light and
+camera. Put the two turned photos in the Left and Right slots (or pass them with `--aux-view`).
+
+The result is used only if all of these hold; otherwise the build continues without it, and `photo_stereo.reason` in
+`character_meta.json` and the photo dialog say why:
+- there is a turned photo from each side;
+- matched skin points agree between the photos (median reprojection ≤ 0.20 px at working size). A changed expression fails here;
+- at least 45 % of the shared skin could be matched;
+- the solved expression and identity are plausible.
+
+`CC_PHOTO_STEREO=off` disables the stage. It adds about 35–55 s.
+
+## Full-face skin
+
+`pipeline/photo_skin.py` builds `skin.png` from every photo with a trusted camera: visibility test, a small landmark
+warp for eyelids and lips, a face parse that leaves out hair, clothes, eyeballs and teeth, removal of the broad shading,
+colour matching to the front photo, and blending per detail size. Skin no photo saw continues the person's own tone.
+Brows, make-up and short stubble are part of this map, so the editor starts with its brow strands hidden and draws
+beard strands only above 35 % coverage. Both can be switched on by hand. The model's ears are not the person's, so ears take the photographed tone only.
+
+A colour cast is removed only when it is certain: no human skin reflects less red than 1.35 times green or more blue than
+0.82 times green, so a skin tone outside that range gets the smallest channel gain that reaches it
+(`photo_skin.cast_gain` in `character_meta.json`). Tones inside the range are not touched.
+
+**Hair without a side photo.** The style is chosen from the front and 45° photos: hair below the ears in every photo is
+loose, in one photo only it is a tail. If no hair shows below the ears, short and tied-up hair look the same; a measured
+moustache or chin beard, or `--gender male`, then gives the short style, otherwise the tied one. That guess is marked
+`"certain": false` in `hair_photo.init.evidence`. Set the style by hand if it is wrong.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `CC_PHOTO_SKIN` | `full` | `legacy` keeps the central-face bake from before phase 13 |
+| `CC_PHOTO_SKIN_SIZE` | `1536` | atlas size in px; 1536 peaks at about 2 GB for the whole build, 2048 needs more than 2.6 GB |
+
+Measurements and limits: [research/likeness-phase13.md](research/likeness-phase13.md).
 
 ## Identity accuracy controls
 
