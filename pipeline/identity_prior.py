@@ -134,6 +134,12 @@ def detect_portrait(img: np.ndarray):
     return (box - d, score, kps - d), True
 
 
+def _mappable(path) -> bool:
+    """torch maps only its zip format; the older one is read whole"""
+    import zipfile
+    return zipfile.is_zipfile(path)
+
+
 class Mica:
     """MICA's two networks, loaded once: ArcFace crop -> raw 512-D embedding, unit embedding -> 300 shape coefficients"""
 
@@ -149,7 +155,7 @@ class Mica:
         sys.path.insert(0, str(MICA_SRC))
         from models.arcface import Arcface
         from models.generator import MappingNetwork
-        ck = torch.load(MICA_WEIGHTS, map_location="cpu", weights_only=False)
+        ck = torch.load(MICA_WEIGHTS, map_location="cpu", weights_only=False, mmap=_mappable(MICA_WEIGHTS))   # 500 MB, half of it unused here
         self.torch = torch
         self.arc = Arcface().eval()
         self.arc.load_state_dict(ck["arcface"])
@@ -161,6 +167,7 @@ class Mica:
                 w[w.abs() < tiny] = 0.0
         self.mapping = MappingNetwork(512, 300, 300, hidden=3).eval()
         self.mapping.load_state_dict({k[len("regressor."):]: v for k, v in ck["flameModel"].items() if k.startswith("regressor.")})
+        del ck
 
     def embed(self, crop112: np.ndarray):
         blob = cv2.dnn.blobFromImages([crop112], 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
