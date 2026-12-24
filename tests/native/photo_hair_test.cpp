@@ -52,6 +52,27 @@ int main() {
     CHECK(!PhotoHair::decode("ccph1:" + std::string(text.size() - 6, '!'), 1.0f).valid());
     CHECK(!PhotoHair::decode(text.substr(0, text.size() / 2), 1.0f).valid());
 
+    // colour map and outline table
+    std::vector<uint8_t> more = raw;
+    more.insert(more.end(), PhotoHair::kTint * cells, 192);                    // twice the style's absorption
+    std::string tinted = encode(more);
+    tinted.replace(0, 6, "ccph2:");
+    const PhotoHair t2 = PhotoHair::decode(tinted, 1.0f);
+    CHECK(t2.valid() && std::abs(t2.tint(h.centre + glm::vec3(0, 0, 0.1f)).g - 2.0f) < 1e-4f);
+    CHECK(h.tint(h.centre + glm::vec3(0, 0, 0.1f)) == glm::vec3(1.0f));
+    CHECK(!t2.outline(t2.centre).x && !t2.outline(t2.centre).none);
+    for (int side = 0; side < PhotoHair::kSide; ++side)                        // 60 mm to each side, down to 14 cm below the centre
+        for (int i = 0; i < PhotoHair::kRow; ++i) more.push_back(i > 20 ? 1 : side == 3 ? 0 : side == 1 ? 168 : 88);
+    std::string outlined = encode(more);
+    outlined.replace(0, 6, "ccph3:");
+    const PhotoHair t3 = PhotoHair::decode(outlined, 1.0f);
+    CHECK(t3.valid());
+    const auto o = t3.outline(t3.centre - glm::vec3(0, 0.05f, 0));
+    CHECK(o.x && o.back && !o.front && !o.none && std::abs(o.lo + 0.060f) < 1e-5f && std::abs(o.hi - 0.060f) < 1e-5f);
+    CHECK(t3.outline(t3.centre - glm::vec3(0, 0.17f, 0)).none && !t3.outline(t3.centre - glm::vec3(0, 0.17f, 0)).x);
+    CHECK(!t3.outline(t3.centre + glm::vec3(0, 0.08f, 0)).x);                  // above the table
+    CHECK(!PhotoHair::decode("ccph3:" + tinted.substr(6), 1.0f).valid());
+
     fbh::StyleSpec a;
     a.photoHair = text;
     a.photoHairStrength = 0.7f;

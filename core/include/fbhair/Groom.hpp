@@ -256,6 +256,7 @@ inline void transportFrames(const std::vector<glm::vec3>& p, const glm::vec3& n0
 class Groomer {
 public:
     Groomer(const HeadModel& head, const StyleSpec& spec, const GroomSettings& gs) : H(head), S(spec), G(gs), photo_(PhotoHair::decode(spec.photoHair, spec.photoHairStrength)) {
+        if (ph()) findPhotoFront();
         // diagnostics (style tuning): override spec fields without rebuilding presets
         if (const char* e = std::getenv("FBH_CURL_ONSET")) S.curlOnset = float(std::atof(e));
         if (const char* e = std::getenv("FBH_HAIRLINE_MM")) S.hairlineOffsetMm = float(std::atof(e));
@@ -304,6 +305,7 @@ public:
         // a fringe is cut from a small, dense section: scale extra follicles inversely with bangsWispy so wispy/pixie fringes stay airy!
         if (S.bangsLengthCm > 0.1f) {
             float extraMult = 0.34f * std::max(0.18f, 1.0f - 0.85f * glm::clamp(S.bangsWispy, 0.0f, 1.0f));
+            if (ph() && S.lengthTopCm > 9.0f) extraMult *= 2.0f;     // a photographed full fringe covers the forehead
             auto extra = H.sampleScalp(int(float(nStrands) * extraMult), S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, 0.0f, rng, occBoost, ph());
             int added = 0;
             for (auto& r : extra) if (isBang(r) && u01(rng) < 1.0f - 0.72f * S.bangsWispy) { fol.push_back(r); added++; }
@@ -400,11 +402,12 @@ public:
         // ---------------- grow all base curves (centre lines) in parallel
         std::vector<std::vector<glm::vec3>> base(nF);
         std::vector<std::vector<float>> baseCrest(nF);   // P9 X66: woven braid / bun coil occlusion per base point
-        std::vector<float> lenEff(nF);
+        std::vector<float> lenEff(nF), bareRun(nF, 0.0f);
         #pragma omp parallel for schedule(dynamic, 64)
         for (int i = 0; i < (int)nF; ++i) {
-            base[i] = grow(fol[i], grp[i], uint32_t(i) * 2654435761u + G.seed, false, &baseCrest[i]);
+            base[i] = grow(fol[i], grp[i], uint32_t(i) * 2654435761u + G.seed, false, &baseCrest[i], &bareRun[i]);
         }
+        if (ph()) followNeighbours(base, bareRun, fol, grp);
         // Only regularize outer silhouette when loose hair genuinely drapes OVER the ears (!coversEarsOff_);
         // running this on tucked bobs (coversEarsOff_ == true) propagated temple/ear radius behind the ears into lateral puffs!
         if (!coversEarsOff_ && S.curlPattern < 2.5f) regularizeSilhouette(base, grp);
@@ -773,6 +776,7 @@ public:
             // highlights are balayage-like: dark roots, pigment shifting toward the highlight along the lengths
             float hiW = (hiSel < S.highlightFraction) ? 0.75f + 0.25f * hash11(seedKey ^ 0x3cu) : 0.0f;
             out.strandHighlight.push_back(hiW);
+            if (ph() && grp[it.src] < 2 && !P.empty()) sig *= photo_.tint(P[P.size() * (S.lengthTopCm > 9.0f ? 6 : 3) / 10]);     // photographed colour where the strand shows
             if (hash11(seedKey ^ 0x99u) < S.gray) sig *= 0.03f;
             out.strandSigma.push_back(sig);
             float L = polyLength(P);
@@ -931,6 +935,15 @@ private:
     const HeadModel& H;
     StyleSpec S;
     GroomSettings G;
+    float phFront_[2] = {1.6f, 1.6f};                // photographed long hair: azimuth (rad) of its front edge beside the neck, +x / -x side
+    void findPhotoFront() {
+        for (int sd = 0; sd < 2; ++sd)
+            for (int k = 30; k <= 120; k += 3) {
+                const float a = glm::radians(float(k)), e = glm::radians(-42.0f);
+                const PhotoHair::Sample q = photo_.at(photo_.centre + glm::vec3((sd ? -1.0f : 1.0f) * std::sin(a) * std::cos(e), std::sin(e), std::cos(a) * std::cos(e)));
+                if (q.density > 0.5f && q.heightW > 0.3f && q.height > 0.004f) { phFront_[sd] = a - 0.08f; break; }
+            }
+    }
     PhotoHair photo_;                                // decoded StyleSpec::photoHair (invalid = none)
     const PhotoHair* ph() const { return photo_.valid() ? &photo_ : nullptr; }
 
@@ -1315,8 +1328,35 @@ private:
         return t;
     }
 
+    // photographed hair: a strand that still ran across skin the photos show bare (over an ear, down a cheek) takes the
+    // course of the nearest root's strand that did not
+    void followNeighbours(std::vector<std::vector<glm::vec3>>& base, const std::vector<float>& bareRun, const std::vector<ScalpPoint>& fol,
+                          const std::vector<int>& grp) const {
+        const float most = 0.008f;
+        #pragma omp parallel for schedule(dynamic, 16)
+        for (int i = 0; i < int(base.size()); ++i) {
+            if (grp[i] != 0 || bareRun[i] <= most) continue;
+            int j = -1;
+            float best = 0.05f * 0.05f;
+            for (size_t k = 0; k < base.size(); ++k) {
+                if (grp[k] != 0 || bareRun[k] > most) continue;
+                const glm::vec3 d = fol[k].p - fol[i].p;
+                if (const float d2 = glm::dot(d, d); d2 < best && base[k].size() > 4) { best = d2; j = int(k); }
+            }
+            if (j < 0) continue;
+            const glm::vec3 off = base[i][0] - base[j][0];
+            std::vector<glm::vec3> p = base[j];                  // read only: good strands are never rewritten
+            float s = 0.0f;
+            for (size_t k = 0; k < p.size(); ++k) {
+                if (k) s += glm::length(base[j][k] - base[j][k - 1]);
+                p[k] += off * std::max(0.15f, 1.0f - s / 0.05f);
+            }
+            base[i].swap(p);
+        }
+    }
+
     // ---- growth of an un-curled centre line
-    std::vector<glm::vec3> grow(const ScalpPoint& f, int grp, uint32_t key, bool, std::vector<float>* crest = nullptr) const {
+    std::vector<glm::vec3> grow(const ScalpPoint& f, int grp, uint32_t key, bool, std::vector<float>* crest = nullptr, float* bareRun = nullptr) const {
         if (grp >= 2) return growTied(f, grp - 2, key, crest);
         std::vector<glm::vec3> pts;
         float jitter = 1.0f + S.lengthJitter * (hash11(key ^ 0x1u) * 2.0f - 1.0f);
@@ -1329,7 +1369,10 @@ private:
         float lift = glm::clamp(S.rootLift, 0.0f, 1.0f);
         // photographed hair: this strand's place in the layer between the scalp and the measured outer surface, and how
         // firmly it keeps the photographed combing direction instead of falling
-        const PhotoHair::Sample phs = ph() && grp == 0 ? photo_.at(f.p) : PhotoHair::Sample{};
+        // a full fringe has its measured volume and ends where the photos show the forehead bare, wherever it is swept to
+        const bool phBang = ph() && grp == 1 && S.lengthTopCm > 9.0f && photo_.at(f.p).heightW > 0.5f && photo_.at(f.p).height > 0.006f;
+        if (phBang) L = std::max(L, 0.12f * jitter * curlShrink());
+        const PhotoHair::Sample phs = ph() && (grp == 0 || phBang) ? photo_.at(f.p) : PhotoHair::Sample{};
         const float phLayer = 0.15f + 0.85f * std::sqrt(hash11(key ^ 0x77u));
         const float phShort = 1.0f - glm::smoothstep(0.08f, 0.20f, L);
         if (phs.heightW > 0.0f) lift = glm::mix(lift, glm::clamp(1.3f * phs.height / std::max(L, 0.004f), 0.0f, 1.0f), phs.heightW);
@@ -1358,6 +1401,9 @@ private:
         }
         float yCut = H.chinY + S.cutHeightCm * 0.01f + (hash11(key ^ 0x4u) - 0.5f) * 0.006f;
         float hairlineY = H.C.y + 0.06f;
+        float phBare = 0.0f;                             // how far it ran across skin the photos show bare
+        float phLand = -1.0f;                            // and how far out it came to rest on the shoulder
+        float phEntry = -1.0f;                           // photographed long hair: azimuth at which the strand passes below the ears
         while (s < L) {
             // relax toward gravity, keep combing along the flow while hugging the scalp
             glm::vec3 g;
@@ -1367,21 +1413,48 @@ private:
             if (S.flow == FlowMode::Radial && grp == 0) relax *= 0.25f;
             PhotoHair::Sample phq;
             float phFlow = 0.0f;
-            if (ph() && grp == 0) {
-                phq = photo_.at(p);
+            if (ph() && (grp == 0 || phBang)) {
+                phq = photo_.at(p - g * glm::clamp(sd0, 0.0f, 0.12f));     // the scalp or neck below the strand: hair hangs well clear of it
                 phFlow = glm::clamp(glm::length(phq.flow), 0.0f, 1.0f);
                 // skin the photos show bare: a strand lying across it ends (a fringe covers it and counts as hair there)
-                if (phq.hairlineW > 0.5f && phq.hairline < -0.005f && sd0 < 0.014f && p.y > H.chinY + 0.05f && s > 0.004f) break;
-                relax *= 1.0f - 0.85f * phFlow * phShort;
+                if (!phBang && phq.hairlineW > 0.5f && phq.hairline < -0.005f && sd0 < 0.014f && p.y > H.chinY + 0.05f && s > 0.004f) break;
+                // below the photographed hem no hair hangs (hair longer than the photos show has none)
+                if ((S.cutEnabled || L < 0.16f) && phq.density < 0.30f + 0.40f * hash11(key ^ 0x78u) && s > 0.02f && p.y < H.C.y + 0.03f) break;
+                relax *= 1.0f - phFlow * glm::mix(0.55f * phq.heightW * glm::smoothstep(H.C.y - 0.09f, H.C.y - 0.01f, p.y), 0.85f, phShort);
             }
             dir = safeNorm(dir + (grav - dir) * relax);
+            // long hair spreads over the width it has in the photos: from the frontmost place beside the neck where hair is
+            // seen round to the nape, strands keeping their order. Left to gravity all of it slid behind the neck
+            // below the chin the map measures from the shoulders: hair falls straight from the width it has there
+            const float phLow = glm::smoothstep(H.chinY + 0.045f, H.chinY + 0.005f, p.y);
+            const float phHang = grp == 0 && phq.heightW > 0.3f && L > 0.16f ? phq.heightW * glm::smoothstep(H.C.y - 0.005f, H.C.y - 0.05f, p.y) : 0.0f;
+            if (phHang > 0.0f) {
+                const int sd = p.x >= H.C.x ? 0 : 1;
+                const float a = std::abs(std::atan2(p.x - H.C.x, p.z - H.C.z)), a0 = phFront_[sd];
+                if (phEntry < 0.0f) phEntry = a;
+                const float want = glm::mix(a0, 1.02f * kPi, glm::clamp((phEntry - 1.75f) / (kPi - 1.75f), 0.0f, 1.0f));
+                const glm::vec3 aft = glm::vec3(std::cos(a) * (sd ? -1.0f : 1.0f), 0.0f, -std::sin(a));   // toward the nape
+                dir = safeNorm(dir + aft * (0.45f * phHang * (1.0f - phLow) * glm::clamp((want - a) / 0.5f, -1.0f, 1.0f)));
+            }
+            // combed around what the photos show bare (ear, temple, neck), not across it
+            if (ph() && grp == 0 && S.lengthTopCm > 9.0f && s > 0.004f) {
+                const float open = photo_.at(p + dir * 0.018f - g * glm::clamp(sd0, 0.0f, 0.12f)).density;
+                if (phq.density < 0.3f && s > 0.015f && p.y > H.chinY + 0.02f) phBare += ds;
+                if (open < 0.8f) {
+                    const float sx = p.x >= H.C.x ? 1.0f : -1.0f;
+                    const glm::vec3 r = safeNorm(glm::vec3(p.x - H.C.x, 0.0f, p.z - H.C.z), glm::vec3(sx, 0, 0));
+                    const glm::vec3 aft(sx * r.z, 0.0f, -sx * r.x);
+                    dir = safeNorm(dir + (aft + glm::vec3(0, 0.25f, 0)) * (1.6f * (1.0f - open / 0.8f)));
+                }
+            }
             float shell = 0.0006f + volK * (lift * 0.004f * glm::smoothstep(0.0f, 0.03f, s) + bulkK * std::min(s, 0.18f)) + ampK * amp * 0.8f;
             if (phq.heightW > 0.0f) {
                 // rises over about its own height; the volume sliders keep their meaning (1 = as photographed)
                 const float hs = 0.0006f + phq.height * volK * phLayer * glm::smoothstep(0.0f, 0.8f * phq.height * volK + 0.004f, s);
                 shell = glm::mix(shell, hs, phq.heightW);
             }
-            if (grp == 1) {
+            if (phLow > 0.0f && phEntry >= 0.0f) shell = glm::mix(shell, std::min(shell, std::max(0.0025f, sd0)), phLow);
+            if (grp == 1 && !phBang) {
                 // 3-tier feathered fringe volume + gentle inward brow bevel (eliminates flat ruler visor & barcode needles!)
                 float depthLayer = glm::clamp(f.scalpDist / 0.036f, 0.0f, 1.0f);
                 shell = 0.0007f + (0.0014f + 0.0024f * depthLayer) * glm::smoothstep(0.0f, 0.024f, s);
@@ -1419,9 +1492,9 @@ private:
                 }
             }
             if (sd0 < shell + 0.006f && !(S.flow == FlowMode::Radial && grp == 0))
-                dir = safeNorm(dir + flowDir(p, g, grp) * (0.30f + 0.5f * phFlow));
+                dir = safeNorm(dir + flowDir(p, g, grp) * ((0.30f + 0.5f * phFlow) * (1.0f - (phEntry >= 0.0f ? std::max(0.9f * phHang, phLow) : 0.0f))));
             // photographed: neither above its layer of the measured surface
-            if (phq.heightW > 0.0f && sd0 > shell + 0.0015f)
+            if (phq.heightW > 0.0f && sd0 > shell + 0.0015f && phLow < 0.5f)
                 dir = safeNorm(dir - g * (0.35f * phq.heightW * glm::smoothstep(0.0015f, 0.012f, sd0 - shell)));
             // loose hair lies against the head contour: once it has left its shell (e.g. after arching over an
             // ear) it turns back toward the head instead of continuing on a tangent into a sideways "wing"
@@ -1447,19 +1520,44 @@ private:
                 dir = safeNorm(dir + toNeck * (0.34f * bevel));
             }
             glm::vec3 q = p + dir * ds;
+            bool behind = false;                                         // seen from the side, no hair lies in front of the shoulder here
+            if (grp == 0 && ph() && p.y < photo_.centre.y + 0.06f) {     // hanging hair stays inside the photographed outline, layer by layer
+                const PhotoHair::Outline o = photo_.outline(q);
+                if (o.none && s > 0.02f && hash11(key ^ 0x7bu) < 0.6f) break;
+                const float in = 0.020f * (1.0f - phLayer), most = 0.7f * ds;
+                if (o.x) {
+                    const float x = q.x - photo_.centre.x, c = glm::clamp(x, std::min(o.lo + in, 0.0f), std::max(o.hi - in, 0.0f));
+                    q.x += glm::clamp(c - x, -most, most);
+                    // and the hair at the sides fills it: the outer layers spread to where the photos show the edge
+                    const float lat = std::abs(x) / std::max(0.02f, std::hypot(x, q.z - photo_.centre.z));
+                    const float out = glm::smoothstep(0.45f, 0.75f, lat) * glm::smoothstep(0.45f, 0.75f, phLayer) * glm::smoothstep(photo_.centre.y + 0.01f, photo_.centre.y - 0.03f, p.y);
+                    if (out > 0.0f && sd0 > 0.004f) q.x += out * glm::clamp((x > 0.0f ? o.hi - in : o.lo + in) - q.x + photo_.centre.x, -0.6f * ds, 0.6f * ds);
+                }
+                if (o.front && p.y < photo_.centre.y - 0.04f) {
+                    behind = o.zhi < 0.035f;
+                    q.z -= std::min(most, std::max(0.0f, (q.z - photo_.centre.z) - o.zhi));
+                }
+                if (o.back) q.z += std::min(most, std::max(0.0f, std::min(o.zlo + in, 0.0f) - (q.z - photo_.centre.z)));
+            }
             float sd = H.sdf(q, g);
             if (sd < shell) q += g * (shell - sd);
             // hair resting on the shoulders: friction stops it sliding sideways down the shoulder slope; it drapes
             // over the front or the back of the shoulder, whichever side it reached it from
             // (applied to the step itself: the heading is re-derived from the actual displacement below)
-            if (q.y < H.meshBottomY + 0.07f && sd < shell + 0.004f) {
-                float fz = (q.z >= H.C.z - 0.005f) ? 1.0f : -1.0f;
+            if (q.y < H.meshBottomY + 0.07f && sd < (phLow > 0.0f && phEntry >= 0.0f ? 0.007f : shell + 0.004f)) {
+                float fz = (!behind && q.z >= H.C.z - 0.005f) ? 1.0f : -1.0f;
                 glm::vec3 st = q - p;
-                st.x *= 0.25f;
-                st.z += fz * 0.5f * ds;
+                // wide hair meets the shoulder where it slopes: it drops over the front or the back, never along the arm
+                const bool wide = phLow > 0.0f && phEntry >= 0.0f;
+                st.x *= wide ? 0.0f : 0.25f;
+                st.z += fz * (wide ? 1.2f : 0.5f) * ds;
                 q = p + safeNorm(st, dir) * ds;
                 float sd2 = H.sdf(q, g);
                 if (sd2 < shell) q += g * (shell - sd2);
+                if (wide) {     // hair that would still run down the arm ends on the shoulder
+                    if (phLand < 0.0f) phLand = std::abs(q.x - H.C.x);
+                    if (std::abs(q.x - H.C.x) > phLand + 0.010f + 0.008f * hash11(key ^ 0x79u)) break;
+                }
             }
             // Smooth anterior facial shield for non-bang loose strands (eyes / nose / lips)
             if (grp == 0) {
@@ -1493,7 +1591,8 @@ private:
             // a fringe is cut to a height below the front hairline, with soft tip variation — never by
             // follicle-to-tip length alone. Fringe hair rises from roots 3-5 cm behind the hairline, so its visible
             // drop is ~45% of its fibre length: 9.5 cm reaches the brows of a 5.3 cm forehead (F5.2: eyes at 33 mm)
-            if (grp == 1) {
+            if (phBang && s > 0.02f && phq.density < 0.30f + 0.40f * hash11(key ^ 0x7au)) break;
+            if (grp == 1 && !phBang) {
                 // Softly arched brow-grazing fringe with longer temple-framing outer corners (matches test/face5/style-1.jpg!)
                 float halfFw = std::max(0.030f, 0.072f * S.bangsWidth);
                 float latFrac = glm::clamp(std::abs(f.p.x - H.C.x) / halfFw, 0.0f, 1.25f);
@@ -1510,6 +1609,7 @@ private:
                 if (p.y < yCut - S.cutFrontDropCm * 0.01f * front && s > 0.02f) break;
             }
         }
+        if (bareRun) *bareRun = phBare;
         return pts;
     }
 
@@ -2456,6 +2556,13 @@ private:
                     glm::vec3 outv = safeNorm(p - H.C);
                     p += (outv * 0.35f + vnoise3(p * 30.0f + glm::vec3(float(key % 389)))) * (bunStrand ? 0.004f : 0.011f) * std::pow(active, 2.0f); // P9 X70: full-size bun flyaways scribbled across the coil
                 }
+            }
+            if (grp == 0 && k > 0 && ph() && curly) {   // curls stay inside the photographed outline: pressed together above ~70 % of it
+                glm::vec3 gs;
+                const float sd = H.sdf(p, gs);
+                const PhotoHair::Sample ps = photo_.at(p - gs * glm::clamp(sd, 0.0f, 0.12f));
+                const float top = std::max(ps.height, 0.002f), soft = 0.7f * top;
+                if (ps.heightW > 0.0f && sd > soft) p -= gs * (ps.heightW * (sd - soft - 0.35f * top * (1.0f - std::exp(-(sd - soft) / (0.35f * top)))));
             }
             // 3D lock/weave/crevice micro-AO (110 = 1.0 neutral)
             float sh = lockShadeBase * (0.84f + 0.20f * uRadLock);
