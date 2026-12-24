@@ -156,7 +156,15 @@ def keep_mask(view, unit):
         keep[cv2.dilate(hair, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)) > 0] = 0
         near = cv2.distanceTransform(1 - hair, cv2.DIST_L2, 5) if hair.any() else np.full((H, W), 1e6, np.float32)
         r = max(2, int(0.02 * unit))
-        view["ear_px"] = cv2.GaussianBlur(cv2.dilate(np.isin(lab, EARS).astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)).astype(np.float32), (0, 0), 0.5 * r)
+        ears = cv2.dilate(np.isin(lab, EARS).astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8))
+        count, _, box, _ = cv2.connectedComponentsWithStats(ears)
+        for x, y, w, h, area in box[1:count]:
+            # an ear is over a third of the face height (chin to nose root); a shorter label stops above the lobe, which would
+            # then be painted on the cheek as skin
+            if 0.12 * unit < h < 0.45 * unit:
+                e = max(3, int(0.45 * unit - h))
+                cv2.ellipse(ears, (int(x + w / 2), int(y + h)), (int(0.6 * w + 0.03 * unit), e), 0, 0, 360, 1, -1)
+        view["ear_px"] = cv2.GaussianBlur(ears.astype(np.float32), (0, 0), 0.5 * r)
         view["near_hair"] = np.clip(1.6 - near / (0.14 * unit), 0, 1).astype(np.float32)
     else:
         keep = np.zeros((H, W), np.uint8)
@@ -233,13 +241,26 @@ def memory_mb():
         return 0, 0
 
 
-def bake(atlas, views, ear=None, log=print):
+def release_memory():
+    """hand freed arrays back to the system: glibc keeps them otherwise, and the bake needs ~1 GB on top"""
+    import ctypes
+    import gc
+    gc.collect()
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError, TypeError):                                          # not glibc
+        pass
+
+
+def bake(atlas, views, ear=None, ears_fitted=False, log=print):
     """views, front first: {"name", "bgr", "V" (skin mesh posed as in the photo), "project"(X)->(px, depth),
     "eye" camera position in the mesh frame, "lms478" or None, "lmk_mesh" 68 x 3 mesh landmarks, "obs68" or None, "parse" or None}.
     The atlas is left-right symmetric (FLAME's is). ear: per-texel share of ear (atlas.interp of a vertex flag) or None: the
-    model's ears are not the person's, so photographed ear folds would not fall on its folds; ears take the tone only."""
+    model's ears are not the person's, so photographed ear folds would not fall on its folds; ears take the tone only,
+    unless ears_fitted (photo_ears.py) says their outline was fitted to the photos."""
     n = atlas.size
     layers = []
+    release_memory()
     start = memory_mb()[0]
     for v in views:
         H, W = v["bgr"].shape[:2]
@@ -291,6 +312,8 @@ def bake(atlas, views, ear=None, log=print):
         col = col * np.clip(g, *SHADING_RANGE)[:, None]
         layers.append({"name": v["name"], "col": col.astype(np.float16), "w": w})
         log(f"skin: {v['name']} sees {100 * float((w > 0.2).mean()):.0f} % of the atlas, shading range {np.percentile(g[w > .2], 2) if (w > .2).any() else 1:.2f}-{np.percentile(g[w > .2], 98) if (w > .2).any() else 1:.2f}")
+        del P, N, d, px, z, pv, zv, tri, bar, zb, q, inside, gap, vis, img, mx, my, col, km, angle, w, lum, soft, behind, dark, sh, g, cosv
+        release_memory()
     # colour match to the front photo on the texels both see
     ref = layers[0]
     acc_c, acc_w = ref["col"] * ref["w"][:, None], ref["w"].copy()
@@ -370,6 +393,12 @@ def bake(atlas, views, ear=None, log=print):
     fill = fill * (1 + amp * nz * (1 - np.clip(seen + wm, 0, 1)))[..., None]
     out = total * seen[..., None] + fill * (1 - seen[..., None])
     if ear_.any():
+        if ears_fitted:
+            # the ear has the photographed outline but the model's folds: its broad colour (red rim, pale lobe) falls into
+            # place, the photographed shadows of its own folds would not
+            es = (atlas.image(ear) > 0.5).astype(np.float32) * np.clip(seen + wm, 0, 1)
+            broad = blur(out * es[..., None], 12 * s) / np.maximum(blur(es, 12 * s), 1e-3)[..., None]
+            ear_tone = ear_tone * np.clip(broad / np.maximum(ear_tone, 1e-3), 0.75, 1.35) ** (0.7 * np.clip(blur(es, 6 * s), 0, 1))[..., None]
         out = out * (1 - ear_[..., None]) + ear_tone * ear_[..., None]
     out = np.where(atlas.mask[..., None], out, base)
     cast = cast_gain(tone)

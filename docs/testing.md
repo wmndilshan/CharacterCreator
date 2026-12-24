@@ -48,6 +48,7 @@ The allowlist:
 - `test_photo_observations`
 - `test_photo_orbit`
 - `test_photo_stereo` (skin stereo on a synthetic head: shape recovered, one-sided and mismatched photos rejected; the full-face skin atlas, eyelid opening and tied-hair class)
+- `test_photo_hair_ears` (personal ears on a synthetic head: moved ears recovered, the unseen one mirrored, covered or broken ear masks change nothing; the hair map: photographed hairline, bald crown)
 - `test_photo_view`
 - `test_profile_gate`
 - `test_profile_observations` (the side-profile point validator, menton re-derivation, side-camera prior and profile status on a synthetic parse; no reconstruction)
@@ -68,6 +69,7 @@ They write only inside `tempfile` directories. To add a module, check it for imp
 | Subject-name argument | `test_face_mesh [subject]`, `test_accessories [subject]` | `artifacts/tests/<name>/<subject>`; subject must match `[A-Za-z0-9_-]+` |
 | Output path argument | `test_photo_workflow <obs> <out> --allow-studio-photo-overwrite`, `test_recon_integration <subject_dir> <gender> <out>`, `test_photo_persistence <meta> [rig] [out]`, `test_photo_dialog <out> <build_dir>[=name] ...` (or `<out> --bridge-build <front> <left> <right> [--prior <json>]`), `test_photo_workspace <src>`, `capture_head_views <tag> <head> [out_root]`, `ui_review <head> <out>`, `test_assistant_launch <head> <out>` | must be new, or created earlier by the same driver |
 | Temporary directory | `test_neck_weld [character_meta.json]` (edit + undo leaves every head vertex in place) | a new `tempfile` directory |
+| Temporary directory | `test_photo_hair_editor <character_meta.json>` (photographed hair: adopted, editable, undo, save/reload, replaced by a style) | a new `tempfile` directory |
 | Helpers (no entry point of their own) | `bridge_client`, `bridge_inventory`, `cc_testenv`, `safe_paths` | none |
 | Native unit tests | `tests/native/*.cpp` | built and run by CMake |
 

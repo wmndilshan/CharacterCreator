@@ -128,15 +128,13 @@ def parse_photo(path, bgr, lms478, out_png):
     return lab if lab is not None and lab.shape == bgr.shape[:2] else None
 
 
-def skin(out_dir, photos, front_cam, V_front, lmk_front, st, to_object, model, uvs, tris_v, tris_vt, V_neutral, ear_ids=()):
-    """bake skin.png + skin_provenance.png from the front photo and every extra photo with a trustworthy camera.
-    front_cam: the builder's camera dict; V_front: object mesh posed as in the front photo; st: stereo() result or None;
-    to_object: FLAME vertices -> object mesh (its first vertices are FLAME's); ear_ids: FLAME ear vertices."""
-    views, cams = [], {}
-    ok = st is not None and st["report"].get("accepted")
-    if ok:
-        cams = {n: (v, v.psi) for n, v in st["views"].items()}
-        E = st["expr_basis"]
+def photo_views(out_dir, photos, front_cam, st, model, V_neutral):
+    """The front photo and every extra photo with a trustworthy camera, for the ears, the skin and the hair:
+    [{name, bgr, lms478, obs68, parse, project(X) -> px, depth, eye, move}]; move: the photo's expression as a displacement
+    of the FLAME vertices (None = the builder's own posed head). front_cam: the builder's camera; st: stereo() result or None."""
+    views, cams, E = [], {}, None
+    if st is not None and st["report"].get("accepted"):
+        cams, E = {n: (v, v.psi) for n, v in st["views"].items()}, st["expr_basis"]
     elif len(photos) > 1:                        # the shape stays: only cameras and expressions, on the finished head
         extra = [photos[0]] + [p for p in photos[1:] if 12.0 <= abs(p["yaw"] - photos[0]["yaw"]) <= 75.0]
         if len(extra) > 1:
@@ -146,21 +144,19 @@ def skin(out_dir, photos, front_cam, V_front, lmk_front, st, to_object, model, u
                 good = {n for q in r["report"]["pairs"] if q["reprojection_px"] < 0.35 and q["coverage"] > 0.3 for n in q["photos"]}
                 cams = {n: (v, v.psi) for n, v in r["views"].items() if n in good and n != "front"}
             except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
-                print(f"skin: extra photos not used ({e})", file=sys.stderr)
+                print(f"extra photos not used ({e})", file=sys.stderr)
     for p in photos:
         if p["name"] not in cams and p["name"] != "front":
             continue
         lab = parse_photo(p["path"], p["bgr"], p["lms478"], Path(out_dir) / f"parse_{p['name']}.png")
-        d = dict(name=p["name"], bgr=p["bgr"], lms478=p["lms478"], obs68=p["lms68"], parse=lab)
+        d = dict(name=p["name"], bgr=p["bgr"], lms478=p["lms478"], obs68=p["lms68"], parse=lab, move=None)
         if p["name"] in cams:
             v, psi = cams[p["name"]]
-            Vf = V_neutral + E @ psi
 
             def project(X, v=v):
                 z = X @ ps.rodrigues(v.x[1:4]).T + v.x[4:7]
                 return (np.exp(v.x[0]) * z[:, :2] / z[:, 2:] + v.c) / v.scale, z[:, 2]
-            d.update(V=to_object(Vf), project=project, eye=-v.x[4:7] @ ps.rodrigues(v.x[1:4]),
-                     lmk_mesh=np.einsum("lk,lkc->lc", model["lmk_b"], Vf[model["F_all"][model["lmk_f"]]]))
+            d.update(move=E @ psi, project=project, eye=-v.x[4:7] @ ps.rodrigues(v.x[1:4]))
         else:
             c = front_cam
             dist = c["f_px"] / c["sc"]
@@ -169,15 +165,29 @@ def skin(out_dir, photos, front_cam, V_front, lmk_front, st, to_object, model, u
                 Y = X @ c["R"].T
                 s = c["f_px"] / (dist - Y[:, 2])
                 return np.stack([s * Y[:, 0] + c["tx"], -s * Y[:, 1] + c["ty"]], 1), dist - Y[:, 2]
-            d.update(V=V_front, project=project, eye=np.array([0, 0, dist]) @ c["R"], lmk_mesh=lmk_front)
+            d.update(project=project, eye=np.array([0, 0, dist]) @ c["R"])
         views.append(d)
+    return views
+
+
+def skin(out_dir, views, V_front, lmk_front, to_object, model, uvs, tris_v, tris_vt, V_neutral, ear_ids=(), ears_fitted=False):
+    """bake skin.png + skin_provenance.png from photo_views(). V_front: object mesh posed as in the front photo;
+    to_object: FLAME vertices -> object mesh (its first vertices are FLAME's); ear_ids: FLAME ear vertices; ears_fitted: the ears
+    have the photographed outline (photo_ears.py), so their photographed skin falls into place."""
+    views = [dict(v) for v in views]
+    for d in views:
+        if d["move"] is not None:
+            Vf = V_neutral + d["move"]
+            d.update(V=to_object(Vf), lmk_mesh=np.einsum("lk,lkc->lc", model["lmk_b"], Vf[model["F_all"][model["lmk_f"]]]))
+        else:
+            d.update(V=V_front, lmk_mesh=lmk_front)
     atlas = ps_skin.Atlas(uvs, tris_v, tris_vt)
     ear = None
     if len(ear_ids):
         from scipy.spatial import cKDTree
         near = cKDTree(to_object(V_neutral)[:len(V_neutral)]).query(to_object(V_neutral))[1]        # object vertex -> FLAME vertex
         ear = atlas.interp(np.isin(near, ear_ids).astype(np.float32)[:, None])[:, 0]
-    rgb, prov, rep = ps_skin.bake(atlas, views, ear=ear, log=lambda s: print(s, file=sys.stderr))
+    rgb, prov, rep = ps_skin.bake(atlas, views, ear=ear, ears_fitted=ears_fitted, log=lambda s: print(s, file=sys.stderr))
     rep["size"] = atlas.size
     cv2.imwrite(str(Path(out_dir) / "skin.png"), (rgb[..., ::-1] * 255 + 0.5).astype(np.uint8))
     cv2.imwrite(str(Path(out_dir) / "skin_provenance.png"), (cv2.resize(prov, (1024, 1024), interpolation=cv2.INTER_AREA)[..., ::-1] * 255 + 0.5).astype(np.uint8))

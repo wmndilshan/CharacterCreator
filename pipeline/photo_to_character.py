@@ -2355,6 +2355,18 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                                       np.setdiff1d(np.arange(len(V_neutral_5023)), np.concatenate(balls)))
         V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_p
         print("eyelid opening:", json.dumps(lids_report), file=sys.stderr)
+    # the person's own ears (phase 14): from here every stage sees the fitted auricles
+    import photo_ears
+    seen_views, ears_report = None, None
+    if full_skin:
+        try:
+            seen_views = photo_refine.photo_views(out_dir, photos, {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty},
+                                                  stereo if stereo_used else None, stereo_model, V_neutral_5023)
+            V_e, ears_report = photo_ears.fit(V_neutral_5023, F, masks["left_ear"], masks["right_ear"], seen_views,
+                                              log=lambda s: print(s, file=sys.stderr))
+            V_neutral_5023, V_posed_5023 = V_e, V_posed_5023 + (V_e - V_neutral_5023)
+        except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
+            ears_report = {"accepted": False, "reason": f"failed: {type(e).__name__}: {e}"[:200]}
     if stereo is not None:
         print("photo stereo:", json.dumps(stereo["report"]), file=sys.stderr)
     op = np.load(TRANSFER_NPZ)
@@ -2528,14 +2540,14 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         f_px=f_px, front_parsing=front_parse, side_views=side_views_data, facial_hair=fh_res
     )
     skin_report = {"mode": "legacy"}
-    if full_skin:
+    if full_skin and seen_views:
         try:
             def to_object(V):
                 return verts_f5 + apply_transfer(V - verts_f5[:5023], op) + (delta_v if not stereo_used else 0.0)
             skin_report = {"mode": "full", **photo_refine.skin(
-                out_dir, photos, {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty}, V_obj_posed,
-                np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), stereo, to_object, stereo_model, uvs, tris_v, tris_vt, V_neutral_5023,
-                np.r_[masks["left_ear"], masks["right_ear"]])}
+                out_dir, seen_views, V_obj_posed, np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), to_object, stereo_model,
+                uvs, tris_v, tris_vt, V_neutral_5023, np.r_[masks["left_ear"], masks["right_ear"]],
+                ears_fitted=bool(ears_report and ears_report["accepted"]))}
             # brows and short stubble are in the skin now; strands on top would draw them twice
             if fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
                 fh_meta.update(detected=False, in_skin=True)
@@ -2560,14 +2572,35 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     hair_photo = photo_hair_metrics(bgr, lms, front_parse, left_path, right_path, [p for _, p in tq_parses],
                                     gender == "male" or gender != "female" and max(
                                         fh_meta.get("regions", {}).get(k, {}).get("coverage", 0.0) for k in ("moustache", "chin")) > 0.08)
+    # the person's own hair (phase 14): the measured map refines the starting style; without it the style stands
+    import photo_hair
+    if seen_views and photo_hair.MODE != "off" and hair_photo.get("front") and not fv_pts:
+        try:
+            m = photo_hair.measure(V_neutral_5023, F, np.r_[masks["left_ear"], masks["right_ear"]],
+                                   [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])], seen_views, hair_photo.get("init"),
+                                   log=lambda s: print(s, file=sys.stderr))
+            if m:
+                init = hair_photo.setdefault("init", {}) or {}
+                init.update({"class": m["report"].get("class"), "base_style": m["base_style"], "fields": {**init.get("fields", {}), **m["fields"]}})
+                hair_photo["init"], hair_photo["measured"] = init, m["report"]
+                if m["report"].get("hair_seen"):                 # a ring of hair around a bald crown is hair
+                    hair_photo["front"]["bald"] = False
+        except (np.linalg.LinAlgError, cv2.error, ValueError) as e:
+            hair_photo["measured"] = {"error": f"{type(e).__name__}: {e}"[:200]}
+
     if skin_report["mode"] == "full":
         # the light on the hair is the light on the skin: its cast, and an underexposed photo lifted towards medium skin
         import hair_analysis
         lum = float(np.dot(skin_report["tone_linear"], (0.2126, 0.7152, 0.0722)))
         colour = hair_analysis.hair_colour([(bgr, front_parse)] + tq_parses, np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0),
-                                           clipped=hair_photo.get("init", {}).get("class") == "short")
+                                           clipped=(hair_photo.get("init") or {}).get("class") == "short")
         if colour is not None:
             hair_eu, hair_pheo = melanin_from_colour(colour)
+            gray = hair_analysis.gray_share(colour) if (hair_photo.get("init") or {}).get("class") == "short" else 0.0
+            if gray > 0.05:                                      # light without any warmth: grey hair, not blond
+                hair_eu, hair_pheo = max(hair_eu, 8.0), 0.2
+                if hair_photo.get("init"):
+                    hair_photo["init"].setdefault("fields", {})["gray"] = round(gray, 2)
 
     meta = {
         "ok": True,
@@ -2597,6 +2630,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "photo_stereo": stereo["report"] if stereo else {"accepted": False, "reason": "one photo" if not aux_views else "not run"},
         "photo_skin": skin_report,
         "eyelid_opening": lids_report,
+        "photo_ears": ears_report,
         "brows_in_skin": skin_report["mode"] == "full",
         "face_outline": outline_report,
         "observations": observations,
@@ -2799,13 +2833,13 @@ def prior_photos(args, aux: list, views_rep: dict | None) -> list:
 
 def make_identity_prior(front: Path, out_dir: Path, extras: list | None = None) -> tuple[Path | None, dict]:
     """--identity-prior auto: MICA on the photos (pipeline/identity_prior.py), memory-capped in its own process
-    (~1.1 GB peak). Returns (prior JSON or None, report); never fails the build."""
+    (~0.9 GB peak). Returns (prior JSON or None, report); never fails the build."""
     import time
     out_dir.mkdir(parents=True, exist_ok=True)
     dst = out_dir / "identity_prior.json"
     t0 = time.time()
     tools = Path(__file__).resolve().parent
-    env = dict(os.environ, FB_MEM_MAX=os.environ.get("CC_IDENTITY_PRIOR_MEM", "1800M"))
+    env = dict(os.environ, FB_MEM_MAX=os.environ.get("CC_IDENTITY_PRIOR_MEM", "1000M"))
     rc = subprocess.run([sys.executable, str(tools / "safe_run.py"), sys.executable, str(tools / "identity_prior.py"),
                          str(front), str(dst)] + [str(v) for n, y, p in extras or [] for v in ("--extra", n, f"{y:.2f}", p)],
                         env=env, check=False).returncode

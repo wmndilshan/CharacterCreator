@@ -85,7 +85,7 @@ Measurements and limits: [research/likeness-phase13.md](research/likeness-phase1
 
 | Setting | Default | Effect |
 |---|---|---|
-| `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~10–20 s, ~1.1 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1800M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
+| `--identity-prior auto\|off\|<json>` (`CC_IDENTITY_PRIOR`) | `auto` | `auto` runs `pipeline/identity_prior.py` (MICA, CPU, ~10–20 s, ~0.9 GB peak, memory-capped by `CC_IDENTITY_PRIOR_MEM`, default 1000M). A path supplies a `cc_identity_prior_v1` JSON (300 generic FLAME-2020 shape coefficients). Missing assets, no detected face, low memory or an invalid file all fall back to the mean-face fit, recorded under `identity_prior` in `character_meta.json`. |
 | `CC_IDENTITY_FUSION=on\|off` | `on` | `on`: the identity comes from every accepted photo. `off`: from the front photo alone, as before phase 12. |
 | `CC_IDENTITY_PRIOR_WEIGHT` | `4.0` | Multiplies the shape regulariser when a prior is used (1 lets the landmarks pull the shape 5–6 mm away from the prior and made it worse; 4 and 16 are within 0.03 mm of each other). |
 | `CC_PRIOR_YAW_GAIN` | `4.0` | Scales the prior weight by 1 + gain·sin²(head yaw), so a turned head relies more on the learned identity and less on 2D landmarks that MediaPipe guesses on the far side. Frontal photos are unchanged; 0 restores the fixed weight. Recorded as `view_weights` in `character_meta.json`. |
@@ -300,3 +300,20 @@ variables (`pipeline/cc_paths.py`).
 `pipeline/head_render.py <head_dir> <out_dir> [res]` renders a head offline from five views: front, ¾, both profiles
 and a close-up. It uses the albedo, normal, roughness and specular maps. Use it to judge a build without starting the
 GPU editor.
+
+## Personal ears and hair (Phase 14)
+
+Both work on the photos the face stages already parsed and located, and leave the face itself alone.
+
+- **Ears** (`pipeline/photo_ears.py`, `CC_PHOTO_EARS=on|off`, default on): place, height, width, tilt and stand-off of each
+  auricle, then its outline, fitted to the parsed ears. From the photos: size, position, outline, broad colour. Still the
+  model's: the folds inside. One oblique photo cannot separate how far back an ear sits from how far it stands out. An unseen
+  ear mirrors the other; implausible ear labels (under 45 mm high, or with a bite out of them) are ignored.
+- **Hair** (`pipeline/photo_hair.py`, `CC_PHOTO_HAIR=on|off`, default on): a map over head directions with hairline, outer
+  height, relative length, combing direction and density, each with a confidence. It is stored in the hair style
+  (`StyleSpec.photoHair`), refines the parametric style and stays editable; "Match to photo" in the hair panel blends it.
+  Regions no photo shows (usually nape and back) come from the style.
+- Grey is recognised only for clipped, nearly colourless hair: ash blond in cool light has almost the same colour.
+- **Memory**: the identity prior asks for 1000 MB plus 800 MB headroom. Below that it is skipped, skin stereo with it, and
+  the face is about three times less accurate (0.4-0.6 mm became 1.2-1.8 mm on four people). `identity_prior.auto.skipped`
+  in `character_meta.json` says so.

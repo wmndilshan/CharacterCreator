@@ -177,6 +177,16 @@ def hair_colour(views, gain=(1.0, 1.0, 1.0), clipped=False):
     return to_linear(np.median(px[(lum >= lo) & (lum <= hi)], 0)) * np.asarray(gain, np.float64)
 
 
+def gray_share(lin_rgb) -> float:
+    """share of white hairs that explains a hair colour (linear RGB) lighter than dark hair but without its warmth: pigmented
+    hair is at least twice as red as blue at any lightness, white hair is neutral. Ash blond photographed in cool light comes
+    close (red / blue 1.3), so only nearly colourless hair counts, and the caller asks for clipped hair only"""
+    r, g, b = (float(max(x, 1e-4)) for x in lin_rgb)
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    neutral = float(np.clip((1.30 - r / b) / 0.10, 0, 1))
+    return neutral * float(np.clip((lum - 0.06) / 0.40, 0, 0.9))
+
+
 def hair_init(hp: dict) -> dict | None:
     """Starting groom from the photo measurements, for any length (bald photos: None, the caller hides the hair).
 
