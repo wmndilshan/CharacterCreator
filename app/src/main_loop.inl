@@ -205,7 +205,7 @@
             auto r4 = [](const float* r) { return nlohmann::json::array({r[0], r[1], r[2], r[3]}); };
             st["photo"]["status"] = {{"headline", u.photoStatusMsg}, {"detail", u.photoStatusDetail}, {"full", u.photoStatusFull},
                                      {"error", u.photoStatusError}};
-            st["photo"]["fields"] = {{"front", u.photoFrontPath}, {"left", u.photoLeftPath}, {"right", u.photoRightPath}};
+            st["photo"]["fields"] = {{"front", u.photoFrontPath}, {"left", u.photoLeftPath}, {"right", u.photoRightPath}, {"back", u.photoBackPath}};
             st["photo"]["dialog"] = {{"open", u.showPhotoModal}, {"drawn", l.drawn}, {"window", r4(l.win)}, {"headline", r4(l.headline)},
                                      {"detail", r4(l.detail)}, {"generate", r4(l.generate)}, {"window_scroll_max_y", l.winScrollMaxY},
                                      {"detail_scroll_max_y", l.detailScrollMaxY}, {"detail_content_h", l.detailContentH},
@@ -1949,9 +1949,9 @@
                     const char* outEnv = std::getenv("CC_PHOTO_BUILD_DIR");
                     const std::string outD = (outEnv && *outEnv) ? std::string(outEnv)
                                                                  : (finalRoot / "artifacts/photo_builds/studio_photo").string();
-                    photoWorker.worker = std::thread([&, fPath, lPath, rPath, gStr, outD, lmkJsonPath]() {
+                    photoWorker.worker = std::thread([&, fPath, lPath, rPath, gStr, outD, lmkJsonPath, bPath = std::string(ccUi.photoBackPath)]() {
                         std::string metaOut;
-                        bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut);
+                        bool ok = runPhotoBuilderSync(fPath, lPath, rPath, gStr, outD, lmkJsonPath, false, metaOut, bPath);
                         std::lock_guard<std::mutex> lk2(photoWorker.mtx);
                         photoWorker.running = false;
                         photoWorker.completed = true; photoWorker.finished = true;

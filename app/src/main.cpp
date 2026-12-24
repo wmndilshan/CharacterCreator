@@ -3014,7 +3014,7 @@ int main(int argc, char** argv) {
         }
     };
 
-    auto runPhotoBuilderSync = [&](const std::string& frontImg, const std::string& leftImg, const std::string& rightImg, const std::string& genderStr, const std::string& outDir, const std::string& landmarksJson, bool detectOnly, std::string& outMeta) -> bool {
+    auto runPhotoBuilderSync = [&](const std::string& frontImg, const std::string& leftImg, const std::string& rightImg, const std::string& genderStr, const std::string& outDir, const std::string& landmarksJson, bool detectOnly, std::string& outMeta, const std::string& backImg = std::string()) -> bool {
         if (frontImg.empty() || !fs::exists(frontImg)) return false;
         fs::create_directories(outDir);
         outMeta = (fs::path(outDir) / (detectOnly ? "detect_meta.json" : "character_meta.json")).string();
@@ -3030,6 +3030,7 @@ int main(int argc, char** argv) {
         } else {
             if (!leftImg.empty() && fs::exists(leftImg)) ps.args.insert(ps.args.end(), {"--left", leftImg});
             if (!rightImg.empty() && fs::exists(rightImg)) ps.args.insert(ps.args.end(), {"--right", rightImg});
+            if (!backImg.empty() && fs::exists(backImg)) ps.args.insert(ps.args.end(), {"--back", backImg});
             if (!landmarksJson.empty() && fs::exists(landmarksJson)) {
                 ps.args.insert(ps.args.end(), {"--landmarks-json", landmarksJson});
                 const fs::path alFile = fs::path(landmarksJson).parent_path() / "alignment.json";

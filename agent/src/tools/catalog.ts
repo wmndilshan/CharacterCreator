@@ -1213,15 +1213,15 @@ const partTools: ToolDef[] = [
 export const photoTools: ToolDef[] = [
   defineTool({
     name: "photo.build_character", risk: "destructive", scopes: ["Character"],
-    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears). Replaces the current head when done (~3-6 min with side photos: they are parsed and fitted too; runs in the background); then call photo.status once, it waits for the build.",
+    description: "Build the character's head from local photos of one person (front required; left / right profiles improve the side shape and ears; a photo from behind measures the hair there). Replaces the current head when done (~3-6 min with side photos: they are parsed and fitted too; runs in the background); then call photo.status once, it waits for the build.",
     schema: z.object({
       front: z.string().describe("path to the front photo (.jpg/.png)"),
-      left: z.string().optional(), right: z.string().optional(),
+      left: z.string().optional(), right: z.string().optional(), back: z.string().optional().describe("the back of the head"),
       gender: z.enum(["auto", "female", "male"]).default("auto"),
     }),
     needsApproval: (a) => `replaces the current head with one reconstructed from ${a.left || a.right ? "the photo views" : "the front photo"}`,
     run: (a, ctx) => guard(ctx, async () => {
-      const r = await ctx.studio.call("photo.build", { front: a.front, ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}), gender: a.gender });
+      const r = await ctx.studio.call("photo.build", { front: a.front, ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}), ...(a.back ? { back: a.back } : {}), gender: a.gender });
       return ok(`photo build started (${r.note ?? "poll photo.status"})`, ctx, "command", { data: r });
     }),
   }),

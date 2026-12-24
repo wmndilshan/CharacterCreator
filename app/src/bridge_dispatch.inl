@@ -2355,18 +2355,19 @@
                     for (auto& c : ext) c = char(std::tolower(c));
                     return (fs::is_regular_file(v) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png")) ? v : std::string("!");
                 };
-                const std::string front = img("front"), left = img("left"), right = img("right");
+                const std::string front = img("front"), left = img("left"), right = img("right"), back = img("back");
                 const std::string gender = a.value("gender", std::string("auto"));
                 const std::string lmk = a.value("landmarks_json", std::string());
-                if (front.empty() || front == "!" || left == "!" || right == "!") { fail("INVALID_PARAMS", "front (required), left, right: existing .jpg/.png files"); return; }
+                if (front.empty() || front == "!" || left == "!" || right == "!" || back == "!") { fail("INVALID_PARAMS", "front (required), left, right, back: existing .jpg/.png files"); return; }
                 if (gender != "auto" && gender != "female" && gender != "male") { fail("INVALID_PARAMS", "gender must be auto|female|male"); return; }
                 if (!lmk.empty() && !fs::is_regular_file(lmk)) { fail("INVALID_PARAMS", "landmarks_json not found"); return; }
                 if (useLegacyUiGlobal || istate.hideUi) { fail("UI_UNAVAILABLE", "the studio UI is not active"); return; }
                 { std::lock_guard<std::mutex> plk(photoWorker.mtx); if (photoWorker.running) { fail("BUSY", "a photo build is already running (poll photo.status)"); return; } }
-                bridgeCtxQueue.push_back([&, r, front, left, right, gender, lmk](fb::CharacterCreatorContext&, fb::CharacterCreatorActions& act) {
+                bridgeCtxQueue.push_back([&, r, front, left, right, back, gender, lmk](fb::CharacterCreatorContext&, fb::CharacterCreatorActions& act) {
                     if (bridgeReqDead(r)) return;
                     if (!act.launchPhotoTo3DWithLandmarks) { bridgeFailReq(r, "UI_UNAVAILABLE", "photo builder not available"); return; }
                     photoNextSource = "agent";   // the dialog lists this build's inputs as started by the assistant / bridge
+                    if (ccUiForDump) std::snprintf(ccUiForDump->photoBackPath, sizeof(ccUiForDump->photoBackPath), "%s", back.c_str());
                     act.launchPhotoTo3DWithLandmarks(front, left, right, gender == "female" ? 1 : (gender == "male" ? 2 : 0), lmk);
                     auto& pp = bridgePending[r];
                     bridge.reply(pp.conn, pp.id, {{"started", true}, {"poll", "photo.status"}, {"path", "command"},

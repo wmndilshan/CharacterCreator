@@ -185,6 +185,7 @@ struct CharacterCreatorUIState {
     char photoFrontPath[512] = "";
     char photoLeftPath[512] = "";
     char photoRightPath[512] = "";
+    char photoBackPath[512] = "";    // the back of the head: hair and nape only
     int photoGenderMode = 0;   // 0=Auto, 1=Female, 2=Male
     bool photoBusy = false;
     std::string photoStatusMsg;                  // headline (one line; photo_status.hpp)

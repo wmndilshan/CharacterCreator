@@ -3813,9 +3813,10 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
             pathRow("Front Portrait (Required):", ui.photoFrontPath, sizeof(ui.photoFrontPath), 0);
             pathRow("Left Side (Optional):", ui.photoLeftPath, sizeof(ui.photoLeftPath), 1);
             pathRow("Right Side (Optional):", ui.photoRightPath, sizeof(ui.photoRightPath), 2);
+            pathRow("Back of the Head (Optional):", ui.photoBackPath, sizeof(ui.photoBackPath), 5);
             ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
             ImGui::TextWrapped("Best likeness: the face turned halfway (about 45\xC2\xB0) in both side photos, one to each side, with the same "
-                               "expression, light and camera as the front. The face shape can then be measured from the skin itself. Full profiles also help.");
+                               "expression, light and camera as the front. The face shape can then be measured from the skin itself. Full profiles also help: with them and a photo from behind, the hair and the ears are measured from all sides.");
             ImGui::PopStyleColor();
             ImGui::Spacing();
 
@@ -3937,6 +3938,7 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
                 else if (ui.fileBrowserTarget == 2) { dst = ui.photoRightPath; cap = sizeof(ui.photoRightPath); }
                 else if (ui.fileBrowserTarget == 3) { dst = ui.customHeadPath; cap = sizeof(ui.customHeadPath); }
                 else if (ui.fileBrowserTarget == 4) { dst = ui.customSkinPath; cap = sizeof(ui.customSkinPath); }
+                else if (ui.fileBrowserTarget == 5) { dst = ui.photoBackPath; cap = sizeof(ui.photoBackPath); }
                 if (dst && cap > 0) std::snprintf(dst, cap, "%s", pStr.c_str());
                 ui.showFileBrowser = false;
             };
