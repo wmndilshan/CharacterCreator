@@ -1276,6 +1276,8 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
         volCompSh_->use();
         glUniform1i(glGetUniformLocation(volCompSh_->id(), "uVolTex"), 6);
         glUniform1i(glGetUniformLocation(volCompSh_->id(), "uVolDepth"), 8);
+        glUniformMatrix4fv(glGetUniformLocation(volCompSh_->id(), "uInvVP"), 1, GL_FALSE, glm::value_ptr(glm::inverse(vp)));
+        glUniformMatrix4fv(glGetUniformLocation(volCompSh_->id(), "uHeadInv"), 1, GL_FALSE, glm::value_ptr(headInvModel));   // the curls stay on the head
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, volColTex_);
         glActiveTexture(GL_TEXTURE8);
