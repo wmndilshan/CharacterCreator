@@ -691,6 +691,9 @@ void AnatomyController::applyPreset(ExpressionPreset preset, ExpressionParams& p
     params.jawAngleDeg = 0.0f;
     for (float& a : params.au) a = 0.0f;   // N1.5: presets never inherit AU weights from the previous state
     for (float& f : params.facs) f = 0.0f;
+    for (float& f : params.facsL) f = 0.0f;
+    for (float& f : params.facsR) f = 0.0f;
+    for (float& f : params.rigx) f = 0.0f;
     params.useSmileMacro = false;
     params.smileIntensity = 0.0f;
     params.browRaise = 0.0f;
@@ -879,9 +882,9 @@ void AnatomyController::applyViseme(int visemeIdx, float strength, ExpressionPar
     params.useSmileMacro = false;
     params.smileIntensity = 0.0f;
     for (float& a : params.au) a = 0.0f;
-    for (int k = 0; k < 10; ++k) params.facs[k] = 0.0f;
-    params.facs[17] = 0.0f;
-    params.facs[18] = 0.0f;
+    for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 18}) params.facs[k] = params.facsL[k] = params.facsR[k] = 0.0f;
+    for (int k = kRxMouthX; k <= kRxTogether; ++k) params.rigx[k] = 0.0f;
+    for (int k : {kRxTongueOut, kRxTongueUp, kRxTongueSide}) params.rigx[k] = 0.0f;
 
     switch (visemeIdx) {
         case 0: // AA
@@ -979,6 +982,8 @@ bool AnatomyController::loadParametricBasis(const std::string& binPath, std::str
         }
     }
     basisNumVerts_ = nVerts;
+    // teeth and gums are bone: only the jaw moves them (the FLAME fit had smeared the lips' motion onto them)
+    if (nVerts == 26805) for (auto& f : basisFacs_) std::fill(f.begin() + 11999, f.begin() + 22927, glm::vec3(0.0f));
     basisNumShape_ = nShape;
     basisNumFacs_ = nFacs;
     hasParametricBasis_ = true;
@@ -1782,6 +1787,18 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             for (int k = 0; k < 6; ++k) e.au[k] = es.effectiveAU[k];
         }
         for (int k = 0; k < 6; ++k) {
+            if (k < 4 && rigSide_.size() == nVerts && std::abs(e.au[k & ~1] - e.au[k | 1]) > 1e-6f) {
+                // The fitted left and right fields overlap (both sides moved in the fitted smiles). Together they are the
+                // symmetric motion; when the sides differ, each half of the face takes the amount of its own side.
+                if (k & 1) continue;
+                const auto field = [&](int q) -> const std::vector<glm::vec3>& { return (!useN18Rig && n17AuDelta_[q].size() == nVerts) ? n17AuDelta_[q] : auDelta_[q]; };
+                const auto &a = field(k), &b = field(k + 1);
+                if (a.size() != nVerts || b.size() != nVerts) continue;
+                const float l = e.au[k], r = e.au[k + 1];
+                #pragma omp parallel for schedule(static)
+                for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += (a[i] + b[i]) * (r + (l - r) * rigSide_[i]);
+                continue;
+            }
             const float w = e.au[k];
             const auto& auVec = (!useN18Rig && n17AuDelta_[k].size() == nVerts) ? n17AuDelta_[k] : auDelta_[k];
             if (std::abs(w) < 1e-8f || auVec.size() != nVerts) continue;
@@ -1797,27 +1814,85 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     addDelta(lipPurseDelta_, expr.lipPurseWeight);
     addDelta(activeSpeechDelta, expr.speechWeight);
 
-    // 1.5) Generalized 20-channel FLAME FACS delta evaluation scaled by expressiveness
-    if (hasParametricBasis_ && basisNumVerts_ == nVerts) {
-        const float eff = std::clamp(expr.expressiveness, 0.0f, 1.5f);
+    // 1.5) FACS channels, scaled by expressiveness
+    const float facsEff = std::clamp(expr.expressiveness, 0.0f, 1.5f);
+    const bool ownBasis = basisNumVerts_ == nVerts;
+    if (hasParametricBasis_ && (ownBasis || facsOther_[0].size() == nVerts)) {
+        // The basis columns come in the ARKit order, most of them one side only. facs[] names what a channel means
+        // (FaceRig.hpp, the expression library, the visemes), so every meaning is sent to the columns that do it.
+        enum : int { kInnerUp, kOuterUpL, kOuterUpR, kBrowDownL, kBrowDownR, kWideL, kWideR, kSquintL, kSquintR, kNoseL, kNoseR, kPuff,
+                     kSmileL, kSmileR, kFrownL, kFrownR, kStretchL, kStretchR, kPucker, kChinUp };
+        float cl[20] = {0.0f}, cr[20] = {0.0f};   // column weights on the left and the right half
+        auto L = [&](int k) { return (expr.facs[k] + expr.facsL[k]) * facsEff; };
+        auto R = [&](int k) { return (expr.facs[k] + expr.facsR[k]) * facsEff; };
+        auto both = [&](int c, float l, float r) { cl[c] += l; cr[c] += r; };
+        auto pair = [&](int cL, float l, float r) { both(cL, l, l); both(cL + 1, r, r); };
+        // a smile that another channel already makes leaves less for this one: the same muscle pulls once
+        const float smileLeft = 1.0f - 0.75f * std::clamp(std::max(expr.smileWeight, expr.openSmileWeight), 0.0f, 1.0f);
+        const float browLeft = 1.0f - 0.5f * std::clamp(std::abs(expr.browRaise), 0.0f, 1.0f);
+        both(kInnerUp, 1.35f * L(10) * browLeft, 1.35f * R(10) * browLeft);
+        pair(kOuterUpL, 1.35f * L(11) * browLeft, 1.35f * R(11) * browLeft);
+        pair(kBrowDownL, 1.25f * L(12) * browLeft, 1.25f * R(12) * browLeft);
+        pair(kWideL, L(13), R(13));
+        pair(kSquintL, L(14), R(14));
+        pair(kNoseL, 1.4f * L(15) + 0.8f * L(19), 1.4f * R(15) + 0.8f * R(19));
+        both(kPuff, 1.7f * L(16), 1.7f * R(16));
+        pair(kSmileL, L(2) * smileLeft, R(3) * smileLeft);
+        pair(kFrownL, L(4), R(4));
+        pair(kStretchL, L(9) + 0.6f * L(1) - 0.75f * L(5) - 0.45f * L(6), R(9) + 0.6f * R(1) - 0.75f * R(5) - 0.45f * R(6));   // round lips draw the corners in
+        both(kPucker, 1.25f * L(5) + 0.7f * L(6), 1.25f * R(5) + 0.7f * R(6));
+        both(kChinUp, 1.3f * L(18) + 0.25f * L(17), 1.3f * R(18) + 0.25f * R(17));
         const uint32_t nF = std::min<uint32_t>(20u, basisNumFacs_);
         for (uint32_t k = 0; k < nF; ++k) {
-            const float w = expr.facs[k] * eff;
+            const float wl = cl[k], wr = cr[k];
+            const auto& d = ownBasis ? basisFacs_[k] : facsOther_[k];
+            if (std::abs(wl - wr) > 1e-5f && rigSide_.size() == nVerts) {   // the two halves differ
+                #pragma omp parallel for schedule(static)
+                for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += d[i] * (wr + (wl - wr) * rigSide_[i]);
+                continue;
+            }
+            const float w = 0.5f * (wl + wr);
             if (std::abs(w) <= 1e-5f) continue;
-            const auto& d = basisFacs_[k];
             #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < nVerts; ++i) meshData.currentPositions[i] += d[i] * w;
         }
     }
 
+    // 1.7) Extra rig channels, in the closed-jaw pose so that the jaw carries them
+    if (hasRigFields() && rigFieldW_.size() == nVerts) {
+        auto add = [&](int k, float l, float r) {
+            if (std::abs(l) + std::abs(r) <= 1e-5f) return;
+            const SparseField& f = rigField_[size_t(k)];
+            for (size_t j = 0; j < f.idx.size(); ++j) {
+                const size_t v = size_t(f.idx[j]);
+                meshData.currentPositions[v] += f.d[j] * (l == r ? l : r + (l - r) * rigSide_[v]);
+            }
+        };
+        for (int k = 0; k < kRxCount; ++k) add(k, expr.rigx[k], expr.rigx[k]);
+        for (int s = 0; s < 2; ++s) {   // in a closing eye the lower lid comes up a little to meet the upper one
+            const float b = 0.45f * glm::smoothstep(0.3f, 1.0f, std::max(expr.eyelidBlink, s ? expr.eyelidBlinkR : expr.eyelidBlinkL));
+            add(s ? kRxLowLidR : kRxLowLidL, b, b);
+        }
+        // lips parting, funnel, sneer and pressed lips are not in the FLAME basis
+        auto L = [&](int k) { return (expr.facs[k] + expr.facsL[k]) * facsEff; };
+        auto R = [&](int k) { return (expr.facs[k] + expr.facsR[k]) * facsEff; };
+        add(kRfUpperUp, L(7) + 0.6f * L(6) + 0.6f * L(19), R(7) + 0.6f * R(6) + 0.6f * R(19));
+        add(kRfLowerDown, L(8) + 0.7f * L(6), R(8) + 0.7f * R(6));
+        for (int k : {kRxRollUp, kRxRollLow}) add(k, 0.6f * L(17), 0.6f * R(17));
+    }
+
     // 2) Continuous mandibular jaw rotation around TMJ condyle hinge (+X axis rotates chin down/back: positive angle opens mouth)
-    const float jawTotalDeg = expr.jawAngleDeg + (expr.useSmileMacro ? std::max(0.0f, expr.smileIntensity) * (macroPerUnit_[4] + expr.jawParticipation) : 0.0f);
+    // the tongue and a bitten lip need room between the teeth: they open the jaw a little by themselves
+    const float jawRoom = std::max(9.0f * std::clamp(expr.rigx[kRxTongueOut] * 2.5f, 0.0f, 1.0f), 3.0f * std::clamp(expr.rigx[kRxBite], 0.0f, 1.0f));
+    const float jawTotalDeg = std::max({expr.jawAngleDeg, jawRoom, 14.0f * std::max(0.0f, expr.facs[0]) * facsEff}) + (expr.useSmileMacro ? std::max(0.0f, expr.smileIntensity) * (macroPerUnit_[4] + expr.jawParticipation) : 0.0f);
     if (std::abs(jawTotalDeg) > 1e-4f || std::abs(expr.jawShiftX) > 1e-4f || std::abs(expr.jawForward) > 1e-4f) {
         float maxAngle = glm::radians(jawTotalDeg);
+        const float together = (rigFieldW_.size() == nVerts) ? std::clamp(expr.rigx[kRxTogether], 0.0f, 1.0f) : 0.0f;
         const glm::vec3 jawTrans(expr.jawShiftX * 0.008f, 0.0f, expr.jawForward * 0.008f);
         #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < nVerts; ++i) {
             float w = (i < activeJawWeights.size()) ? activeJawWeights[i] : 0.0f;
+            if (together > 1e-4f) w = std::clamp(w + together * rigFieldW_[i], 0.0f, 1.0f);   // the lips stick together
             if (w <= 1e-5f) continue;
             if (std::abs(maxAngle) > 1e-5f) {
                 meshData.currentPositions[i] = rotateAroundAxisPoint(
@@ -2020,7 +2095,8 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 const float wArch = 0.68f + 0.32f * gaussian1D(std::abs(dxEye) - 0.006f, 0.014f);
                 const float wBrow = wBrowY * wBrowX * wFrontZ * wArch;
                 if (bSide > 0.0f) {
-                    p.y += bSide * 0.0056f * wBrow;
+                    // the forehead muscle lifts the brow and the skin above the lid; it does not reach the lid margins
+                    p.y += bSide * 0.0066f * wBrow * std::clamp((dyEye - 0.003f) / 0.013f, 0.0f, 1.0f);
                     p.z += bSide * 0.0007f * gaussian1D(dyEye - 0.021f, 0.010f) * wBrowX * wFrontZ;
                 } else {
                     const float fur = -bSide;
@@ -2045,9 +2121,12 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     }
 
     // 4) N1.6 Gaze-Aware Orbital Socket Envelope Guard + Lower-Lid-Aware Safe Blink + Gaze
-    float yrGaze = glm::radians(std::clamp(expr.eyeYawDeg, -28.0f, 28.0f));
-    float prGaze = glm::radians(std::clamp(expr.eyePitchDeg, -20.0f, 20.0f));
-    glm::vec3 gazeDir(std::sin(yrGaze) * std::cos(prGaze), std::sin(prGaze), std::cos(yrGaze) * std::cos(prGaze));
+    glm::vec3 gazeDirs[2];
+    for (int s = 0; s < 2; ++s) {
+        const float y = glm::radians(std::clamp(expr.eyeYawDeg + 20.0f * expr.rigx[s ? kRxEyeTurnR : kRxEyeTurnL], -28.0f, 28.0f));
+        const float p = glm::radians(std::clamp(expr.eyePitchDeg + 20.0f * expr.rigx[s ? kRxEyeLiftR : kRxEyeLiftL], -20.0f, 20.0f));
+        gazeDirs[s] = glm::vec3(std::sin(y) * std::cos(p), std::sin(p), std::cos(y) * std::cos(p));
+    }
 
     if (hasN16OrbitalRig_ && hasEyeRig_) {
         const glm::vec3 cArr[2] = {leftEyeC, rightEyeC};
@@ -2059,7 +2138,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 glm::vec3 rel = meshData.currentPositions[vi] - cArr[s];
                 float dist = glm::length(rel);
                 if (dist <= 1e-6f) continue;
-                float mr = rArr[s] + cornealBulge(rel, cornealBulgeM_, gazeDir) + orbitalGuardExtra_[s][idx];
+                float mr = rArr[s] + cornealBulge(rel, cornealBulgeM_, gazeDirs[s]) + orbitalGuardExtra_[s][idx];
                 if (dist < mr) {
                     meshData.currentPositions[vi] = cArr[s] + (rel / dist) * mr;
                 }
@@ -2082,6 +2161,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
             const glm::vec3 cArr[2] = {leftEyeC, rightEyeC};
             const float rArr[2] = {leftEyeRadiusM_, rightEyeRadiusM_};
             float eyeMaxRad[2] = {maxRad, maxRad};
+            std::vector<glm::vec3> lidStop[2];   // lid margin vertex: x, turn that brings it to the lower lid, its lid weight
             for (int s = 0; s < 2; ++s) {
                 if (blinkSide[s] > 0.0f && !lowerRimVerts_[s].empty() && !upperPeakVerts_[s].empty()) {
                     std::vector<std::pair<float, float>> pts;
@@ -2105,10 +2185,22 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                         return pts.back().second;
                     };
                     float cap = maxRad;
-                    for (int vu : upperPeakVerts_[s]) {
+                    // the margin towards the corners follows the lid only in part (weight under 0.5): it does not limit
+                    // the turn of the lid, but it needs a turn of its own to reach the lower lid
+                    std::vector<int> margin = upperPeakVerts_[s];
+                    float pLo = 1e9f, pHi = -1e9f;
+                    for (int vu : margin) if (vu >= 0 && size_t(vu) < nVerts) { pLo = std::min(pLo, meshData.currentPositions[vu].x); pHi = std::max(pHi, meshData.currentPositions[vu].x); }
+                    if (blinkSide[s] > 0.25f)
+                        for (size_t i = 0; i < std::min<size_t>(5023, nVerts); ++i) {
+                            const float w = activeUpperLidWeights[i];
+                            if (w < 0.22f || w >= 0.5f) continue;
+                            const glm::vec3& q = meshData.currentPositions[i];
+                            if ((q.x < pLo || q.x > pHi) && glm::length(q - cArr[s]) < rArr[s] + 0.0032f) margin.push_back(int(i));
+                        }
+                    for (int vu : margin) {
                         if (vu < 0 || static_cast<size_t>(vu) >= nVerts) continue;
                         float wu = activeUpperLidWeights[vu];
-                        if (wu < 0.5f) continue;
+                        if (wu < 0.2f) continue;
                         glm::vec3 p = meshData.currentPositions[vu] - cArr[s];
                         float ryz = std::hypot(p.y, p.z);
                         if (ryz < 1e-5f) continue;
@@ -2117,11 +2209,22 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                         float thetaCur = std::atan2(p.y, p.z);
                         float thetaStop = std::asin(std::clamp((yStop - cArr[s].y) / ryz, -0.98f, 0.98f));
                         float avail = std::max(0.0f, thetaCur - thetaStop) / wu;
-                        cap = std::min(cap, avail);
+                        if (wu >= 0.5f) cap = std::min(cap, avail);
+                        lidStop[s].emplace_back(meshData.currentPositions[vu].x, std::min(avail * wu, 1.3f * maxRad), wu);
                     }
                     eyeMaxRad[s] = cap;
                 }
             }
+            // One turn for the whole lid stops where it first touches and leaves the rest of the eye open. The nearer the
+            // eye is to closed, the more every part of the lid goes down to the lower lid under it.
+            auto lidTurn = [&](int s, float x, float w) {
+                const auto& t = lidStop[s];
+                const float k = glm::smoothstep(0.25f, 0.95f, blinkSide[s]), whole = eyeMaxRad[s] * w;
+                if (t.size() < 3 || k <= 0.0f) return whole;
+                float turn = 0.0f, edge = 0.0f, ws = 0.0f;   // the lid margin over this x, smoothed over 2.6 mm
+                for (const auto& m : t) { const float d = (x - m.x) / 0.0026f, g = std::exp(-0.5f * d * d) + 1e-6f / (1.0f + d * d); turn += g * m.y; edge += g * m.z; ws += g; }
+                return glm::mix(whole, turn / ws * std::pow(std::min(1.0f, w * ws / std::max(1e-4f, edge)), 1.25f), k);   // no vertex turns further than the margin
+            };
 
             const size_t headCount = std::min<size_t>(meshData.headVertexCount > 0 ? meshData.headVertexCount : 5023, nVerts);
             #pragma omp parallel for schedule(static)
@@ -2131,7 +2234,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 int s = (meshData.currentPositions[i].x >= 0.0f) ? 0 : 1;
                 const float bS = blinkSide[s];
                 const float posBS = std::max(0.0f, bS);
-                float ang = eyeMaxRad[s] * w * bS;
+                float ang = lidTurn(s, meshData.currentPositions[i].x, w) * bS;
                 glm::vec3 p = meshData.currentPositions[i] - cArr[s];
                 float ca = std::cos(ang), sa = std::sin(ang);
                 glm::vec3 pRot = cArr[s] + glm::vec3(p.x, p.y * ca - p.z * sa, p.y * sa + p.z * ca);
@@ -2139,7 +2242,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 float dist = glm::length(rel);
                 if (dist > 1e-6f) {
                     glm::vec3 d = rel / dist;
-                    float bulge = cornealBulge(rel, cornealBulgeM_, gazeDir);
+                    float bulge = cornealBulge(rel, cornealBulgeM_, gazeDirs[s]);
                     float baseClr = allGuardExtra_[i];
                     float minR = rArr[s] + bulge + (baseClr + 0.00058f * posBS * w);
                     if (dist < minR) pRot = cArr[s] + d * minR;
@@ -2155,7 +2258,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 const float posBS = std::max(0.0f, bS);
                 float rampB = std::min(1.0f, std::abs(bS) * 4.0f);
                 float w = activeUpperLidWeights[la.anchorV];
-                float ang = eyeMaxRad[s] * w * bS;
+                float ang = lidTurn(s, meshData.currentPositions[la.anchorV].x, w) * bS;
                 float ca = std::cos(ang), sa = std::sin(ang);
                 float rAnchor = glm::length(meshData.currentPositions[la.anchorV] - cArr[s]);
                 glm::vec3 rootShift(0.0f);
@@ -2168,7 +2271,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                         float dist0 = glm::length(rel0);
                         if (dist0 > 1e-6f) {
                             glm::vec3 d0 = rel0 / dist0;
-                            float bulge0 = cornealBulge(rel0, cornealBulgeM_, gazeDir);
+                            float bulge0 = cornealBulge(rel0, cornealBulgeM_, gazeDirs[s]);
                             float minR0 = std::max(
                                 rArr[s] + bulge0 + (0.00080f + 0.00050f * posBS * w) * rampB,
                                 rAnchor + la.restDr + std::max(0.0f, 0.00025f - la.restDr) * rampB + 0.00022f * posBS);
@@ -2200,7 +2303,7 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                     float dist = glm::length(rel);
                     if (dist > 1e-6f) {
                         glm::vec3 d = rel / dist;
-                        float bulge = cornealBulge(rel, cornealBulgeM_, gazeDir);
+                        float bulge = cornealBulge(rel, cornealBulgeM_, gazeDirs[s]);
                         float minR = std::max(
                             rArr[s] + bulge + (0.00080f + 0.00050f * posBS * w) * rampB,
                             rAnchor + la.restDr + std::max(0.0f, 0.00025f - la.restDr) * rampB + 0.00022f * posBS * (1.0f - static_cast<float>(k) / 6.0f));
@@ -2265,10 +2368,11 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     }
 
     // 5) Independent 3D Eye_L / Eye_R gaze rotation around orbital centers
-    if (hasEyeRig_ && (std::abs(expr.eyeYawDeg) > 1e-4f || std::abs(expr.eyePitchDeg) > 1e-4f)) {
-        float yawRad = glm::radians(std::clamp(expr.eyeYawDeg, -28.0f, 28.0f));
-        float pitchRad = -glm::radians(std::clamp(expr.eyePitchDeg, -20.0f, 20.0f));
-        auto rotateEyeRange = [&](int vStart, int vEnd, const glm::vec3& center) {
+    if (hasEyeRig_) {
+        auto rotateEyeRange = [&](int vStart, int vEnd, const glm::vec3& center, float turn, float lift) {
+            const float yawRad = glm::radians(std::clamp(expr.eyeYawDeg + 20.0f * turn, -28.0f, 28.0f));
+            const float pitchRad = -glm::radians(std::clamp(expr.eyePitchDeg + 20.0f * lift, -20.0f, 20.0f));
+            if (std::abs(yawRad) < 1e-6f && std::abs(pitchRad) < 1e-6f) return;
             int s = std::max(0, vStart);
             int e = std::min(static_cast<int>(nVerts), vEnd);
             for (int vi = s; vi < e; ++vi) {
@@ -2282,8 +2386,8 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
                 meshData.currentPositions[static_cast<size_t>(vi)] = p;
             }
         };
-        rotateEyeRange(eyeLeftRange_[0], eyeLeftRange_[1], leftEyeC);
-        rotateEyeRange(eyeRightRange_[0], eyeRightRange_[1], rightEyeC);
+        rotateEyeRange(eyeLeftRange_[0], eyeLeftRange_[1], leftEyeC, expr.rigx[kRxEyeTurnL], expr.rigx[kRxEyeLiftL]);
+        rotateEyeRange(eyeRightRange_[0], eyeRightRange_[1], rightEyeC, expr.rigx[kRxEyeTurnR], expr.rigx[kRxEyeLiftR]);
     }
 
     lastMaxNonNasalDriftMm_ = maxNonNasalDriftM * 1000.0f;
@@ -2292,5 +2396,181 @@ void AnatomyController::evaluate(FaceMeshData& meshData, const NoseParams& nose,
     perfLap.lap(kPsNormals);
 }
 
-} // namespace fb
 
+// The expression basis belongs to the 26805-vertex heads. The other shipped heads have the same 5023 FLAME vertices and the same
+// eyes and mouth interior; only the refined patches (nose, lid margins) are numbered differently. Those take the motion of
+// the nearest face vertices.
+void AnatomyController::bindBasisToHead(const FaceMeshData& mesh) {
+    for (auto& f : facsOther_) f.clear();
+    const size_t n = mesh.restPositions.size();
+    // palate, floor of the mouth and tongue do not follow the lips either
+    if (hasParametricBasis_)
+        for (const auto& g : mesh.drawGroups) {
+            if (g.materialName != "Material_HardPalate" && g.materialName != "Material_SoftPalate" && g.materialName != "Material_OralFloor" && g.materialName != "Material_Tongue") continue;
+            for (uint32_t k = g.indexOffset; k < g.indexOffset + g.indexCount; ++k) {
+                const size_t v = size_t(mesh.gpuToSourceVertex[mesh.gpuIndices[k]]);
+                if (v >= 5023 && v < 7721) for (auto& f : basisFacs_) f[v] = glm::vec3(0.0f);
+            }
+        }
+    constexpr size_t kFlame = 5023, kEyes = 7721, kPatches = 22927;
+    if (!hasParametricBasis_ || basisNumVerts_ == n || basisNumFacs_ < 20 || n < kPatches || eyeLeftRange_[0] != int(kEyes)) return;
+    const auto& P = mesh.restPositions;
+    std::vector<int> skin;   // FLAME vertices that carry motion around the patches: no eyeballs (3931 ..)
+    for (int i = 0; i < 3931; ++i) skin.push_back(i);
+    std::vector<std::array<std::pair<int, float>, 4>> src(n);
+    #pragma omp parallel for schedule(static)
+    for (size_t i = kFlame; i < n; ++i) {
+        if (i >= kEyes && i < kPatches) continue;
+        std::array<std::pair<float, int>, 4> best;
+        best.fill({1e9f, 0});
+        for (int s : skin) {
+            const glm::vec3 e = P[size_t(s)] - P[i];
+            const float d = glm::dot(e, e);
+            if (d >= best[3].first) continue;
+            best[3] = {d, s};
+            std::sort(best.begin(), best.end());
+        }
+        float sum = 0.0f;
+        for (size_t q = 0; q < 4; ++q) { const float w = 1.0f / (best[q].first + 1e-8f); src[i][q] = {best[q].second, w}; sum += w; }
+        for (auto& q : src[i]) q.second /= sum;
+    }
+    for (size_t k = 0; k < 20; ++k) {
+        auto& f = facsOther_[k];
+        f.assign(n, glm::vec3(0.0f));
+        const auto& b = basisFacs_[k];
+        for (size_t i = 0; i < n; ++i) {
+            if (i < kFlame || (i >= kEyes && i < kPatches)) f[i] = b[i];
+            else for (const auto& [v, w] : src[i]) f[i] += b[size_t(v)] * w;
+        }
+    }
+}
+
+// ---- RigX fields ----------------------------------------------------------------------------------------------------
+// Each channel is a sparse displacement of the closed-mouth rest face at weight 1, shaped by the head's own landmarks:
+// lip height, mouth width, nose wings, eye corners. The jaw weight tells the lower lip from the upper one (they touch).
+void AnatomyController::buildRigFields(const FaceMeshData& mesh, const std::array<glm::vec3, 68>& lm) {
+    const size_t n = mesh.restPositions.size();
+    bindBasisToHead(mesh);
+    rigSide_.assign(n, 0.5f);
+    rigFieldW_.assign(n, 0.0f);
+    for (auto& f : rigField_) { f.idx.clear(); f.d.clear(); }
+    if (jawRotationWeights_.size() < n || mesh.vertexSubunitIds.size() < n) { rigFieldW_.clear(); return; }
+    auto g = [](float d, float s) { return std::exp(-0.5f * (d / s) * (d / s)); };
+    auto ss = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+    const float cx = 0.5f * (lm[48].x + lm[54].x), hw = 0.5f * std::abs(lm[54].x - lm[48].x);
+    // the line where the lips meet, as a function of x
+    std::array<glm::vec3, 5> line{lm[60], 0.5f * (lm[61] + lm[67]), 0.5f * (lm[62] + lm[66]), 0.5f * (lm[63] + lm[65]), lm[64]};
+    std::sort(line.begin(), line.end(), [](const glm::vec3& a, const glm::vec3& b) { return a.x < b.x; });
+    auto meet = [&](float x) {
+        if (x <= line[0].x) return line[0];
+        for (size_t k = 1; k < line.size(); ++k)
+            if (x <= line[k].x) return glm::mix(line[k - 1], line[k], (x - line[k - 1].x) / std::max(1e-6f, line[k].x - line[k - 1].x));
+        return line.back();
+    };
+    const float hUp = std::max(0.003f, lm[51].y - line[2].y), hLow = std::max(0.003f, line[2].y - lm[57].y);
+    const glm::vec3 mouth = line[2];
+    const float chinY = lm[8].y;
+    glm::vec3 tMin(1e9f), tMax(-1e9f);
+    for (size_t i = 0; i < n; ++i)
+        if (int(std::lround(mesh.vertexSubunitIds[i])) == 10) { tMin = glm::min(tMin, mesh.restPositions[i]); tMax = glm::max(tMax, mesh.restPositions[i]); }
+    std::array<float, 12> tongueMid{}, tongueLo, tongueHi;      // height of its middle, from root to tip
+    tongueLo.fill(1e9f); tongueHi.fill(-1e9f);
+    for (size_t i = 0; i < n; ++i)
+        if (int(std::lround(mesh.vertexSubunitIds[i])) == 10) {
+            const glm::vec3& p = mesh.restPositions[i];
+            const size_t b = size_t(std::clamp(12.0f * (p.z - tMin.z) / std::max(1e-4f, tMax.z - tMin.z), 0.0f, 11.0f));
+            tongueLo[b] = std::min(tongueLo[b], p.y); tongueHi[b] = std::max(tongueHi[b], p.y);
+        }
+    for (size_t b = 0; b < 12; ++b) tongueMid[b] = tongueHi[b] >= tongueLo[b] ? 0.5f * (tongueLo[b] + tongueHi[b]) : (b ? tongueMid[b - 1] : tMin.y);
+    for (size_t i = 0; i < n; ++i) {
+        const glm::vec3 p = mesh.restPositions[i];
+        const int sid = int(std::lround(mesh.vertexSubunitIds[i]));
+        rigSide_[i] = 0.5f + 0.5f * std::tanh(p.x / 0.005f);
+        std::array<glm::vec3, kRfCount> d{};
+        if (sid == 10) {   // tongue: the tip moves most
+            const float t = std::clamp((p.z - tMin.z) / std::max(1e-4f, tMax.z - tMin.z), 0.0f, 1.0f);
+            // out over the lower lip: forward, up onto the lip, a thinner blade, the tip hangs a little
+            const float fwd = std::pow(t, 1.4f), overLip = mouth.y + 0.0012f - 0.004f * ss(0.8f, 1.0f, t);
+            const float mid = tongueMid[size_t(std::min(11.0f, t * 12.0f))];
+            d[kRxTongueOut] = glm::vec3(0.0f, ss(0.25f, 0.70f, t) * (overLip + 0.6f * (p.y - mid) - p.y), 0.034f * fwd);
+            d[kRxTongueUp] = glm::vec3(0.0f, 0.010f * t * t, -0.003f * t * t);
+            d[kRxTongueSide] = glm::vec3(0.012f * t * t, 0.0f, -0.002f * t * t);
+        } else if (sid != 8 && sid != 9) {
+            const float low = std::clamp(jawRotationWeights_[i], 0.0f, 1.0f), up = 1.0f - low;
+            const float s = (p.x - cx) / hw, as = std::abs(s);
+            const glm::vec3 M = meet(p.x);
+            const float dy = p.y - M.y, ay = std::abs(dy);
+            const float depth = ss(M.z - 0.030f, M.z - 0.014f, p.z);           // not the back of the head
+            const float ax = 1.0f - ss(0.72f, 1.12f, as);                       // along the lips
+            const float nearMouth = depth * (1.0f - ss(0.42f, 1.15f, std::hypot((p.x - cx) / (2.3f * hw), (p.y - mouth.y) / (p.y > mouth.y ? std::max(0.012f, lm[33].y - mouth.y) : 0.030f))));
+            d[kRxMouthX] = glm::vec3(0.0085f, 0.0f, 0.0f) * nearMouth;
+            d[kRxMouthY] = glm::vec3(0.0f, 0.0055f, 0.0f) * nearMouth;
+            {   // lips
+                const float hU = hUp * (1.0f - 0.55f * as), hL = hLow * (1.0f - 0.55f * as);
+                const float redU = up * ax * depth * (1.0f - ss(0.75f * hU, 1.35f * hU, ay)), redL = low * ax * depth * (1.0f - ss(0.75f * hL, 1.35f * hL, ay));
+                const float tU = 1.0f - std::clamp(ay / std::max(hU, 1e-4f), 0.0f, 1.0f), tL = 1.0f - std::clamp(ay / std::max(hL, 1e-4f), 0.0f, 1.0f);
+                const float skinU = up * ax * depth * g(ay - hU, 0.0042f), skinL = low * ax * depth * g(ay - hL, 0.0042f);
+                d[kRxRollUp] = glm::vec3(0.0f, -0.0026f * skinU - 0.0008f * redU * tU, -0.0052f * redU * (0.35f + 0.65f * tU) - 0.0010f * skinU);
+                d[kRxRollLow] = glm::vec3(0.0f, 0.0028f * skinL + 0.0008f * redL * tL, -0.0054f * redL * (0.35f + 0.65f * tL) - 0.0010f * skinL);
+                const float bU = std::sin(3.14159f * std::clamp(tU, 0.0f, 1.0f)), bL = std::sin(3.14159f * std::clamp(tL, 0.0f, 1.0f));
+                d[kRxThickUp] = glm::vec3(0.0f, 0.0017f * skinU, 0.0021f * redU * bU + 0.0006f * skinU);
+                d[kRxThickLow] = glm::vec3(0.0f, -0.0019f * skinL, 0.0024f * redL * bL + 0.0006f * skinL);
+                const float lipL = std::max(redL, 0.8f * skinL), lipU = std::max(redU, 0.6f * skinU);
+                d[kRxBite] = glm::vec3(0.0f, 0.0052f * lipL * (0.3f + 0.7f * tL) + 0.0016f * lipU, -0.0082f * lipL * (0.25f + 0.75f * tL));
+                {   // the lip slides over the teeth: the free edge moves whole, the skin above / below it less and less
+                    const float along = 1.0f - ss(0.45f, 1.15f, as);
+                    const float above = 1.0f - ss(0.3f, 1.0f, std::max(0.0f, dy) / std::max(0.010f, lm[33].y - mouth.y));
+                    const float under = 1.0f - ss(0.3f, 1.0f, std::max(0.0f, -dy) / std::max(0.012f, 0.75f * (mouth.y - chinY)));
+                    d[kRfUpperUp] = glm::vec3(0.0f, 0.0042f, 0.0006f) * (up * along * depth * above);
+                    d[kRfLowerDown] = glm::vec3(0.0f, -0.0048f, 0.0004f) * (low * along * depth * under);
+                }
+                const float br = depth * ax * g(dy, 0.0095f);
+                d[kRxToward] = glm::vec3(-0.0022f * s * (1.0f - ss(1.0f, 1.8f, as)) * depth * g(dy, 0.010f), 0.0f, 0.0062f * br);
+                // lips together: near the meeting line both lips take half the jaw's turn
+                rigFieldW_[i] = (0.5f - low) * (1.0f - ss(0.95f, 1.35f, as)) * depth * (1.0f - ss(0.55f * std::max(hU, hL), 0.030f, ay));
+            }
+            if (p.z > 0.0f || std::abs(p.x) > 0.045f) for (int side = 0; side < 2; ++side) {   // 0 left (+x), 1 right (-x)
+                const float sg = side ? -1.0f : 1.0f;
+                const glm::vec3 wing = side ? lm[31] : lm[35], corner = side ? lm[48] : lm[54], jawSide = side ? lm[3] : lm[13];
+                const float half = ss(-0.001f, 0.003f, sg * p.x);
+                const float rWing = glm::length((p - wing - glm::vec3(sg * 0.004f, 0.003f, 0.0f)) / glm::vec3(0.0065f, 0.0075f, 0.010f));
+                if (sid != 11) d[side ? kRxFlareR : kRxFlareL] = glm::vec3(sg * 0.0028f, 0.0009f, 0.0f) * (std::exp(-0.5f * rWing * rWing) * half);
+                // smile line: from the nose wing to outside the mouth corner; the groove goes in, the cheek above it out
+                const glm::vec2 a(wing.x + sg * 0.007f, wing.y + 0.002f), b(corner.x + sg * 0.009f, corner.y - 0.002f), q(p.x, p.y);
+                const glm::vec2 ab = b - a, nn = glm::normalize(glm::vec2(-ab.y, ab.x)) * (sg * (-ab.y) > 0.0f ? 1.0f : -1.0f);
+                const float t = glm::dot(q - a, ab) / glm::dot(ab, ab), along = ss(-0.18f, 0.15f, t) * (1.0f - ss(0.75f, 1.2f, t));
+                const float off = glm::dot(q - a - ab * std::clamp(t, 0.0f, 1.0f), nn);
+                const float front = ss(corner.z - 0.030f, corner.z - 0.012f, p.z);
+                d[side ? kRxFoldR : kRxFoldL] = glm::vec3(sg * 0.35f, 0.0f, 1.0f) * ((0.0026f * g(off - 0.0085f, 0.0052f) - 0.0021f * g(off + 0.0005f, 0.0034f)) * along * front * half);
+                const float rDim = glm::length((p - corner - glm::vec3(sg * 0.0075f, 0.001f, -0.004f)) / glm::vec3(0.0062f, 0.0075f, 0.012f));
+                d[side ? kRxDimpleR : kRxDimpleL] = (glm::vec3(-sg * 0.0012f, 0.0f, -0.0034f) * std::exp(-0.5f * rDim * rDim)
+                                                     + glm::vec3(sg * 0.0022f, 0.0006f, -0.0008f) * (g(p.x - corner.x, 0.006f) * g(p.y - corner.y, 0.006f) * front)) * half;
+                const glm::vec3 hollow(0.45f * corner.x + 0.55f * jawSide.x, 0.55f * corner.y + 0.45f * wing.y, 0.0f);
+                d[side ? kRxSuckR : kRxSuckL] = glm::vec3(-sg * 0.0058f, 0.0f, -0.0030f) * (g(p.x - hollow.x, 0.0115f) * g(p.y - hollow.y, 0.0140f) * ss(-0.045f, 0.0f, p.z) * half);
+                const glm::vec3 lid = side ? 0.5f * (lm[40] + lm[41]) : 0.5f * (lm[46] + lm[47]);
+                const float eyeHw = side ? 0.5f * std::abs(lm[39].x - lm[36].x) : 0.5f * std::abs(lm[45].x - lm[42].x);
+                const float below = p.y - lid.y;
+                if (sid != 11) {   // the lid slides up over the eyeball: a turn about the eye's centre keeps its distance to it
+                    const glm::vec3 eye = side ? rightEyeCenter_ : leftEyeCenter_;
+                    const float w = g(p.x - lid.x, 0.62f * eyeHw) * (below > 0.0f ? g(below, 0.0030f) : g(below, 0.0075f)) * ss(lid.z - 0.018f, lid.z - 0.008f, p.z);
+                    if (w > 1e-3f) d[side ? kRxLowLidR : kRxLowLidL] = rotateAroundAxisPoint(p, eye, glm::vec3(1.0f, 0.0f, 0.0f), -0.24f * w) - p;
+                }
+                const float earX = 0.93f * std::abs(side ? lm[0].x : lm[16].x);
+                d[side ? kRxEarUpR : kRxEarUpL] = glm::vec3(0.0f, 0.0055f, -0.0022f) * (ss(earX, earX + 0.012f, sg * p.x) * g(p.y - 0.5f * (lm[0].y + lm[16].y) - 0.004f, 0.030f) * (p.z < lm[0].z + 0.004f ? 1.0f : g(p.z - lm[0].z - 0.004f, 0.007f)));
+            }
+            {   // neck, in front
+                const float front = ss(-0.055f, -0.015f, p.z), band = g(p.y - (chinY - 0.026f), 0.0130f) * low + g(p.y - (chinY - 0.030f), 0.0150f) * up;
+                const float cords = g(std::abs(p.x) - 0.021f, 0.0060f) + 0.45f * g(std::abs(p.x) - 0.038f, 0.0060f);
+                if (sid != 11 && p.y < chinY + 0.004f) {
+                    d[kRxNeck] = glm::vec3((p.x > 0 ? 1.0f : -1.0f) * 0.0022f * ss(0.004f, 0.020f, std::abs(p.x)), -0.0015f, 0.0036f * cords) * (band * front);
+                    const float ad = g(p.x, 0.0095f) * front;
+                    d[kRxSwallow] = glm::vec3(0.0f, 0.0f, 1.0f) * (ad * (0.0038f * g(p.y - (chinY - 0.018f), 0.0060f) - 0.0022f * g(p.y - (chinY - 0.034f), 0.0060f)));
+                }
+            }
+        }
+        for (int k = 0; k < kRfCount; ++k)
+            if (glm::dot(d[size_t(k)], d[size_t(k)]) > 1e-12f) { rigField_[size_t(k)].idx.push_back(int(i)); rigField_[size_t(k)].d.push_back(d[size_t(k)]); }
+    }
+}
+
+} // namespace fb

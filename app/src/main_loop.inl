@@ -141,6 +141,11 @@
                       {"blinkR", exprParams.eyelidBlinkR}, {"jaw", exprParams.jawAngleDeg},
                       {"eyeYaw", exprParams.eyeYawDeg}, {"eyePitch", exprParams.eyePitchDeg}, {"speech", exprParams.speechWeight},
                       {"purse", exprParams.lipPurseWeight}, {"facs", fx}};
+        {   // every face control by name (FaceRig.hpp)
+            nlohmann::json fc = nlohmann::json::object();
+            for (int i = 0; i < int(fb::faceControls().size()); ++i) fc[fb::faceControls()[size_t(i)].id] = fb::faceControlGet(exprParams, i);
+            st["face_controls"] = fc;
+        }
         const auto& sc = exprParams.sculpt;
         st["sculpt"] = {{"headWidthMm", sc.headWidthMm}, {"jawWidthMm", sc.jawWidthMm}, {"chinProjectionMm", sc.chinProjectionMm},
                         {"cheekFullnessMm", sc.cheekFullnessMm}, {"eyeSizePct", sc.eyeSizePct}, {"mouthWidthMm", sc.mouthWidthMm}};
@@ -637,6 +642,7 @@
         uint64_t h = fb::hashStr(fb::kHashSeed, kPreviewRendererVer);
         h = fb::hashStr(h, slot);
         h = fb::hashPod(h, headSig());
+        if (slot.rfind("expr/", 0) == 0) h = fb::hashStr(h, "rig.3");   // 2: the FACS names reach the right muscles
         h = fb::hashPod(h, PW);
         if (slot.rfind("hair/", 0) == 0) {
             if (gFBH) {
@@ -770,6 +776,7 @@
             for (size_t i = 0; i < fb::kExprStyleLibrary.size(); ++i) {
                 if (lbl == fb::kExprStyleLibrary[i].label) {
                     fb::applyExprStyle(int(i), exprParams);
+                    syncMouthOpenQ0();   // teeth and mouth interior of an open mouth
                     controller.evaluate(meshData, noseParams, exprParams);
                     gpuMesh.upload(meshData);
                     changedFace = true;
@@ -1066,9 +1073,10 @@
         if (syncResearchScalar(istate.renderMode)) {
             evaluateAndUpload(lastDeformMs, lastUploadMs);
         }
-        bodyHeadYaw = ccUi.headControlYaw;
+        bodyHeadYaw = exprParams.headYawDeg;
         istate.leftTool = (ccUi.tool >= 4 && ccUi.tool <= 6) ? ccUi.interactiveTool : 0;   // Phase 18 viewport tools
-        bodyHeadPitch = ccUi.headControlPitch;
+        bodyHeadPitch = exprParams.headPitchDeg;
+        bodyHeadRoll = exprParams.headRollDeg;
         if (timeline.playing && timeline.hasAnimation()) {   // keyframe playback drives the body and the face
             timeline.advance(std::min(dtSec, 0.1));
             if (applyTimelineNow()) evaluateAndUpload(lastDeformMs, lastUploadMs);
@@ -1115,8 +1123,9 @@
                 ccUi.timelineFrame = std::fmod(ccUi.timelineFrame + float(std::min(dtSec, 0.1) * 30.0), 240.0f);
             }
             if (gFBH->anim.mode == 0) {
-                gFBH->anim.manualYawDeg = ccUi.headControlYaw;
-                gFBH->anim.manualPitchDeg = ccUi.headControlPitch;
+                gFBH->anim.manualYawDeg = exprParams.headYawDeg;
+                gFBH->anim.manualPitchDeg = exprParams.headPitchDeg;
+                gFBH->anim.manualRollDeg = exprParams.headRollDeg;
             }
             auto tSim0 = std::chrono::high_resolution_clock::now();
             gFBH->update(std::min(dtSec, 1.0 / 20.0), fbhLights());
@@ -1322,10 +1331,24 @@
                         std::string rp = gHeadObjPath;
                         const size_t k = rp.rfind("_head.obj");
                         rp = (k != std::string::npos) ? rp.substr(0, k) + "_regions.json" : fs::path(rp).replace_extension("").string() + "_regions.json";
+                        if (!fs::exists(rp))   // heads built from a photo share the vertices of a shipped head, and so its region map
+                            for (const char* name : {"heads/face5_ohp_regions.json", "heads/girl_ohp_regions.json"}) {
+                                const std::string shared = cc::assets::resolve(name).string();
+                                std::ifstream in(shared);
+                                const auto j = nlohmann::json::parse(in, nullptr, false);
+                                if (j.is_object() && j.value("vertex_count", size_t(0)) == meshData.restPositions.size()) { rp = shared; break; }
+                            }
                         std::string merr;
                         meshEd.releaseGL();
                         meshEd.init(meshData, rp, merr);
                         meshEd.loadLayer(exprParams.sculpt);
+                        if (meshEd.hasLandmarks()) {   // the extra rig channels are shaped by this head's landmarks
+                            std::array<glm::vec3, 68> lm;
+                            for (int l = 0; l < 68; ++l) lm[size_t(l)] = meshEd.landmark(meshData.restPositions, l);
+                            controller.buildRigFields(meshData, lm);
+                            gWrinkles.build(meshData, lm);
+                            evaluateAndUpload(lastDeformMs, lastUploadMs);
+                        }
                         if (!merr.empty()) std::cerr << "Face Mesh editor: " << merr << "\n";
                         else std::cout << "Face Mesh editor: " << meshEd.vertexCount() << " vertices, " << meshEd.tris().size() << " triangles, "
                                        << meshEd.regionCount() << " regions, mirror " << int(meshEd.mirrorCoverage() * 100.0f) << "%\n";
@@ -1409,8 +1432,6 @@
                 ccCtx.hasPhotoBack = (photoCams.count("back") > 0);
                 ccCtx.researchScalarMode = &researchScalarMode;
                 ccCtx.isolateMask = &gResearch.isolateMask;
-                ccCtx.headControlYaw = &ccUi.headControlYaw;
-                ccCtx.headControlPitch = &ccUi.headControlPitch;
                 ccCtx.autoBlinkMode = &ccUi.autoBlinkMode;
                 if (lastExport.success) {
                     ccCtx.statusBanner = "Exported: " + lastExport.objPath;
@@ -1607,7 +1628,12 @@
                                              {"jaw", exprParams.jawAngleDeg}, {"browRaise", exprParams.browRaise}, {"browAsym", exprParams.browAsym},
                                              {"squint", exprParams.squintWeight}, {"blink", exprParams.eyelidBlink}, {"blinkL", exprParams.eyelidBlinkL},
                                              {"blinkR", exprParams.eyelidBlinkR}, {"eyeYaw", exprParams.eyeYawDeg}, {"eyePitch", exprParams.eyePitchDeg},
-                                             {"facs", fx}};
+                                             {"facs", fx}, {"facsL", exprParams.facsL}, {"facsR", exprParams.facsR}, {"wrinkle", exprParams.wrinkle},
+                                             {"wrinkleAuto", exprParams.wrinkleAuto}, {"jawShiftX", exprParams.jawShiftX}, {"jawForward", exprParams.jawForward},
+                                             {"headYaw", exprParams.headYawDeg}, {"headPitch", exprParams.headPitchDeg}, {"headRoll", exprParams.headRollDeg}};
+                        nlohmann::json rx = nlohmann::json::object();
+                        for (int k = 0; k < fb::kRxCount; ++k) if (exprParams.rigx[k] != 0.0f) rx[fb::kRigXName[k]] = exprParams.rigx[k];
+                        app["expr_state"]["rigx"] = rx;
                     }
                     {   // a photo-built head: the build folder is shared (the next build overwrites it), so the project keeps
                         // its own copy (head, rig, textures, fit report) and reload adopts it before the rest is restored
@@ -1666,6 +1692,12 @@
                         exprParams.eyelidBlink = e.value("blink", 0.0f); exprParams.eyelidBlinkL = e.value("blinkL", 0.0f);
                         exprParams.eyelidBlinkR = e.value("blinkR", 0.0f); exprParams.eyeYawDeg = e.value("eyeYaw", 0.0f);
                         exprParams.eyePitchDeg = e.value("eyePitch", 0.0f);
+                        exprParams.jawShiftX = e.value("jawShiftX", 0.0f); exprParams.jawForward = e.value("jawForward", 0.0f);
+                        exprParams.headYawDeg = e.value("headYaw", 0.0f); exprParams.headPitchDeg = e.value("headPitch", 0.0f); exprParams.headRollDeg = e.value("headRoll", 0.0f);
+                        exprParams.wrinkleAuto = e.value("wrinkleAuto", 1.0f);
+                        auto arr = [&](const char* k, float* to, size_t n) { for (size_t i = 0; i < n; ++i) to[i] = e.contains(k) && e[k].size() == n ? e[k][i].get<float>() : 0.0f; };
+                        arr("facsL", exprParams.facsL, 20); arr("facsR", exprParams.facsR, 20); arr("wrinkle", exprParams.wrinkle, fb::kWrinkleRegions);
+                        for (int k = 0; k < fb::kRxCount; ++k) exprParams.rigx[k] = e.contains("rigx") ? e["rigx"].value(fb::kRigXName[k], 0.0f) : 0.0f;
                         if (e.contains("facs") && e["facs"].size() == 20) for (int k = 0; k < 20; ++k) exprParams.facs[k] = e["facs"][size_t(k)];
                     }
                     if (app.contains("face_detail") && app["face_detail"].is_object()) {

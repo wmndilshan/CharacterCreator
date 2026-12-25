@@ -126,7 +126,7 @@ struct CharacterCreatorUIState {
     bool meshHideHair = true;         // hide the groom while editing (scalp / hairline visible)
     // Phase 20 display (CC-style form review): 0 shaded, 1 clay, 2 shaded + wire, 3 split (clay | wire)
     int displayMode = 0;
-    bool poseIK = false;              // Phase 20 Pose Editor: IK (effectors) or FK (joint rotation)
+    bool poseIK = true;               // Phase 20 Pose Editor: IK (effectors) or FK (joint rotation)
     // Phase 20 Feature Editor
     int feature = 3;                  // Head, Brows, Eyes, Nose, Cheeks, Mouth, Teeth, Jaw, Ears, Hair
     bool featureHandles = true;       // landmark drag handles in the viewport (Sculpt tab)
@@ -223,8 +223,9 @@ struct CharacterCreatorUIState {
 
     // HD Face Control & Categorized Expression Library & ActorMIXER & Auto-Blink
     bool showHDFaceControl = false;
-    float headControlYaw = 0.0f;
-    float headControlPitch = 0.0f;
+    bool faceMapOnFace = true;       // Edit Facial: the muscle zones lie on the character's own face and are pulled there
+    int hoverMuscle = -1;            // zone under the pointer, on the face or in the panel map
+    int bodyGrab = -1;               // body picker effector being dragged
     int exprCategory = 0;      // 0..5 (01-Happy .. 06-Brows & Eyes)
     int activeExprStyle = -1;
     int mixerWheelPreset = 0;  // 0=Universal, 1=Male, 2=Female
@@ -368,8 +369,6 @@ struct CharacterCreatorContext {
     bool dirtyAppearance = false;
     int* researchScalarMode = nullptr;
     int* isolateMask = nullptr;
-    float* headControlYaw = nullptr;
-    float* headControlPitch = nullptr;
     int* autoBlinkMode = nullptr;
     std::string statusBanner;
 };

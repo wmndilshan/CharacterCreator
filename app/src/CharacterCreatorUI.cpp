@@ -360,8 +360,12 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
         if (!feq(a.expr.au[k], b.expr.au[k])) return false;
     }
     for (int k = 0; k < 20; ++k) {
-        if (!feq(a.expr.facs[k], b.expr.facs[k])) return false;
+        if (!feq(a.expr.facs[k], b.expr.facs[k]) || !feq(a.expr.facsL[k], b.expr.facsL[k]) || !feq(a.expr.facsR[k], b.expr.facsR[k])) return false;
     }
+    for (int k = 0; k < kRxCount; ++k) if (!feq(a.expr.rigx[k], b.expr.rigx[k])) return false;
+    for (int k = 0; k < kWrinkleRegions; ++k) if (!feq(a.expr.wrinkle[k], b.expr.wrinkle[k])) return false;
+    if (!feq(a.expr.wrinkleAuto, b.expr.wrinkleAuto) || !feq(a.expr.headYawDeg, b.expr.headYawDeg) || !feq(a.expr.headPitchDeg, b.expr.headPitchDeg) ||
+        !feq(a.expr.headRollDeg, b.expr.headRollDeg)) return false;
 
     const auto& ka = a.skin; const auto& kb = b.skin;
     if (ka.skinAtlasPreset != kb.skinAtlasPreset || !feq(ka.melaninShift, kb.melaninShift) ||
@@ -1077,204 +1081,6 @@ static void setStudioCameraView(CharacterCreatorContext& ctx, int idx) {
     case 5: ctx.camera->setPreset(CameraPreset::EyesCloseUp); break;
     case 6: ctx.camera->setPreset(CameraPreset::LeftEarCloseUp); break;
     default: break;
-    }
-}
-
-static void drawHDFaceControlBoard(CharacterCreatorContext& ctx, CharacterCreatorActions& act,
-                                   CharacterCreatorUIState& ui, bool compactMode, bool& anyCommit) {
-    if (!ctx.expr) return;
-    auto& ex = *ctx.expr;
-    const float availW = ImGui::GetContentRegionAvail().x;
-    const float boardW = std::max(240.0f, availW);
-    const float boardH = compactMode ? 286.0f : 352.0f;
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const float cx = p0.x + boardW * 0.5f;
-    const float cy = p0.y + boardH * 0.48f;
-    const float sc = std::min(boardW / 320.0f, boardH / 320.0f);
-    auto P = [&](float dx, float dy) -> ImVec2 {
-        return ImVec2(cx + dx * sc, cy + dy * sc);
-    };
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, ImVec2(p0.x + boardW, p0.y + boardH), IM_COL32(16, 20, 28, 255), 6.0f);
-    dl->AddRect(p0, ImVec2(p0.x + boardW, p0.y + boardH), kU32Border, 6.0f);
-
-    // Subtle anatomical head wireframe behind control rails
-    ImVec2 headOutline[] = {
-        P(0, -138), P(58, -124), P(88, -76), P(90, -10), P(80, 56),
-        P(48, 108), P(0, 128), P(-48, 108), P(-80, 56), P(-90, -10), P(-88, -76), P(-58, -124)
-    };
-    dl->AddPolyline(headOutline, 12, IM_COL32(95, 112, 140, 165), ImDrawFlags_Closed, 1.5f);
-    dl->AddBezierCubic(P(-90, -18), P(-108, -28), P(-108, 26), P(-86, 24), IM_COL32(82, 98, 125, 130), 1.2f);
-    dl->AddBezierCubic(P(90, -18),  P(108, -28),  P(108, 26),  P(86, 24),  IM_COL32(82, 98, 125, 130), 1.2f);
-    dl->AddEllipse(P(-36, -32), ImVec2(22 * sc, 11 * sc), IM_COL32(85, 102, 130, 120));
-    dl->AddEllipse(P(36, -32),  ImVec2(22 * sc, 11 * sc), IM_COL32(85, 102, 130, 120));
-    dl->AddLine(P(0, -32), P(0, 16), IM_COL32(85, 102, 130, 110), 1.0f);
-    dl->AddLine(P(-28, 56), P(28, 56), IM_COL32(95, 112, 140, 135), 1.2f);
-    dl->AddLine(P(-32, 116), P(-26, 152), IM_COL32(75, 90, 116, 110), 1.1f);
-    dl->AddLine(P(32, 116),  P(26, 152),  IM_COL32(75, 90, 116, 110), 1.1f);
-
-    // Helper: 1D vertical rail gizmo (drag up/down -> val in [vmin, vmax])
-    auto rail1D = [&](const char* id, float dx, float dy, float lenPx, const char* tip,
-                      float& val, float vmin, float vmax, float* symPartner = nullptr) {
-        ImVec2 c = P(dx, dy);
-        float halfH = lenPx * sc * 0.5f;
-        float norm = (vmax > vmin) ? std::clamp((val - vmin) / (vmax - vmin), 0.0f, 1.0f) : 0.5f;
-        float knobY = (c.y + halfH) - norm * (2.0f * halfH);
-        bool activeDot = std::abs(val) > 0.02f;
-
-        ImVec2 hitMin(c.x - 9.0f * sc, c.y - halfH - 4.0f);
-        ImVec2 hitMax(c.x + 9.0f * sc, c.y + halfH + 4.0f);
-        ImGui::SetCursorScreenPos(hitMin);
-        ImGui::InvisibleButton(id, ImVec2(hitMax.x - hitMin.x, hitMax.y - hitMin.y));
-        bool hov = ImGui::IsItemHovered();
-        bool actv = ImGui::IsItemActive();
-
-        if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            val = std::clamp(0.0f, vmin, vmax);
-            if (symPartner) *symPartner = val;
-            ctx.dirtyGeometry = true;
-            anyCommit = true;
-        } else if (actv && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.5f)) {
-            float dyDrag = -ImGui::GetIO().MouseDelta.y;
-            val = std::clamp(val + (dyDrag / std::max(12.0f, 2.0f * halfH)) * (vmax - vmin), vmin, vmax);
-            if (symPartner && ui.muscleSymmetry) *symPartner = val;
-            ex.preset = ExpressionPreset::Custom;
-            ctx.dirtyGeometry = true;
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-        if (hov) ImGui::SetTooltip("%s: %.2f (double-click to zero)", tip, val);
-
-        ImU32 railCol = (hov || actv) ? IM_COL32(160, 185, 220, 210) : IM_COL32(95, 112, 138, 165);
-        dl->AddLine(ImVec2(c.x, c.y - halfH), ImVec2(c.x, c.y + halfH), railCol, 1.5f);
-        ImU32 dotCol = (actv || activeDot) ? IM_COL32(56, 189, 248, 255) : IM_COL32(225, 232, 240, 235);
-        dl->AddCircleFilled(ImVec2(c.x, knobY), (hov || actv) ? 5.2f : 4.0f, dotCol);
-    };
-
-    // Helper: 2D XY box joystick gizmo
-    auto box2D = [&](const char* id, float dx, float dy, float boxPx, const char* tip,
-                     float& vx, float vxMin, float vxMax, float& vy, float vyMin, float vyMax) {
-        ImVec2 c = P(dx, dy);
-        float h = boxPx * sc * 0.5f;
-        ImVec2 r0(c.x - h, c.y - h), r1(c.x + h, c.y + h);
-        ImGui::SetCursorScreenPos(r0);
-        ImGui::InvisibleButton(id, ImVec2(2.0f * h, 2.0f * h));
-        bool hov = ImGui::IsItemHovered();
-        bool actv = ImGui::IsItemActive();
-
-        if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            vx = std::clamp(0.0f, vxMin, vxMax);
-            vy = std::clamp(0.0f, vyMin, vyMax);
-            ctx.dirtyGeometry = true;
-            anyCommit = true;
-        } else if (actv && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.5f)) {
-            ImVec2 d = ImGui::GetIO().MouseDelta;
-            vx = std::clamp(vx + (d.x / std::max(14.0f, 2.0f * h)) * (vxMax - vxMin), vxMin, vxMax);
-            vy = std::clamp(vy - (d.y / std::max(14.0f, 2.0f * h)) * (vyMax - vyMin), vyMin, vyMax);
-            ex.preset = ExpressionPreset::Custom;
-            ctx.dirtyGeometry = true;
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-        if (hov) ImGui::SetTooltip("%s (X=%.2f, Y=%.2f)", tip, vx, vy);
-
-        bool nonzero = std::abs(vx) > 0.02f || std::abs(vy) > 0.02f;
-        dl->AddRectFilled(r0, r1, IM_COL32(22, 28, 38, 220), 3.0f);
-        dl->AddRect(r0, r1, (hov || actv || nonzero) ? IM_COL32(56, 189, 248, 230) : IM_COL32(105, 122, 150, 175), 3.0f);
-        dl->AddLine(ImVec2(c.x - h, c.y), ImVec2(c.x + h, c.y), IM_COL32(70, 82, 105, 110), 1.0f);
-        dl->AddLine(ImVec2(c.x, c.y - h), ImVec2(c.x, c.y + h), IM_COL32(70, 82, 105, 110), 1.0f);
-
-        float nx = (vxMax > vxMin) ? std::clamp((vx - vxMin) / (vxMax - vxMin), 0.0f, 1.0f) : 0.5f;
-        float ny = (vyMax > vyMin) ? std::clamp((vy - vyMin) / (vyMax - vyMin), 0.0f, 1.0f) : 0.5f;
-        ImVec2 kp(r0.x + nx * (2.0f * h), r1.y - ny * (2.0f * h));
-        dl->AddCircleFilled(kp, 4.2f, nonzero ? IM_COL32(56, 189, 248, 255) : IM_COL32(225, 232, 240, 235));
-    };
-
-    // Place anatomical controls on wireframe head (Left/Right mirrored layout + bottom lip boxes)
-    float dummyYaw = ctx.headControlYaw ? *ctx.headControlYaw : 0.0f;
-    float dummyPitch = ctx.headControlPitch ? *ctx.headControlPitch : 0.0f;
-    box2D("##hdHead", -118.0f, -110.0f, 32.0f, "Head Tilt Yaw / Pitch",
-          dummyYaw, -22.0f, 22.0f, dummyPitch, -16.0f, 16.0f);
-    if (ctx.headControlYaw) *ctx.headControlYaw = dummyYaw;
-    if (ctx.headControlPitch) *ctx.headControlPitch = dummyPitch;
-    dl->AddText(ImVec2(P(-132, -138).x, P(-132, -138).y), IM_COL32(148, 163, 184, 210), "Head");
-
-    // Brows (Inner, Center, Outer L/R)
-    rail1D("##hdBrIn", 0.0f, -86.0f, 28.0f, "Inner Brow Up (AU1)", ex.facs[10], 0.0f, 1.2f);
-    rail1D("##hdBrL", -44.0f, -78.0f, 30.0f, "Brow Raise / Furrow L", ex.browRaise, -1.0f, 1.0f);
-    rail1D("##hdBrR",  44.0f, -78.0f, 30.0f, "Brow Asym R", ex.browAsym, -1.0f, 1.0f);
-    rail1D("##hdBrOutL", -68.0f, -66.0f, 26.0f, "Outer Brow Lift (AU2)", ex.facs[11], 0.0f, 1.2f);
-    rail1D("##hdBrOutR",  68.0f, -66.0f, 26.0f, "Brow Lowerer (AU4)", ex.facs[12], 0.0f, 1.2f);
-
-    // Eyes (Gaze XY + Left/Right Eyelid Blink + Eye Widen/Squint)
-    box2D("##hdGaze", 0.0f, -34.0f, 26.0f, "Eye Gaze XY",
-          ex.eyeYawDeg, -24.0f, 24.0f, ex.eyePitchDeg, -16.0f, 16.0f);
-    rail1D("##hdLidL", -56.0f, -32.0f, 26.0f, "Left Eyelid Blink", ex.eyelidBlinkL, 0.0f, 1.0f,
-           ui.muscleSymmetry ? &ex.eyelidBlinkR : nullptr);
-    rail1D("##hdLidR",  56.0f, -32.0f, 26.0f, "Right Eyelid Blink", ex.eyelidBlinkR, 0.0f, 1.0f,
-           ui.muscleSymmetry ? &ex.eyelidBlinkL : nullptr);
-    rail1D("##hdEyeWide", -36.0f, -32.0f, 24.0f, "Eye Widen (AU5)", ex.facs[13], 0.0f, 1.2f);
-    rail1D("##hdSquint",   36.0f, -32.0f, 24.0f, "Lid Squint (AU7)", ex.squintWeight, 0.0f, 1.0f);
-
-    // Cheeks & Nose Wrinkle
-    rail1D("##hdChkL", -66.0f, 4.0f, 26.0f, "Cheek Raise L (AU6)", ex.au[2], 0.0f, 1.5f,
-           ui.muscleSymmetry ? &ex.au[3] : nullptr);
-    rail1D("##hdChkR",  66.0f, 4.0f, 26.0f, "Cheek Raise R (AU6)", ex.au[3], 0.0f, 1.5f,
-           ui.muscleSymmetry ? &ex.au[2] : nullptr);
-    rail1D("##hdNose", 0.0f, 2.0f, 26.0f, "Nose Wrinkle (AU9)", ex.facs[15], 0.0f, 1.2f);
-    rail1D("##hdSneer", 22.0f, 10.0f, 24.0f, "Upper Lip Sneer", ex.facs[19], 0.0f, 1.2f);
-
-    // Mouth Corners, Upper/Lower Lips, Jaw XY, Bottom Purse/Press Boxes
-    rail1D("##hdSmL", -54.0f, 46.0f, 30.0f, "Smile Pull L (AU12L)", ex.facs[2], 0.0f, 1.2f,
-           ui.muscleSymmetry ? &ex.facs[3] : nullptr);
-    rail1D("##hdSmR",  54.0f, 46.0f, 30.0f, "Smile Pull R (AU12R)", ex.facs[3], 0.0f, 1.2f,
-           ui.muscleSymmetry ? &ex.facs[2] : nullptr);
-    rail1D("##hdUpLip", 0.0f, 34.0f, 24.0f, "Upper Lip Raise (AU10)", ex.facs[7], 0.0f, 1.2f);
-    rail1D("##hdDnLip", 0.0f, 74.0f, 24.0f, "Lower Lip Down (AU16)", ex.facs[8], 0.0f, 1.2f);
-    rail1D("##hdFrown", -32.0f, 68.0f, 24.0f, "Mouth Frown (AU15)", ex.facs[4], 0.0f, 1.2f);
-    rail1D("##hdWide",   32.0f, 68.0f, 24.0f, "Mouth Wide (AU20)", ex.facs[1], 0.0f, 1.2f);
-
-    float invJaw = -ex.jawAngleDeg;
-    box2D("##hdJaw", 0.0f, 104.0f, 28.0f, "Jaw Shift X / Open Down",
-          ex.jawShiftX, -1.0f, 1.0f, invJaw, -24.0f, 0.0f);
-    ex.jawAngleDeg = -invJaw;
-
-    box2D("##hdPurse", -114.0f, 92.0f, 28.0f, "Lip Purse (X) / Funnel (Y)",
-          ex.facs[5], 0.0f, 1.2f, ex.facs[6], 0.0f, 1.2f);
-    dl->AddText(ImVec2(P(-132, 110).x, P(-132, 110).y), IM_COL32(148, 163, 184, 210), "Purse/Funnel");
-
-    box2D("##hdPress", 114.0f, 92.0f, 28.0f, "Lip Press (X) / Chin Raise (Y)",
-          ex.facs[17], 0.0f, 1.2f, ex.facs[18], 0.0f, 1.2f);
-    dl->AddText(ImVec2(P(86, 110).x, P(86, 110).y), IM_COL32(148, 163, 184, 210), "Press/Chin");
-
-    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + boardH + 6.0f));
-    ImGui::Dummy(ImVec2(1.0f, 1.0f));
-
-    // Bottom quick Viseme strip + Reset to Zero
-    static constexpr const char* kQVNames[9] = {"None", "AA", "EE", "IH", "OH", "OO", "FV", "MBP", "SH"};
-    float vw = std::floor((boardW - 12.0f) / 5.0f);
-    for (int vi = 0; vi < 9; ++vi) {
-        if (vi % 5 != 0) ImGui::SameLine(0.0f, 3.0f);
-        bool sel = (vi == 0 && ui.activeViseme < 0 && ex.preset == ExpressionPreset::Neutral) || (ui.activeViseme == vi - 1);
-        ImGui::PushID(960 + vi);
-        if (studioTabBtn(kQVNames[vi], sel, ImVec2(vw, 22.0f), ctx.fontSemibold)) {
-            if (vi == 0) {
-                ui.activeViseme = -1;
-                if (act.applyExpressionPreset) act.applyExpressionPreset(ExpressionPreset::Neutral);
-            } else {
-                ui.activeViseme = vi - 1;
-                if (act.applyViseme) act.applyViseme(vi - 1, ui.visemeStrength);
-            }
-            anyCommit = true;
-        }
-        ImGui::PopID();
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (ImGui::Button("Reset##hdZ", ImVec2(vw, 22.0f))) {
-        ui.activeViseme = -1;
-        if (ctx.headControlYaw) *ctx.headControlYaw = 0.0f;
-        if (ctx.headControlPitch) *ctx.headControlPitch = 0.0f;
-        if (act.applyExpressionPreset) act.applyExpressionPreset(ExpressionPreset::Neutral);
-        anyCommit = true;
     }
 }
 
@@ -2405,6 +2211,7 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
 #include "skin_ui.inl"
 #include "hair_ui.inl"
 #include "face_map_ui.inl"
+#include "face_board_ui.inl"
 namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, const std::string& name, float t, int layer = -1); }
 #include "photo_workspace_ui.inl"
 #include "mesh_editor_ui.inl"
@@ -2747,7 +2554,7 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                         studioSectionHeader("Edit Facial", ctx.fontBold);
                         {   // Muscle | Expression | Modify, then the two special boards
                             struct Sub { const char* label; int tab; };
-                            static constexpr Sub kMain[3] = {{"Muscle", 0}, {"Expression", 2}, {"Modify", 4}}, kMore[2] = {{"Viseme", 3}, {"Control board", 1}};
+                            static constexpr Sub kMain[3] = {{"Muscle", 0}, {"Expression", 2}, {"Modify", 4}}, kMore[2] = {{"Viseme", 3}, {"All controls", 1}};
                             const float aw = ImGui::GetContentRegionAvail().x;
                             for (int s = 0; s < 3; ++s) {
                                 if (s) ImGui::SameLine(0.0f, 3.0f);
@@ -2775,8 +2582,8 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                                 gHistory.pushIfChanged(ctx);
                             };
                             auto zero = [&]() {
-                                if (act.applyExpressionPreset) act.applyExpressionPreset(ExpressionPreset::Neutral);
-                                for (float& a : ctx.expr->au) a = 0.0f;
+                                faceControlsReset(*ctx.expr);
+                                for (float& w : ctx.expr->wrinkle) w = 0.0f;
                                 ui.activeViseme = -1; ui.activeExprStyle = -1;
                                 ctx.dirtyGeometry = true;
                             };
@@ -2792,7 +2599,11 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                         ImGui::Spacing();
                     }
 
-                    // --- Sub-tab 0: the muscle map: a clay head whose muscles are pulled with the mouse ---
+                    // --- Sub-tab 0: the map of the general FLAME face; its areas move the same areas of the character ---
+                    if (!searching && ui.editFacialSubTab <= 1) {
+                        ImGui::Checkbox("Show the same areas on the character", &ui.faceMapOnFace);
+                        uiProbeNote("Muscles on the face");
+                    }
                     if (!searching && ui.editFacialSubTab == 0) {
                         drawMuscleMap(ctx, ui, anyCommit);
                         const int z = std::clamp(ui.activeMuscleZone, 0, kFaceMuscleCount - 1);
@@ -2811,27 +2622,19 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                             ImGui::TextWrapped("%s.", mu.motion);
                             ImGui::PopStyleColor();
                         }
-                        const MuscleControls mc = faceMuscleControls(*ctx.expr, z, ui.muscleSymmetry);
-                        for (size_t k = 0; k < mc.own.size(); ++k) {
-                            const MuscleControl& c = mc.own[k];
-                            const float before = *c.value;
-                            trackSlider(c.label, c.value, c.lo, c.hi, 0.0f, c.hi > 10.0f ? "%.1f" : "%.2f", ctx.dirtyGeometry);
-                            if (*c.value != before) { ctx.expr->preset = ExpressionPreset::Custom; if (mc.mirror[k]) *mc.mirror[k] = *c.value; }
-                        }
-                        ImGui::Spacing();
-                        studioSectionHeader("Eyes", ctx.fontBold);
-                        trackSlider("Gaze Horizontal (deg)", &ctx.expr->eyeYawDeg, -24.0f, 24.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
-                        trackSlider("Gaze Vertical (deg)", &ctx.expr->eyePitchDeg, -16.0f, 16.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
-                        trackSlider("Eyelid Blink (Both)", &ctx.expr->eyelidBlink, 0.0f, 1.0f, 0.0f, "%.2f", ctx.dirtyGeometry);
+                        for (int c : faceMuscleControls(z)) faceboard::row(ctx, ui, c, anyCommit);
                     }
 
-                    // --- Sub-tab 1: Embedded HD Face Control Rig Board ---
+                    // --- Sub-tab 1: every control of the face as sliders, and the board with rails on the face ---
                     if (!searching && ui.editFacialSubTab == 1) {
-                        studioSectionHeader("HD Face Control Board", ctx.fontBold);
-                        drawHDFaceControlBoard(ctx, act, ui, true, anyCommit);
-                        if (ImGui::Button("Pop Out Floating Board...", ImVec2(-1.0f, 24.0f))) {
-                            ui.showHDFaceControl = true;
+                        if (ui20::iconLabelButton(fbicon::kLayoutDashboard, "Open the control board##hdOpen", nullptr, "Rails and pads on the character's own face", ui.showHDFaceControl, ImVec2(-1.0f, 28.0f))) ui.showHDFaceControl = !ui.showHDFaceControl;
+                        uiProbeNote("Open the control board");
+                        for (const char* g : {"Brow", "Eyes", "Nose", "Cheeks", "Mouth", "Lips", "Jaw", "Tongue", "Neck", "Ears", "Head"}) {
+                            studioSectionHeader(g, ctx.fontBold);
+                            faceboard::group(ctx, ui, g, anyCommit);
                         }
+                        studioSectionHeader("Wrinkles", ctx.fontBold);
+                        faceboard::wrinkles(ctx, anyCommit);
                     }
 
                     // --- Sub-tab 2: Categorized Expression Library (6 categories x 6 variations) ---
@@ -3937,25 +3740,7 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
         ImGui::End();
     }
 
-    // --- Floating HD Face Control Panel (iClone 8 / CC5 Style Interactive 2D Board) ---
-    if (ui.showHDFaceControl && ctx.expr) {
-        const ViewportMetrics vmH = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui);
-        float panelW = std::min(430.0f, std::max(330.0f, float(vmH.vw) * 0.56f));
-        float panelH = std::min(510.0f, float(vmH.panelH) - 16.0f);
-        ImGui::SetNextWindowPos(ImVec2(float(vmH.vx + vmH.vw) - panelW - 8.0f, vmH.topH + 8.0f), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_Appearing);
-        if (ImGui::Begin("HD Face Control", &ui.showHDFaceControl, ImGuiWindowFlags_NoCollapse)) {
-            bool boardCommit = false;
-            if (studioSlider("Expressiveness", &ctx.expr->expressiveness, 0.0f, 1.5f, 1.0f, "%.2f", nullptr, ctx.fontMono)) {
-                ctx.dirtyGeometry = true;
-            }
-            if (ImGui::IsItemDeactivatedAfterEdit()) boardCommit = true;
-            ImGui::Checkbox("Mirror Symmetry", &ui.muscleSymmetry);
-            drawHDFaceControlBoard(ctx, act, ui, false, boardCommit);
-            if (boardCommit) gHistory.pushIfChanged(ctx);
-        }
-        ImGui::End();
-    }
+    drawHDFaceControlWindow(ctx, act, ui);
 
     // --- Floating ActorMIXER Panel (CC5 6-Slot Radial Head & Feature Blender) ---
     if (ui.showActorMixer && ctx.expr && ctx.nose) {
@@ -4953,6 +4738,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     drawMeshEditViewport(ctx, act, ui, vm);   // Phase 20
     drawGroomViewport(ctx, ui, vm);           // manual groom guides / brushes
     drawBeardViewport(ctx, ui, vm);           // beard brush
+    drawFaceZonesViewport(ctx, ui, vm);       // facial muscles on the face
     if (!ui.meshEdit) drawClothToolsViewport(ctx, vm);
     drawViewportNav(ctx, act, ui, vm);
     if (ui.rightTab == 0 || ui.rightTab == 1) drawFeatureHandles(ctx, ui, vm);

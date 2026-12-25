@@ -6,6 +6,7 @@ in vec3 vToCam;
 in vec3 vNormal;
 in vec2 vTexCoord;
 in float vAO;
+in float vWrinkle;
 in vec3 vRelC;
 in vec3 vHairUvw;
 in vec3 vLocalPos;
@@ -17,6 +18,8 @@ out vec4 FragColor;
 uniform sampler2D uAlbedoTex;
 uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scan detail or layered identity normal)
 uniform sampler2D uFaceDetailExprTex; // layered full-expression tangent normal map (unit 12)
+uniform sampler2D uWrinkleTex;      // expression wrinkles: tangent slopes in rg, groove depth in b (WrinkleMap.hpp)
+uniform int uHasWrinkles;
 uniform vec4 uFaceDetailParams;     // x: idStrength, y: exprWeight, z: hasLayeredExpr (0/1), w: legacyStrength
 uniform int uHasHeadNormal;
 uniform sampler2D uHeadRoughTex;    // per-head roughness / specular maps (scan detail), relative to their medians
@@ -183,6 +186,12 @@ void main() {
     if (!gl_FrontFacing) N = -N;
 #ifdef FAST_SKIN_ONLY
     if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, evalHeadDetailNormal(vTexCoord));
+    float groove = 0.0;
+    if (uHasWrinkles == 1 && vWrinkle > 0.01) {
+        vec3 wr = texture(uWrinkleTex, vTexCoord).xyz;
+        N = perturbByUvNormalMap(N, vRelC, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * vWrinkle * 2.3, 1.0)));
+        groove = wr.z * min(vWrinkle, 1.0);
+    }
 #endif
     vec3 V = normalize(vToCam);
 
@@ -195,6 +204,7 @@ void main() {
         vec3 texSample = texture(uAlbedoTex, vTexCoord).rgb;
         albedo = mix(texSample, texSample * uBaseColor, 0.10);
     }
+    albedo *= vec3(1.0) - groove * vec3(0.34, 0.44, 0.46);   // light is caught in the groove
 
     vec2 dLip = (vTexCoord - vec2(0.50, 0.402)) * vec2(11.7647, 16.1290);
     float lipMask = 1.0 - smoothstep(0.4624, 1.21, dot(dLip, dLip));

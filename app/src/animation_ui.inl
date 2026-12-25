@@ -42,7 +42,7 @@ static View& view() { static View v; return v; }
 static const char* groupOf(const std::string& id) {
     if (id.rfind("body.root", 0) == 0) return "Root";
     if (id.rfind("body.", 0) == 0) return "Body";
-    if (id.rfind("facs.", 0) == 0) return "FACS";
+    if (id.rfind("facs", 0) == 0) return "FACS";
     if (id.rfind("gaze.", 0) == 0 || id.find("blink") != std::string::npos) return "Eyes";
     return "Face";
 }

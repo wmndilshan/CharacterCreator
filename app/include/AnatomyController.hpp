@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mesh.hpp"
+#include <array>
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
@@ -110,6 +111,17 @@ enum class ExpressionPreset {
     PhotoMatchFLAME     // exact fitted FLAME expression delta transferred into studio-head space
 };
 
+// Extra rig channels (FaceRig.hpp gives each a control). Ranges: signed channels [-1, 1], the others [0, 1].
+enum RigX : int {
+    kRxMouthX = 0, kRxMouthY, kRxRollUp, kRxRollLow, kRxThickUp, kRxThickLow, kRxBite, kRxToward, kRxTogether,
+    kRxFlareL, kRxFlareR, kRxFoldL, kRxFoldR, kRxDimpleL, kRxDimpleR, kRxSuckL, kRxSuckR, kRxLowLidL, kRxLowLidR,
+    kRxNeck, kRxSwallow, kRxEarUpL, kRxEarUpR, kRxTongueOut, kRxTongueUp, kRxTongueSide,
+    kRxEyeTurnL, kRxEyeTurnR, kRxEyeLiftL, kRxEyeLiftR,      // one eye against the other: 1 = 20 deg
+    kRxCount
+};
+enum RigField : int { kRfUpperUp = kRxCount, kRfLowerDown, kRfCount };   // fields behind the FACS lip channels, not channels themselves
+constexpr int kWrinkleRegions = 13;
+
 struct ExpressionParams {
     ExpressionPreset preset = ExpressionPreset::Neutral;
     float smileWeight = 0.0f;      // [0, 1] closed smile blend
@@ -130,6 +142,12 @@ struct ExpressionParams {
     // 7:LipUpperUp 8:LipLowerDn 9:LipStretch 10:BrowUpIn 11:BrowUpOut
     // 12:BrowDown 13:EyeWide 14:Squint 15:NoseWrinkle 16:CheekPuff
     // 17:MouthPress 18:ChinRaise 19:Sneer
+    float facsL[20] = {0.0f};      // one side against the other: the left / right half of the face gets facs + facsL / facsR
+    float facsR[20] = {0.0f};
+    float rigx[kRxCount] = {0.0f}; // extra rig channels (RigX)
+    float headYawDeg = 0.0f, headPitchDeg = 0.0f, headRollDeg = 0.0f;   // head turn / nod / tilt (neck + head joints)
+    float wrinkle[kWrinkleRegions] = {0.0f};  // [0, 1] wrinkles held by hand per region (FaceRig.hpp kWrinkleRegion)
+    float wrinkleAuto = 1.0f;      // [0, 2] strength of the wrinkles the expression itself makes
     float browRaise = 0.0f;        // [-1, +1] brow depress/furrow (<0) to frontalis raise (>0)
     float browAsym = 0.0f;         // [-1, +1] left vs right brow asymmetry
     float squintWeight = 0.0f;     // [0, 1] orbicularis oculi squint / AU7
@@ -175,6 +193,12 @@ struct RigDeltaField {
 };
 
 class AnatomyController {
+    struct SparseField { std::vector<int> idx; std::vector<glm::vec3> d; };
+    std::array<SparseField, kRfCount> rigField_;
+    std::vector<float> rigFieldW_;      // lips-together: change of the jaw weight per vertex
+    std::array<std::vector<glm::vec3>, 20> facsOther_;   // the expression basis carried over to a head with another vertex count
+    void bindBasisToHead(const FaceMeshData& mesh);
+    std::vector<float> rigSide_;        // 1 = left half, 0 = right half, smooth across the middle
 public:
     bool loadRigData(const std::string& jsonPath, const FaceMeshData& meshData, std::string& outError);
     bool loadParametricBasis(const std::string& binPath, std::string& outError);
@@ -182,6 +206,10 @@ public:
     void applyPreset(ExpressionPreset preset, ExpressionParams& params) const;
     void applyViseme(int visemeIdx, float strength, ExpressionParams& params) const;
     void evaluate(FaceMeshData& meshData, const NoseParams& nose, const ExpressionParams& expr) const;
+
+    // deformation fields of the RigX channels, bound to this head from its 68 landmarks (rest pose)
+    void buildRigFields(const FaceMeshData& mesh, const std::array<glm::vec3, 68>& lm);
+    bool hasRigFields() const { return !rigFieldW_.empty(); }
 
     bool hasRigData() const { return loaded_; }
     bool hasEyeRig() const { return hasEyeRig_; }

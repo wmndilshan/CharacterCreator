@@ -77,7 +77,14 @@ const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short 
 const BEARD_FIELDS = ["lengthMm", "density", "moustache", "chin", "cheeks", "sideburns", "neck", "cheekLineMm", "neckLineMm", "jawBandMm", "edgeSoftness",
   "widthScale", "messiness", "curl", "clump", "sideLength", "chinLength", "moustacheLength", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage", "photoSkin"] as const;
 const FACE_MUSCLES = ["Inner brow", "Outer brow L", "Outer brow R", "Upper lid L", "Upper lid R", "Cheek raiser L", "Cheek raiser R", "Nose", "Upper lip", "Mouth corner L", "Mouth corner R",
-  "Lower lip", "Jaw", "Brow squeeze", "Lower lid L", "Lower lid R", "Cheek puff L", "Cheek puff R", "Chin"] as const;
+  "Lower lip", "Jaw", "Brow squeeze", "Lower lid L", "Lower lid R", "Cheek puff L", "Cheek puff R", "Chin", "Nostril L", "Nostril R", "Eye L", "Eye R", "Neck"] as const;
+// the table of app/src/FaceRig.cpp; a sided control without .L / .R moves both sides
+const FACE_CONTROLS = ["brow.inner", "brow.outer", "brow.lower", "brow.height", "eye.close", "eye.wide", "eye.squint", "eye.lowerlid", "eye.look.side", "eye.look.up", "eye.turn", "eye.lift",
+  "nose.wrinkle", "nose.sneer", "nose.flare", "cheek.raise", "cheek.puff", "cheek.suck", "cheek.fold", "mouth.smile", "mouth.pull", "mouth.frown", "mouth.stretch", "mouth.dimple",
+  "mouth.upper", "mouth.lower", "mouth.side", "mouth.updown", "mouth.wide", "mouth.together", "lips.pucker", "lips.purse", "lips.funnel", "lips.toward", "lips.press", "lips.bite",
+  "lips.roll.upper", "lips.roll.lower", "lips.thick.upper", "lips.thick.lower", "jaw.open", "jaw.side", "jaw.forward", "jaw.chin", "tongue.out", "tongue.up", "tongue.side",
+  "neck.tighten", "neck.swallow", "ear.up", "head.turn", "head.nod", "head.tilt"] as const;
+const WRINKLES = ["forehead", "frown", "undereye", "bunny", "crow.L", "crow.R", "fold.L", "fold.R", "cheek", "lip", "marionette", "chin", "neck"] as const;
 const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
   "face.browAsym", "face.blink", "face.blinkL", "face.blinkR", "face.jaw", "face.jawShift", "face.jawFwd"];
 
@@ -238,13 +245,32 @@ const characterTools: ToolDef[] = [
     description: "Pull facial muscles as in Edit Facial: up (+ lifts / contracts, - lowers) and side (+ outwards) in units of the muscle's range; reset lets go first. L / R are the character's sides; " +
       "symmetric moves both. Jaw opens with up < 0. Key the result with animation.key_current.",
     schema: z.object({
-      moves: z.array(z.object({ muscle: z.enum(FACE_MUSCLES), up: z.number().min(-2).max(2).default(0), side: z.number().min(-2).max(2).default(0), reset: z.boolean().default(false) })).min(1).max(19),
+      moves: z.array(z.object({ muscle: z.enum(FACE_MUSCLES), up: z.number().min(-2).max(2).default(0), side: z.number().min(-2).max(2).default(0), reset: z.boolean().default(false) })).min(1).max(24),
       symmetric: z.boolean().default(true)
     }),
     run: (a, ctx) => guard(ctx, async () => {
       const out = [];
       for (const m of a.moves) out.push(await apply(ctx, "face.muscle", { ...m, symmetric: a.symmetric }));
       return ok(out.map((r: any) => `${r.muscle}: ${r.controls.map((c: any) => `${c.control} ${(+c.value).toFixed(2)}`).join(", ")}`).join("; "), ctx, "command", { data: out });
+    }),
+  }),
+  defineTool({
+    name: "face.control", risk: "edit", scopes: ["Character", "Animation"],
+    description: "The full face rig: set any control of the HD Face Control board to a value, both sides or one (side is the CHARACTER's side). Weights run 0..1 (signed controls -1..1); jaw.open 0..24, " +
+      "eye.look.side -24..24, eye.look.up -16..16, head.turn -60..60, head.nod -35..35 and head.tilt -30..30 are degrees; + is the character's left / up. mouth.together keeps the lips closed while the jaw opens. " +
+      "Wrinkles 0..1 hold a wrinkle region by hand; wrinkle_auto 0..2 scales the wrinkles the expression makes. reset zeroes the face first. Key the result with animation.key_current.",
+    schema: z.object({
+      values: z.array(z.object({ control: z.enum(FACE_CONTROLS), side: z.enum(["both", "left", "right"]).default("both"), value: z.number().min(-60).max(60) })).max(40).default([]),
+      wrinkles: z.array(z.object({ region: z.enum(WRINKLES), value: z.number().min(0).max(1) })).max(13).optional(),
+      wrinkle_auto: z.number().min(0).max(2).optional(),
+      reset: z.boolean().default(false)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (!a.values.length && !a.wrinkles?.length && a.wrinkle_auto === undefined && !a.reset) throw new BridgeError("INVALID_ARGUMENTS", "give values, wrinkles, wrinkle_auto or reset");
+      const values = Object.fromEntries(a.values.map((v) => [v.side === "both" ? v.control : `${v.control}.${v.side === "left" ? "L" : "R"}`, v.value]));
+      const r = await apply(ctx, "face.rig", { values, reset: a.reset, ...(a.wrinkles?.length ? { wrinkles: Object.fromEntries(a.wrinkles.map((w) => [w.region, w.value])) } : {}),
+        ...(a.wrinkle_auto !== undefined ? { wrinkle_auto: a.wrinkle_auto } : {}) });
+      return ok(Object.entries(r.values).map(([k, v]) => `${k}=${(+(v as number)).toFixed(2)}`).join(", ") || (a.reset ? "face reset" : "wrinkles set"), ctx, "command", { data: r });
     }),
   }),
   defineTool({
@@ -364,6 +390,21 @@ const bodyTools: ToolDef[] = [
       }
       const r = await ctx.studio.call("cmd.set_channel", { values: values.map((v) => ({ id: v.id, value: v.value })) });
       return ok(`${a.joint}: ${r.applied.map((x: any) => `${x.id}=${x.after.toFixed(1)}`).join(", ")}${values.some((v) => v.clamped) ? " (clamped to joint limits)" : ""}`, ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
+    name: "body.move_handle", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Pull a handle of the body picker by centimetres: hands and feet reach (IK), hips move the whole body while the feet stay planted, chest leans, head turns / nods. " +
+      "x: + is the character's LEFT side, up: + up, forward: + to the front. pinned handles keep their place. Key the result with animation.key_current.",
+    schema: z.object({
+      moves: z.array(z.object({ handle: z.enum(["left_hand", "right_hand", "left_foot", "right_foot", "hips", "chest", "head"]), x: z.number().min(-100).max(100).default(0),
+        up: z.number().min(-100).max(100).default(0), forward: z.number().min(-100).max(100).default(0) })).min(1).max(12),
+      pinned: z.array(z.enum(["left_hand", "right_hand", "left_foot", "right_foot"])).default(["left_foot", "right_foot"])
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const out = [];
+      for (const m of a.moves) out.push(await apply(ctx, "body.grab", { handle: m.handle, delta_cm: [m.x, m.up, m.forward], pinned: a.pinned }));
+      return ok(out.map((r: any) => `${r.handle} moved ${r.moved_cm.map((v: number) => v.toFixed(1)).join(", ")} cm`).join("; "), ctx, "command", { data: out });
     }),
   }),
   defineTool({
