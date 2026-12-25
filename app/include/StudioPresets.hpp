@@ -370,7 +370,8 @@ inline void applyExprStyle(int idx, ExpressionParams& ex) {
     ex.useSmileMacro = false;
     ex.smileIntensity = 0.0f;
     for (int k = 0; k < 6; ++k) ex.au[k] = 0.0f;
-    for (int k = 0; k < 20; ++k) ex.facs[k] = d.f[k];
+    for (int k = 0; k < 20; ++k) { ex.facs[k] = d.f[k]; ex.facsL[k] = ex.facsR[k] = 0.0f; }
+    for (float& x : ex.rigx) x = 0.0f;
 }
 
 // ============================================================================

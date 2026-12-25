@@ -23,6 +23,8 @@ uniform sampler2D uPoreNormalTex;
 uniform int uHasPoreNormal;
 uniform sampler2D uHeadNormalTex;   // per-head tangent normal map (scanned base head detail or layered identity normal)
 uniform sampler2D uFaceDetailExprTex; // layered full-expression tangent normal map (unit 12)
+uniform sampler2D uWrinkleTex;      // expression wrinkles: tangent slopes in rg, groove depth in b (WrinkleMap.hpp)
+uniform int uHasWrinkles;
 uniform vec4 uFaceDetailParams;     // x: idStrength, y: exprWeight, z: hasLayeredExpr (0/1), w: legacyStrength
 uniform int uHasHeadNormal;
 uniform sampler2D uProvenanceTex;
@@ -368,6 +370,7 @@ void main() {
                 texSample *= uEarToneScale;
             }
             albedo = mix(texSample, texSample * uBaseColor, 0.12);
+            if (uHasWrinkles == 1 && uMaterialId == 1 && vResearch > 0.01) albedo *= vec3(1.0) - texture(uWrinkleTex, vTexCoord).z * min(vResearch, 1.0) * vec3(0.34, 0.44, 0.46);
             if (uRenderMode == 7) {
                 // Mode 7: Raw Texture Unlit (encode linear back to sRGB without lighting/AO/normals/SSS)
                 FragColor = vec4(pow(clamp(texSample, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
@@ -631,6 +634,10 @@ void main() {
         }
 
         // a scanned base head's own detail normal map (pores, wrinkles, ear folds) or layered face detail at the mesh UVs
+        if (uRenderMode != 10 && uHasWrinkles == 1 && uMaterialId == 1 && vResearch > 0.01) {
+            vec3 wr = texture(uWrinkleTex, vTexCoord).xyz;
+            N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * vResearch * 2.3, 1.0)), 1.0);
+        }
         if (uRenderMode != 10 && uHasHeadNormal == 1 && uMaterialId == 1) {
             vec3 hn = evalHeadDetailNormal(vTexCoord);
             N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, hn, 1.0);

@@ -27,6 +27,7 @@
 #include "GpuProfiler.hpp"
 #include "Texture.hpp"
 #include "FaceDetail.hpp"
+#include "WrinkleMap.hpp"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -4109,10 +4110,15 @@ int main(int argc, char** argv) {
         return ok;
     };
 
+    auto lipsPart = [&]() {   // jaw drop, funnel, upper lip up, lower lip down, sneer
+        for (int k : {0, 6, 7, 8, 19}) if (exprParams.facs[k] + std::max(exprParams.facsL[k], exprParams.facsR[k]) > 0.08f) return true;
+        return false;
+    };
     auto syncMouthOpenQ0 = [&]() {
         gResearch.mouthOpenQ0 = (exprParams.jawAngleDeg >= 0.8f || exprParams.openSmileWeight >= 0.05f ||
                                  exprParams.speechWeight >= 0.05f || exprParams.lipPurseWeight >= 0.15f ||
                                  exprParams.au[4] >= 0.1f || exprParams.au[5] >= 0.1f ||
+                                 exprParams.rigx[fb::kRxTongueOut] > 0.02f || exprParams.rigx[fb::kRxBite] > 0.05f || lipsPart() ||
                                  camera.activePreset() == fb::CameraPreset::OralCloseUp);
     };
     syncMouthOpenQ0();
@@ -4122,6 +4128,7 @@ int main(int argc, char** argv) {
         syncMouthOpenQ0();
         {
             CC_PERF_SCOPE("face.evaluate_upload.rig");
+            if (gWrinkles.ready() && researchScalarMode == 0) gWrinkles.apply(meshData, exprParams);
             controller.evaluate(meshData, noseParams, exprParams);
         }
         if (researchScalarMode >= 3) {
@@ -4160,7 +4167,7 @@ int main(int argc, char** argv) {
     };
     // per-frame body update -> neck weld -> head transform for the face, eyes, oral, brows and hair
     bool bodyWasOn = false;
-    float bodyHeadYaw = 0.0f, bodyHeadPitch = 0.0f;
+    float bodyHeadYaw = 0.0f, bodyHeadPitch = 0.0f, bodyHeadRoll = 0.0f;
     auto bodyHairLights = [&]() {
         fb::FBHairLights hl;
         hl.keyDir = dirFromAngles(light.keyAzimuthDeg + light.rigYawDeg, light.keyElevationDeg);
@@ -4179,6 +4186,7 @@ int main(int argc, char** argv) {
         const bool on = gBody->enabled;
         gBody->headYawDeg = on ? bodyHeadYaw : 0.0f;
         gBody->headPitchDeg = on ? bodyHeadPitch : 0.0f;
+        gBody->headRollDeg = on ? bodyHeadRoll : 0.0f;
         bool changed = false;
         {
             CC_PERF_SCOPE("body.sync.update");

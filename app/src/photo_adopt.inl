@@ -158,6 +158,7 @@ struct FaceDetailRuntime {
 };
 
 static FaceDetailRuntime gFaceDetail;
+static fb::WrinkleMap gWrinkles;      // expression wrinkles of the loaded head (unit 13)
 
 // Phase 20 Headshot heads: per-material tangent-space normal maps (MTL map_Bump), loaded linear (not sRGB) and bound
 // on texture unit 9 for the face shader (uHeadNormalTex), which perturbs the skin normal at the mesh's own UVs.
@@ -187,6 +188,10 @@ static void bindHeadNormalMap(const fb::Shader& sh, const fb::MaterialProps& mat
                               const fb::ExpressionParams& expr, bool hasPhotoFlame) {
     int has = 0;
     glm::vec4 fdParams(0.0f, 0.0f, 0.0f, 1.0f);
+    const bool wr = mat.name == "Material_Skin" && gWrinkles.ready();
+    if (wr) { glActiveTexture(GL_TEXTURE0 + 13); glBindTexture(GL_TEXTURE_2D, gWrinkles.texture()); glActiveTexture(GL_TEXTURE0); }
+    sh.setInt("uWrinkleTex", 13);
+    sh.setInt("uHasWrinkles", wr ? 1 : 0);
     if (mat.name == "Material_Skin" &&
         (gFaceDetail.mode == fb::FaceDetailMode::Disabled || gFaceDetail.strength <= 1e-4f)) {
         gFaceDetail.lastActiveExprWeight = 0.0f;

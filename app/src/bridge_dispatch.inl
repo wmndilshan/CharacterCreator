@@ -688,12 +688,16 @@
                         return bf; }()}, {"beard_presets", [&]() {
                         nlohmann::json bp = nlohmann::json::array();
                         for (int i = 0; i < fb::FBBeardRenderer::presetCount(); ++i) bp.push_back(fb::FBBeardRenderer::presetName(i));
-                        return bp; }()}, {"beard_styles", fb::beardlib::list(finalRoot / "cache" / "beards")}, {"morph_presets", [&]() {
+                        return bp; }()}, {"beard_styles", fb::beardlib::list(finalRoot / "cache" / "beards")}, {"face_controls", [&]() {
+                            nlohmann::json a = nlohmann::json::array(), w = nlohmann::json::array();
+                            for (const auto& c : fb::faceControls()) a.push_back({{"id", c.id}, {"label", c.label}, {"group", c.group}, {"side", std::string(1, c.side)}, {"lo", c.lo}, {"hi", c.hi}, {"unit", c.unit}, {"what", c.what}});
+                            for (const auto& r : fb::kWrinkleRegion) w.push_back({{"id", r.id}, {"label", r.label}, {"from", r.from}});
+                            return nlohmann::json{{"controls", a}, {"wrinkles", w}}; }()}, {"morph_presets", [&]() {
                         nlohmann::json mp = nlohmann::json::array();
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -701,7 +705,7 @@
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
                              "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video",
-                             "body.ik", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
+                             "body.ik", "body.grab", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
@@ -834,7 +838,11 @@
                                 auto mix = [&](float a0, float b0) { return a0 + (b0 - a0) * w; };
                                 ctx.expr->smileWeight = mix(before.smileWeight, ctx.expr->smileWeight);
                                 ctx.expr->openSmileWeight = mix(before.openSmileWeight, ctx.expr->openSmileWeight);
-                                for (size_t k = 0; k < std::size(ctx.expr->facs); ++k) ctx.expr->facs[k] = mix(before.facs[k], ctx.expr->facs[k]);
+                                for (size_t k = 0; k < std::size(ctx.expr->facs); ++k) {
+                                    ctx.expr->facs[k] = mix(before.facs[k], ctx.expr->facs[k]);
+                                    ctx.expr->facsL[k] = mix(before.facsL[k], 0.0f); ctx.expr->facsR[k] = mix(before.facsR[k], 0.0f);
+                                }
+                                for (int k = 0; k < fb::kRxCount; ++k) ctx.expr->rigx[k] = mix(before.rigx[k], 0.0f);
                             }
                             res["after"] = fb::kExprStyleLibrary[size_t(idx)].label;
                         }
@@ -1013,6 +1021,79 @@
                         res["applied"] = applied;
                         res["enabled"] = nb.enabled;
                         res["preset"] = fb::FBBeardRenderer::presetName(nb.preset);
+                    } else if (op == "face.rig") {   // any face control by name, one side or both; the same table as the board and the map
+                        if (!ctx.expr) { bad("UNAVAILABLE", "no head"); return; }
+                        const auto& T = fb::faceControls();
+                        const bool sym = v.value("symmetric", false);
+                        auto valuesOk = [&](const char* key) { return !v.contains(key) || v[key].is_object(); };
+                        if (!valuesOk("values") || !valuesOk("wrinkles")) { bad("INVALID_PARAMS", "values and wrinkles are objects {id: number}"); return; }
+                        const nlohmann::json vals = v.value("values", nlohmann::json::object()), wr = v.value("wrinkles", nlohmann::json::object());
+                        // check everything first: a request with one mistake changes nothing
+                        for (const auto& [k, x] : vals.items()) {
+                            const int i = fb::faceControlIndex(k);
+                            if (i < 0) { bad("UNKNOWN_CONTROL", "unknown face control '" + k + "' (cmd.catalog face_controls)"); return; }
+                            if (!x.is_number() || !std::isfinite(x.get<double>()) || x.get<float>() < T[size_t(i)].lo - 1e-4f || x.get<float>() > T[size_t(i)].hi + 1e-4f) {
+                                char m[160]; std::snprintf(m, sizeof m, "%s lies in [%g, %g]%s%s", T[size_t(i)].id, T[size_t(i)].lo, T[size_t(i)].hi, *T[size_t(i)].unit ? " " : "", T[size_t(i)].unit);
+                                bad("OUT_OF_RANGE", m); return;
+                            }
+                        }
+                        for (const auto& [k, x] : wr.items()) {
+                            if (fb::wrinkleRegionIndex(k) < 0) { bad("UNKNOWN_REGION", "unknown wrinkle region '" + k + "' (cmd.catalog face_controls)"); return; }
+                            if (!x.is_number() || x.get<double>() < 0.0 || x.get<double>() > 1.0) { bad("OUT_OF_RANGE", "wrinkles lie in [0, 1]"); return; }
+                        }
+                        if (v.contains("wrinkle_auto") && (!v["wrinkle_auto"].is_number() || v["wrinkle_auto"].get<double>() < 0.0 || v["wrinkle_auto"].get<double>() > 2.0)) { bad("OUT_OF_RANGE", "wrinkle_auto lies in [0, 2]"); return; }
+                        if (v.value("reset", false)) { fb::faceControlsReset(*ctx.expr); for (float& w : ctx.expr->wrinkle) w = 0.0f; }
+                        nlohmann::json out = nlohmann::json::object();
+                        for (const auto& [k, x] : vals.items()) {
+                            const int i = fb::faceControlIndex(k);
+                            const bool both = sym || k.size() < std::string(T[size_t(i)].id).size();   // "mouth.smile" without a side means both
+                            fb::faceControlSet(*ctx.expr, i, x.get<float>(), both);
+                            out[T[size_t(i)].id] = fb::faceControlGet(*ctx.expr, i);
+                            if (both && T[size_t(i)].side != 'C') out[T[size_t(fb::faceControlMirror(i))].id] = fb::faceControlGet(*ctx.expr, fb::faceControlMirror(i));
+                        }
+                        for (const auto& [k, x] : wr.items()) ctx.expr->wrinkle[fb::wrinkleRegionIndex(k)] = x.get<float>();
+                        if (v.contains("wrinkle_auto")) ctx.expr->wrinkleAuto = v["wrinkle_auto"].get<float>();
+                        float shown[fb::kWrinkleRegions];
+                        fb::wrinkleAmounts(*ctx.expr, shown);
+                        nlohmann::json wj = nlohmann::json::object();
+                        for (int i = 0; i < fb::kWrinkleRegions; ++i) if (shown[i] > 0.01f) wj[fb::kWrinkleRegion[i].id] = shown[i];
+                        res["values"] = out; res["wrinkles_shown"] = wj;
+                        ctx.dirtyGeometry = true;
+                    } else if (op == "face.rig.measure") {   // what a control does to the face: where it moves and how far, without changing anything
+                            if (!ctx.expr || !v.contains("values") || !v["values"].is_object()) { bad("INVALID_PARAMS", "face.rig.measure needs values {id: number}"); return; }
+                            const auto& T = fb::faceControls();
+                            const nlohmann::json vals = v["values"];
+                            for (const auto& [k, x] : vals.items()) if (fb::faceControlIndex(k) < 0 || !x.is_number()) { bad("UNKNOWN_CONTROL", "unknown face control '" + k + "'"); return; }
+                            nlohmann::json out = nlohmann::json::object();
+                            const fb::ExpressionParams keep = *ctx.expr;
+                            auto eval = [&](const fb::ExpressionParams& e) { controller.evaluate(meshData, noseParams, e); return meshData.currentPositions; };
+                            fb::ExpressionParams rest = keep;
+                            fb::faceControlsReset(rest);
+                            const std::vector<glm::vec3> P0 = eval(rest);
+                            for (const auto& [k, x] : vals.items()) {
+                                const int i = fb::faceControlIndex(k);
+                                fb::ExpressionParams e = rest;
+                                fb::faceControlSet(e, i, x.get<float>(), k.size() < std::string(T[size_t(i)].id).size());
+                                const std::vector<glm::vec3> P = eval(e);
+                                double sum = 0, left = 0; float mx = 0; glm::dvec3 c(0), dir(0);
+                                std::map<std::string, double> reg;
+                                for (size_t q = 0; q < P.size(); ++q) {
+                                    const glm::vec3 d = P[q] - P0[q];
+                                    const float l = glm::length(d);
+                                    if (!std::isfinite(l)) { mx = l; break; }
+                                    if (l < 1e-5f) continue;
+                                    mx = std::max(mx, l); sum += l; c += glm::dvec3(P0[q]) * double(l); dir += glm::dvec3(d);
+                                    if (P0[q].x > 0) left += l;
+                                    if (gMeshEd) reg[gMeshEd->regionName(gMeshEd->regionOf(int(q)))] += l;
+                                }
+                                std::string top; double tb = -1;
+                                for (const auto& [n, w] : reg) if (w > tb) { tb = w; top = n; }
+                                if (sum > 0) { c /= sum; dir /= sum; }
+                                out[T[size_t(i)].id] = {{"max_mm", mx * 1000.0f}, {"centre_mm", {c.x * 1000, c.y * 1000, c.z * 1000}}, {"direction", {dir.x, dir.y, dir.z}},
+                                                        {"left_share", sum > 0 ? left / sum : 0.5}, {"region", top}};
+                            }
+                            res["measured"] = out;
+                            ctx.dirtyGeometry = true;   // back to the shown expression
                     } else if (op == "face.muscle") {   // the muscles of Edit Facial: pull by an amount, set a control, or let go
                         if (!ctx.expr) { bad("UNAVAILABLE", "no head"); return; }
                         const int z = fb::faceMuscleIndex(v.value("muscle", std::string()));
@@ -1027,7 +1108,7 @@
                         if (v.value("reset", false)) fb::resetFaceMuscle(*ctx.expr, z, sym);
                         if (up != 0.0 || side != 0.0) fb::moveFaceMuscle(*ctx.expr, z, float(up), float(side), sym);
                         nlohmann::json cs = nlohmann::json::array();
-                        for (const auto& c : fb::faceMuscleControls(*ctx.expr, z, sym).own) cs.push_back({{"control", c.label}, {"value", *c.value}, {"lo", c.lo}, {"hi", c.hi}});
+                        for (int i : fb::faceMuscleControls(z)) { const auto& c = fb::faceControls()[size_t(i)]; cs.push_back({{"control", c.label}, {"id", c.id}, {"value", fb::faceControlGet(*ctx.expr, i)}, {"lo", c.lo}, {"hi", c.hi}}); }
                         res["muscle"] = fb::kFaceMuscles[z].name; res["motion"] = fb::kFaceMuscles[z].motion; res["controls"] = cs;
                         ctx.dirtyGeometry = true;
                     } else if (op == "face.morph_preset") {   // the morph browser's shape presets (same function as the cards)
@@ -1580,6 +1661,21 @@
                             res["clip_index"] = ci;
                             res["keys_written"] = keysW;
                             res["duration"] = sec;
+                        } else if (op == "body.grab") {   // a handle of the body picker, moved by centimetres
+                            int h = -1; unsigned pins = 0;
+                            for (int i = 0; i < fb::BodySystem::kHandleCount; ++i) {
+                                const std::string n = fb::BodySystem::handleName(i);
+                                if (v.value("handle", std::string()) == n) h = i;
+                                if (i < 4 && v.contains("pinned") && v["pinned"].is_array()) for (const auto& q : v["pinned"]) if (q.is_string() && q.get<std::string>() == n) pins |= 1u << i;
+                            }
+                            if (h < 0 || !v.contains("delta_cm") || v["delta_cm"].size() != 3) { bad("INVALID_PARAMS", "body.grab needs handle (left_hand|right_hand|left_foot|right_foot|hips|chest|head) and delta_cm [x,y,z]"); return; }
+                            glm::vec3 d(0.0f);
+                            for (int k = 0; k < 3; ++k) { d[k] = v["delta_cm"][size_t(k)].get<float>() * 0.01f; if (!std::isfinite(d[k]) || std::abs(d[k]) > 1.0f) { bad("OUT_OF_RANGE", "delta_cm lies in [-100, 100]"); return; } }
+                            const glm::vec3 m = b.moveHandle(h, d, pins) * 100.0f;
+                            res["handle"] = fb::BodySystem::handleName(h); res["moved_cm"] = {m.x, m.y, m.z};
+                            nlohmann::json hs = nlohmann::json::object();
+                            for (int i = 0; i < fb::BodySystem::kHandleCount; ++i) { const glm::vec3 p = b.jointWorld(fb::BodySystem::handleJoint(i)); hs[fb::BodySystem::handleName(i)] = {p.x, p.y, p.z}; }
+                            res["handles"] = hs;
                         } else if (op == "body.ik") {
                             static const std::map<std::string, int> kChains = {{"left_arm", 0}, {"right_arm", 1}, {"left_leg", 2}, {"right_leg", 3}};
                             const std::string c = v.value("chain", std::string());

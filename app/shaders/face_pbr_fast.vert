@@ -6,6 +6,7 @@
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexCoord;
+layout(location = 4) in float aResearch;   // how much of the expression wrinkles shows here
 layout(location = 5) in float aAO;
 
 uniform mat4 uModel;
@@ -21,6 +22,7 @@ out vec3 vToCam;
 out vec3 vNormal;
 out vec2 vTexCoord;
 out float vAO;
+out float vWrinkle;
 out vec3 vRelC;
 out vec3 vHairUvw;
 out vec3 vLocalPos;
@@ -32,6 +34,7 @@ void main() {
     vNormal = normalize(uNormalMatrix * aNormal);
     vTexCoord = aTexCoord;
     vAO = aAO;
+    vWrinkle = aResearch;
     vRelC = worldPos.xyz - uHeadCenter;
     vHairUvw = (worldPos.xyz - uHairVolMin) * uHairVolInvSpan;
     gl_Position = uProj * (uView * worldPos);

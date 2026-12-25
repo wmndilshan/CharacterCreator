@@ -12,7 +12,7 @@ namespace fb {
 
 const char* channelUnit(const std::string& id) {
     if (id.rfind("body.root", 0) == 0) return "m";
-    if (id.rfind("body.j", 0) == 0 || id == "face.jaw" || id.rfind("gaze.", 0) == 0) return "deg";
+    if (id.rfind("body.j", 0) == 0 || id == "face.jaw" || id.rfind("gaze.", 0) == 0 || id.rfind("head.", 0) == 0) return "deg";
     return "";
 }
 

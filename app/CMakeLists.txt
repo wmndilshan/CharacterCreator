@@ -103,6 +103,8 @@ add_executable(character_creator
     src/BodyMotion.cpp
     src/Timeline.cpp
     src/MotionLibrary.cpp
+    src/FaceRig.cpp
+    src/WrinkleMap.cpp
     src/FaceMuscles.cpp
     src/TimelineChannels.cpp
     src/GltfExporter.cpp

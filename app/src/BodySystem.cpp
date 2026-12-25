@@ -798,9 +798,9 @@ void BodySystem::computeLocalRotations(glm::mat3 R[kJ], glm::vec3& rootOffset) c
             R[j] = R[j] * eulerDegToMat(adj.jointOffsetDeg[j]);
         }
     }
-    if (headYawDeg != 0.0f || headPitchDeg != 0.0f) {   // HD face control drives the cervical spine (40 % neck, 60 % head)
-        R[12] = R[12] * rotX(0.4f * headPitchDeg) * rotY(0.4f * headYawDeg);
-        R[15] = R[15] * rotX(0.6f * headPitchDeg) * rotY(0.6f * headYawDeg);
+    if (headYawDeg != 0.0f || headPitchDeg != 0.0f || headRollDeg != 0.0f) {   // HD face control drives the cervical spine (40 % neck, 60 % head)
+        R[12] = R[12] * rotX(0.4f * headPitchDeg) * rotY(0.4f * headYawDeg) * eulerDegToMat(glm::vec3(0.0f, 0.0f, 0.5f * headRollDeg));
+        R[15] = R[15] * rotX(0.6f * headPitchDeg) * rotY(0.6f * headYawDeg) * eulerDegToMat(glm::vec3(0.0f, 0.0f, 0.5f * headRollDeg));
     }
     if (wearables_ && wearables_->hasFootwear()) {
         const auto ov = wearables_->footwearPoseOverlay();
@@ -832,6 +832,7 @@ void BodySystem::poseNow() {
         posed_.G[j] = posed_.G[p] * R[j];
         posed_.T[j] = posed_.T[p] + posed_.G[p] * (jp(j) - jp(p));
     }
+    if (skeletonOnly_) { for (int j = 0; j < kJ; ++j) posed_.T[j] += motionRoot; return; }
     // A_j x = G_j (x - J_j) + T_j  ->  M_j = G_j, t_j = T_j - G_j J_j
     glm::vec3 tj[kJ];
     for (int j = 0; j < kJ; ++j) tj[j] = posed_.T[j] - posed_.G[j] * jp(j);
@@ -1008,6 +1009,7 @@ bool BodySystem::update(double dt) {
     uint64_t h = zdskin::fnv1a(&pose, sizeof(pose));
     h = zdskin::fnv1a(&headYawDeg, sizeof(float), h);
     h = zdskin::fnv1a(&headPitchDeg, sizeof(float), h);
+    h = zdskin::fnv1a(&headRollDeg, sizeof(float), h);
     const uint64_t mgRev = useMotionGraph ? motionGraph.revision() : 0;
     h = zdskin::fnv1a(&mgRev, sizeof(uint64_t), h);
     const MotionAdjustments& adj = motionGraph.adjustments();
@@ -4259,6 +4261,53 @@ float BodySystem::solveIK(int chain, const glm::vec3& targetWorld, int iteration
     err = glm::length(posed_.T[c] - t);
     poseDirty_ = true;
     return err;
+}
+
+const char* BodySystem::handleName(int h) {
+    static const char* const n[kHandleCount] = {"left_hand", "right_hand", "left_foot", "right_foot", "hips", "chest", "head"};
+    return h >= 0 && h < kHandleCount ? n[h] : "";
+}
+int BodySystem::handleJoint(int h) {
+    static const int j[kHandleCount] = {20, 21, 7, 8, 0, 9, 15};
+    return h >= 0 && h < kHandleCount ? j[h] : -1;
+}
+
+glm::vec3 BodySystem::moveHandle(int h, const glm::vec3& d, unsigned pinned) {
+    if (!ready_ || h < 0 || h >= kHandleCount) return glm::vec3(0.0f);
+    if (useMotionGraph && !layerPoseOnMotion) useMotionGraph = false;
+    if (motion.active() && !layerPoseOnMotion) { motion.setClip(-1); motion.playing = false; }
+    const glm::vec3 before = [&] { poseNow(); return posed_.T[handleJoint(h)]; }();
+    skeletonOnly_ = true;                       // joints only from here: no skinning, no floor contact
+    poseNow();
+    glm::vec3 limb[4];
+    for (int c = 0; c < 4; ++c) limb[c] = posed_.T[handleJoint(c)];
+    const glm::mat3 sole[2] = {posed_.G[7], posed_.G[8]};
+    bool solve[4];
+    for (int c = 0; c < 4; ++c) solve[c] = (pinned >> c) & 1u;
+    auto turn = [&](int j, const glm::vec3& deg) { pose.e[j] = glm::clamp(pose.e[j] + deg, jointLimitMinDeg(j), jointLimitMaxDeg(j)); };
+    if (h <= kFootR) {
+        for (bool& s : solve) s = false;        // a limb moves alone; the others hang on the body, which stands still
+        limb[h] += d; solve[h] = true;
+    } else if (h == kHips) {
+        pose.rootOffset.x = std::clamp(pose.rootOffset.x + d.x, -3.0f, 3.0f);
+        pose.rootOffset.z = std::clamp(pose.rootOffset.z + d.z, -3.0f, 3.0f);
+        // on the ground the lowest point always touches the floor: going down means pulling the feet up under the hips
+        const bool planted = groundLock && (solve[2] || solve[3]);
+        if (planted) for (int c = 0; c < 4; ++c) limb[c].y -= d.y;
+        else pose.rootOffset.y = std::clamp(pose.rootOffset.y + d.y, -0.5f, 0.5f);
+    } else if (h == kChest) {                   // three spine joints share the bend
+        const float lever = std::max(0.1f, glm::length(posed_.T[9] - posed_.T[3]) + glm::length(posed_.T[9] - posed_.T[6]));   // joint 9 turns the chest, it does not carry it
+        for (int j : {3, 6, 9}) turn(j, glm::degrees(glm::vec3(d.z, 0.0f, -d.x) / lever));
+    } else {
+        for (int j : {12, 15}) turn(j, glm::vec3(-d.y * 250.0f, d.x * 250.0f, 0.0f) * 0.5f);   // like taking the nose and pointing it
+    }
+    for (int c = 0; c < 4; ++c) if (solve[c]) solveIK(c, limb[c] - headAlign_, 6);
+    // a foot keeps its angle to the floor while the knee bends; else its toes dig in and lift the body
+    for (int c = 0; c < 2; ++c) if (solve[2 + c]) pose.e[7 + c] = matToEulerDeg(glm::transpose(posed_.G[4 + c]) * sole[c]);
+    skeletonOnly_ = false;
+    poseNow();
+    poseDirty_ = true;
+    return posed_.T[handleJoint(h)] - before;
 }
 
 void BodySystem::setWeightViz(int joint) {

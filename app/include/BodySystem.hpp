@@ -220,7 +220,7 @@ public:
     bool reloadMotionGraphPreset(const std::string& presetName, std::string& err);
     void shapedRestVertices(std::vector<float>& out) const;
     int bakeMotionGraphToTimeline(Timeline& tl, double seconds = 4.0, int stepFrames = 2, int* outKeysWritten = nullptr);
-    float headYawDeg = 0.0f, headPitchDeg = 0.0f;   // HD face control routed onto neck/head joints
+    float headYawDeg = 0.0f, headPitchDeg = 0.0f, headRollDeg = 0.0f;   // HD face control routed onto neck/head joints
     bool interactiveShapeDrag = false;             // defer the AO bake while a shape slider is held
 
     // ---- shape ----
@@ -362,6 +362,12 @@ public:
     // Analytic two-bone IK. chain: 0 L arm (16-18-20), 1 R arm (17-19-21), 2 L leg (1-4-7), 3 R leg (2-5-8).
     // Keeps the current bend plane, clamps to joint limits, iterates; returns the end-effector error (m) after solving.
     float solveIK(int chain, const glm::vec3& targetWorld, int iterations = 4);
+    // The handles of the body picker. Hands and feet reach (two-bone IK), the hips carry the body while pinned limbs keep
+    // their place (feet planted = a crouch or a weight shift), the chest leans the spine, the head turns and nods.
+    enum Handle { kHandL = 0, kHandR, kFootL, kFootR, kHips, kChest, kHead, kHandleCount };
+    static const char* handleName(int h);       // "left_hand" ...
+    static int handleJoint(int h);
+    glm::vec3 moveHandle(int h, const glm::vec3& deltaWorld, unsigned pinned);   // pinned: bit per limb; returns how far the handle really moved
     static int ikChainForJoint(int j);          // end joint (20,21,7,8) or mid joint -> chain, else -1
     void setWeightViz(int joint);               // skin-weight heat map of a joint (-1 off)
     int weightViz() const { return weightVizJoint_; }
@@ -509,6 +515,7 @@ private:
     Posed posed_;
     std::vector<float> dispPos_, dispNrm_;     // displayed (subdivided or base) posed positions, SMPL space
     glm::vec3 rootOffset_{0.0f};
+    bool skeletonOnly_ = false;            // poseNow stops after the joints (IK iterations)
     glm::mat4 headWorld_{1.0f};
     float floorY_ = -1.6f;
     bool shapeDirty_ = true, poseDirty_ = true, aoStale_ = false;
