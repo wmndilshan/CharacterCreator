@@ -4,11 +4,13 @@
   * one side alone leaves the other side at rest; both sides stay equal
   * face.rig refuses unknown names and values out of range and then changes nothing
   * the zones on the character in the viewport and the rails of the control board move the same controls with the mouse
+  * the panel shows the general face, which stays at rest; every area on it has its place on the character, and pointing at
+    one lights the other
   * the handles of the body picker move hands, hips, chest and head; pinned feet keep their place
   * undo, keys and save / load keep all of it
 -> artifacts/tests/face_rig/report.json + captures
 """
-import json, os, sys
+import glob, json, os, sys
 sys.path.insert(0, os.path.dirname(__file__))
 import safe_paths
 from bridge_inventory import launch
@@ -43,6 +45,35 @@ BOX = {"brow": ((15, 75), (0, 50)), "eye": ((5, 45), (15, 50)), "nose": ((-40, 3
 def check(name, ok, detail=None):
     checks.append({"name": name, "pass": bool(ok), "detail": detail})
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else "  " + json.dumps(detail, default=str)[:700]), flush=True)
+
+
+def rects(b, prefix):
+    names = ["Inner brow", "Outer brow L", "Outer brow R", "Upper lid L", "Upper lid R", "Cheek raiser L", "Cheek raiser R", "Nose", "Upper lip", "Mouth corner L", "Mouth corner R",
+             "Lower lip", "Jaw", "Brow squeeze", "Lower lid L", "Lower lid R", "Cheek puff L", "Cheek puff R", "Chin", "Nostril L", "Nostril R", "Eye L", "Eye R", "Neck"]
+    out = {}
+    for n in names:
+        try:
+            x0, y0, x1, y1 = b.call("studio.find_control", selector={"label": prefix + n})["control"]["rect"]
+            out[n] = ((x0 + x1) / 2, (y0 + y1) / 2)
+        except BridgeError:
+            pass
+    return out
+
+
+def in_face(r):
+    """Positions with the middle between the eyes as origin and the eye distance as unit: the same for any face size."""
+    (lx, ly), (rx, ry) = r["Eye L"], r["Eye R"]
+    u = abs(lx - rx)
+    return {k: ((x - (lx + rx) / 2) / u, (y - (ly + ry) / 2) / u) for k, (x, y) in r.items()}
+
+
+def changed(a, b, c, half):
+    """Share of the pixels in a box around c that differ between two captures."""
+    from PIL import Image, ImageChops
+    box = tuple(int(v) for v in (c[0] - half, c[1] - half, c[0] + half, c[1] + half))
+    d = ImageChops.difference(Image.open(a).convert("RGB").crop(box), Image.open(b).convert("RGB").crop(box)).convert("L")
+    h = d.histogram()
+    return sum(h[12:]) / max(1, sum(h))
 
 
 def main():
@@ -122,6 +153,32 @@ def main():
         rig(reset=True)
         pull("facezone:Jaw", 0, 60)
         check("pulling the jaw on the character opens it", fc()["jaw.open"] > 6, fc()["jaw.open"])
+        rig(reset=True)
+        # ---- the general face in the panel and the character carry the same areas
+        shot = lambda n: (b.call("studio.capture_screenshot", name=n), b.call("studio.wait_for_idle", timeout_ms=30000), sorted(glob.glob(os.path.join(OUT, "**", "*_" + n + ".png"), recursive=True))[-1])[2]
+        gen, own = rects(b, "muscle:"), rects(b, "facezone:")
+        check("all 24 areas are on the general face and on the character", len(gen) == 24 and len(own) == 24, [sorted(set(gen) ^ set(own)), len(gen)])
+        g, o = in_face(gen), in_face(own)
+        off = {k: round(((g[k][0] - o[k][0]) ** 2 + (g[k][1] - o[k][1]) ** 2) ** 0.5, 3) for k in g if k in o}
+        check("... at the same place of the face", max(v for k, v in off.items() if k != "Neck") < 0.40, off)
+        b.call("studio.hover", selector={"label": "Face", "panel": "FBWorkspaces"}); b.call("studio.wait_for_idle", timeout_ms=30000)
+        rest = shot("map_rest")
+        hit = {}
+        for n in ("Cheek puff L", "Chin"):
+            b.call("studio.hover", selector={"label": "muscle:" + n}); b.call("studio.wait_for_idle", timeout_ms=30000)
+            s1 = shot("map_hover")
+            hit[n] = [changed(rest, s1, own[n], 9), changed(rest, s1, own["Outer brow R"], 9)]
+        check("pointing at the general face lights that area on the character, and no other", all(a > 0.25 and z < 0.02 for a, z in hit.values()), hit)
+        b.call("studio.hover", selector={"label": "Face", "panel": "FBWorkspaces"}); b.call("studio.wait_for_idle", timeout_ms=30000)
+        rig(values={"brow.outer": 1.0}); b.call("studio.wait_for_idle", timeout_ms=30000)
+        g2 = in_face(rects(b, "muscle:"))
+        o2 = in_face(rects(b, "facezone:"))
+        check("an expression moves the character's areas; the general face stays at rest",
+              max(abs(g2[k][1] - g[k][1]) for k in g) < 1e-3 and o["Outer brow L"][1] - o2["Outer brow L"][1] > 0.02, [o["Outer brow L"], o2["Outer brow L"]])
+        rig(reset=True)
+        pull("muscle:Mouth corner L", 0, -60)
+        check("pulling the general face moves the character", fc()["mouth.smile.L"] > 0.3, fc()["mouth.smile.L"])
+        b.call("studio.capture_screenshot", name="general_to_character")
         rig(reset=True)
         pull("muscle:Eye L", 45, 0)
         check("pulling an eye in the panel turns the gaze to that side", fc()["eye.look.side"] > 4, fc()["eye.look.side"])

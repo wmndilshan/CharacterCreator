@@ -35,9 +35,17 @@ rather than personal. The tongue and a bitten lip open the jaw a little by thems
 
 ## The zones on the face
 
-`app/src/face_map_ui.inl` lays 24 zones between the landmarks and ties each zone point to a triangle of the head mesh. They
-follow shape and expression. White outline: at rest. Amber: the muscle is working. Blue: under the pointer. Green: selected.
-Drag to pull, double-click to let go. The panel shows the same live face from the front.
+The Muscle tab is a map from the general FLAME face to the current character (`app/src/face_map_ui.inl`).
+
+- **Panel:** FLAME's mean head (`assets/heads/neutral_studio_head.obj`) as clay, always at rest, with 24 areas. An area and its
+  mirror image share one colour and one number.
+- **Character:** the same areas in the same colours and with the same numbers. They follow shape and expression.
+- **How an area gets onto the character:** heads built on the same mesh (all photo heads, `face5_ohp`) take it triangle by
+  triangle from the general face. A head with another mesh (`girl_ohp`) takes it from its own 68 landmarks.
+- **Use:** point at, select or drag an area on either face. Both show it and the character moves. Double-click on the character
+  lets go. Without the general head in the assets, the panel shows the character's own face.
+
+The control board shows the character's own face.
 
 ## Wrinkles
 

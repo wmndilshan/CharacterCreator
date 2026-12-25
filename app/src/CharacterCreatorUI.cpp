@@ -2599,9 +2599,9 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                         ImGui::Spacing();
                     }
 
-                    // --- Sub-tab 0: the muscle map: a clay head whose muscles are pulled with the mouse ---
+                    // --- Sub-tab 0: the map of the general FLAME face; its areas move the same areas of the character ---
                     if (!searching && ui.editFacialSubTab <= 1) {
-                        ImGui::Checkbox("Show and pull the muscles on the face", &ui.faceMapOnFace);
+                        ImGui::Checkbox("Show the same areas on the character", &ui.faceMapOnFace);
                         uiProbeNote("Muscles on the face");
                     }
                     if (!searching && ui.editFacialSubTab == 0) {

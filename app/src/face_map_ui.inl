@@ -1,7 +1,10 @@
-// Edit Facial on the character's own face. The muscle zones are polygons between the 68 landmarks of this head, laid on its
-// skin: every zone point is tied to a triangle, so the zones follow the shape and the expression. The same zones are drawn
-//   * on the character in the viewport, where they are pulled with the mouse (drawFaceZonesViewport), and
-//   * in the panel and on the control board, on a live picture of this face from the front (FaceView).
+// Edit Facial: a map of the general FLAME face onto the current character.
+//   * the panel shows the general face (FLAME's mean head, assets/heads/neutral_studio_head.obj) with 24 coloured, numbered areas
+//   * the character in the viewport carries the same areas in the same colours. Heads built on the same mesh get them triangle
+//     by triangle from the general face; a head with another mesh gets them from its own 68 landmarks
+//   * hover, select or pull an area on either one: both show it, and the character moves (drawMuscleMap, drawFaceZonesViewport)
+// The areas are polygons between the landmarks, tied to skin triangles, so that they follow shape and expression.
+// The control board uses a live picture of the character's own face (faceView, paintFace).
 // The motion itself is moveFaceMuscle (FaceMuscles.hpp) on the controls of FaceRig.hpp.
 
 namespace facemap {
@@ -23,7 +26,7 @@ static const std::vector<Ring>& rings() {
         {13, {{27, .13f, -.02f}, {21, -.02f, .05f}, {21, .04f, -.02f}, {27, .0f, -.20f}}},
         {15, {{36, .07f, .02f}, {41, .02f, .03f}, {40, .0f, .03f}, {39, -.04f, .02f}, {39, .02f, .12f}, {40, .0f, .17f}, {41, .03f, .17f}, {36, .10f, .10f}}},
         {17, {{31, .36f, .07f}, {48, .28f, -.06f}, {48, .28f, .16f}, {4, -.16f, -.20f}, {3, -.12f, -.02f}, {2, -.16f, .08f}}},
-        {18, {{58, .10f, .14f}, {57, .0f, .13f}, {8, .0f, -.05f}, {7, .06f, -.08f}, {59, .10f, .16f}}},
+        {18, {{57, .0f, .13f}, {58, .10f, .14f}, {59, .10f, .16f}, {7, .06f, -.08f}, {8, .0f, -.05f}}},
         {20, {{31, .02f, .03f}, {31, .10f, .01f}, {31, .13f, -.07f}, {31, .09f, -.16f}, {31, .01f, -.13f}}},
         {23, {{8, .0f, .12f}, {6, .0f, .12f}, {5, .02f, .14f}, {5, .0f, .60f}, {8, .0f, .70f}}},
     };
@@ -37,6 +40,7 @@ struct ZoneTri { SurfPoint p[3]; float a[3]; };
 struct Zone { std::vector<ZoneTri> tris; std::vector<std::vector<SurfPoint>> outline; SurfPoint centre; bool ok = false; };
 
 struct Bind {
+    const MeshEditor* me = nullptr;        // topology, regions and landmarks of the head the areas lie on
     std::string head;
     size_t nV = 0;
     std::array<Zone, kFaceMuscleCount> zone;
@@ -72,19 +76,18 @@ static Poly rounded(Poly p) {   // corners cut twice: soft shapes instead of fac
     return p;
 }
 
-static const Bind& bind(const CharacterCreatorContext& ctx) {
-    static Bind B;
-    if (!ctx.meshEditor || !ctx.meshData || !ctx.meshEditor->hasLandmarks()) { B.ok = false; return B; }
-    const MeshEditor& me = *ctx.meshEditor;
-    const auto& R = ctx.meshData->restPositions;
-    if (B.ok && B.head == ctx.headPath && B.nV == R.size()) return B;
-    B = Bind{};
-    B.head = ctx.headPath;
+static void measure(Bind& B, const MeshEditor& me, const std::vector<glm::vec3>& R) {
+    B.me = &me;
     B.nV = R.size();
     for (int l = 0; l < 68; ++l) B.lm[size_t(l)] = me.landmark(R, l);
     glm::vec3 el(0), er(0);
     for (int l = 36; l < 42; ++l) { er += B.lm[size_t(l)] / 6.0f; el += B.lm[size_t(l + 6)] / 6.0f; }
     B.iod = glm::length(el - er);
+}
+
+// lay the areas between the landmarks of one head
+static void layAreas(Bind& B, const std::vector<glm::vec3>& R) {
+    const MeshEditor& me = *B.me;
     // polygons in the frontal plane
     struct ZP { int z; Poly p; float area; };
     std::vector<ZP> polys;
@@ -167,7 +170,94 @@ static const Bind& bind(const CharacterCreatorContext& ctx) {
         }
     }
     B.ok = true;
+}
+
+// ---- the general face -----------------------------------------------------------------------------------------------
+struct General {
+    Bind B;
+    std::vector<glm::vec3> P, N;
+    struct Tri { glm::uvec3 t; uint8_t part; };   // 0 skin, 1 eye, 2 nostril
+    std::vector<Tri> front;                       // far to near, seen from the front
+};
+static const General& general() {
+    static General G;
+    static MeshEditor me;
+    static bool tried = false;
+    if (tried) return G;
+    tried = true;
+    std::ifstream in(cc::assets::resolve("heads/neutral_studio_head.obj"));
+    if (!in) return G;
+    FaceMeshData m;
+    std::string line, mat;
+    while (std::getline(in, line)) {
+        if (line.rfind("v ", 0) == 0) {
+            glm::vec3 p(0.0f);
+            if (std::sscanf(line.c_str() + 2, "%f %f %f", &p.x, &p.y, &p.z) == 3) m.restPositions.push_back(p);
+        } else if (line.rfind("usemtl ", 0) == 0) {
+            mat = line.substr(7);
+            while (!mat.empty() && std::isspace((unsigned char)mat.back())) mat.pop_back();
+        } else if (line.rfind("f ", 0) == 0) {
+            SourceFace f; f.materialName = mat;
+            const char* c = line.c_str() + 2;
+            for (auto& k : f.corners) {
+                char* e = nullptr;
+                k.vIdx = int(std::strtol(c, &e, 10)) - 1;
+                while (*e && *e != ' ') ++e;
+                c = e;
+            }
+            m.sourceFaces.push_back(f);
+        }
+    }
+    std::string err;
+    if (!me.init(m, cc::assets::resolve("heads/neutral_studio_regions.json").string(), err) || !me.hasLandmarks()) return G;
+    G.P = m.restPositions;
+    G.N.assign(G.P.size(), glm::vec3(0.0f));
+    std::vector<std::pair<float, General::Tri>> order;
+    const auto& T = me.tris();
+    if (T.size() != m.sourceFaces.size()) return G;
+    for (size_t i = 0; i < T.size(); ++i) {
+        const glm::vec3 &a = G.P[T[i].x], &b = G.P[T[i].y], &c = G.P[T[i].z], n = glm::cross(b - a, c - a);
+        G.N[T[i].x] += n; G.N[T[i].y] += n; G.N[T[i].z] += n;
+        const std::string& k = m.sourceFaces[i].materialName;
+        const int part = k == "Material_Skin" ? 0 : k == "Material_EyeLeft" || k == "Material_EyeRight" ? 1 : k == "Material_NasalVestibule" ? 2 : -1;
+        if (part >= 0 && n.z > 0.0f) order.push_back({a.z + b.z + c.z, {T[i], uint8_t(part)}});
+    }
+    for (auto& n : G.N) n = glm::length(n) > 1e-20f ? glm::normalize(n) : glm::vec3(0, 0, 1);
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& o : order) G.front.push_back(o.second);
+    measure(G.B, me, G.P);
+    layAreas(G.B, G.P);
+    return G;
+}
+
+// the areas on the current character
+static const Bind& bind(const CharacterCreatorContext& ctx) {
+    static Bind B;
+    if (!ctx.meshEditor || !ctx.meshData || !ctx.meshEditor->hasLandmarks()) { B.ok = false; return B; }
+    const auto& R = ctx.meshData->restPositions;
+    if (B.ok && B.head == ctx.headPath && B.nV == R.size()) return B;
+    B = Bind{};
+    measure(B, *ctx.meshEditor, R);
+    B.head = ctx.headPath;
+    const General& G = general();
+    if (G.B.ok && G.B.nV == B.nV && G.B.me->tris() == B.me->tris()) { B.zone = G.B.zone; B.ok = true; }   // same mesh: triangle by triangle
+    else layAreas(B, R);
     return B;
+}
+
+// one colour and one number for an area and its mirror image
+static glm::vec3 areaColour(int z) {
+    static const std::map<int, glm::vec3> c = {
+        {0, {236, 94, 80}}, {1, {246, 160, 66}}, {3, {84, 190, 236}}, {5, {250, 208, 84}}, {7, {112, 200, 104}}, {8, {232, 96, 156}}, {9, {158, 112, 226}},
+        {11, {186, 54, 104}}, {12, {72, 132, 224}}, {13, {168, 222, 88}}, {14, {40, 156, 172}}, {16, {92, 206, 172}}, {18, {226, 122, 62}}, {19, {248, 236, 150}},
+        {21, {236, 240, 250}}, {23, {146, 158, 192}}};
+    const auto it = c.find(std::min(z, kFaceMuscles[z].mirror));
+    return it != c.end() ? it->second : glm::vec3(200.0f);
+}
+static int areaNumber(int z) {
+    int n = 1;
+    for (int k = 0, own = std::min(z, kFaceMuscles[z].mirror); k < own; ++k) if (kFaceMuscles[k].mirror >= k) ++n;
+    return n;
 }
 
 static glm::vec3 at(const std::vector<glm::vec3>& P, const SurfPoint& s) { return P[s.t.x] * s.b.x + P[s.t.y] * s.b.y + P[s.t.z] * s.b.z; }
@@ -178,10 +268,10 @@ struct Proj {
     std::function<bool(const ImVec2&, float)> hidden;               // something of the head lies in front
 };
 
-static int hitZone(const Bind& B, const std::vector<glm::vec3>& P, const Proj& pr, const ImVec2& m, const CharacterCreatorContext& ctx) {
+static int hitZone(const Bind& B, const std::vector<glm::vec3>& P, const Proj& pr, const ImVec2& m) {
     for (int s = 0; s < 2; ++s) {   // the eyes: inside the lids
         ImVec2 e[6]; float d; bool ok = true;
-        for (int k = 0; k < 6; ++k) ok = pr.to(ctx.meshEditor->landmark(P, (s ? 36 : 42) + k), e[k], d) && ok;
+        for (int k = 0; k < 6; ++k) ok = pr.to(B.me->landmark(P, (s ? 36 : 42) + k), e[k], d) && ok;
         if (!ok || (pr.hidden && pr.hidden(ImVec2(0.5f * (e[0].x + e[3].x), 0.5f * (e[0].y + e[3].y)), d - 0.004f))) continue;
         Poly q; for (auto& x : e) q.push_back({x.x, x.y});
         if (inside(q, {m.x, m.y})) return s ? 22 : 21;
@@ -215,28 +305,38 @@ static float zoneUse(const ExpressionParams& ex, int z) {
 
 static bool zoneSelected(const CharacterCreatorUIState& ui, int z, int k) { return k >= 0 && k < kFaceMuscleCount && (z == k || (ui.muscleSymmetry && kFaceMuscles[k].mirror == z)); }
 
-// white outlines at rest, amber while the muscle works, blue under the pointer, green selected
-static void drawZones(ImDrawList* d, const Bind& B, const std::vector<glm::vec3>& P, const Proj& pr, const CharacterCreatorContext& ctx, const CharacterCreatorUIState& ui, int hover, bool pulling, float lineAlpha) {
+// every area in its own colour, the same on both faces; stronger while it works, white line under the pointer or selected
+static void drawZones(ImDrawList* d, const Bind& B, const std::vector<glm::vec3>& P, const Proj& pr, const CharacterCreatorContext& ctx, const CharacterCreatorUIState& ui, int hover, bool pulling, float restFill) {
     const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    auto number = [&](int z, const ImVec2& c, bool strong) {
+        char t[8]; std::snprintf(t, sizeof t, "%d", areaNumber(z));
+        ImFont* f = ctx.fontSmall ? ctx.fontSmall : ImGui::GetFont();
+        const float px = 11.0f;
+        const ImVec2 sz = f->CalcTextSizeA(px, FLT_MAX, 0.0f, t), o(std::round(c.x - 0.5f * sz.x), std::round(c.y - 0.5f * sz.y));
+        d->AddCircleFilled(c, 7.0f, IM_COL32(18, 20, 24, strong ? 235 : 150), 16);
+        d->AddText(f, px, o, IM_COL32(255, 255, 255, strong ? 255 : 215), t);
+    };
+    std::vector<std::tuple<int, ImVec2, bool>> numbers;
     for (int z = 0; z < kFaceMuscleCount; ++z) {
         const bool sel = zoneSelected(ui, z, ui.activeMuscleZone), hov = zoneSelected(ui, z, hover);
         const float use = zoneUse(*ctx.expr, z);
-        int r = 235, g = 240, b = 248; float fill = 0.0f, line = lineAlpha;
-        if (use > 0.02f) { r = 245; g = 190; b = 95; fill = 0.05f + 0.13f * use; line = 0.45f; }
-        if (sel) { r = 120; g = 226; b = 96; fill = pulling ? 0.38f : 0.24f; line = 0.95f; }
-        if (hov && !(sel && pulling)) { if (!sel) { r = 96; g = 186; b = 250; } fill = std::max(fill, 0.30f); line = 0.95f; }
+        const glm::vec3 col = areaColour(z);
+        const int r = int(col.r), g = int(col.g), b = int(col.b);
+        const float fill = std::min(0.80f, restFill + 0.16f * use + (hov ? 0.18f : 0.0f) + (sel ? (pulling ? 0.22f : 0.10f) : 0.0f));
+        const ImU32 edge = sel || hov ? IM_COL32(255, 255, 255, sel ? 245 : 200) : IM_COL32(r, g, b, 190);
+        const float wide = sel ? 2.0f : hov ? 1.6f : 1.1f;
         if (z == 21 || z == 22) {   // the eyes are the opening between the lids
             ImVec2 e[6]; float dep = 0; bool ok = true;
-            for (int k = 0; k < 6; ++k) ok = pr.to(ctx.meshEditor->landmark(P, (z == 22 ? 36 : 42) + k), e[k], dep) && ok;
+            for (int k = 0; k < 6; ++k) ok = pr.to(B.me->landmark(P, (z == 22 ? 36 : 42) + k), e[k], dep) && ok;
             if (!ok || (pr.hidden && pr.hidden(e[1], dep - 0.004f))) continue;
-            if (sel || hov) d->AddConvexPolyFilled(e, 6, IM_COL32(r, g, b, int(150 * fill)));
-            d->AddPolyline(e, 6, IM_COL32(r, g, b, int(255 * line)), ImDrawFlags_Closed, 1.2f);
+            if (sel || hov) d->AddConvexPolyFilled(e, 6, IM_COL32(r, g, b, 70));
+            d->AddPolyline(e, 6, edge, ImDrawFlags_Closed, wide);
             uiProbeRect(std::string(pr.hidden ? "facezone:" : "muscle:") + kFaceMuscles[z].name, 0.5f * (e[0].x + e[3].x) - 5, 0.5f * (e[1].y + e[4].y) - 3, 0.5f * (e[0].x + e[3].x) + 5, 0.5f * (e[1].y + e[4].y) + 3);
             continue;
         }
         const Zone& Z = B.zone[size_t(z)];
         if (!Z.ok) continue;
-        if (fill > 0.0f)
+        {
             for (const auto& t : Z.tris) {
                 ImVec2 s[3]; float dep[3]; ImU32 c[3]; bool ok = true, seen = false;
                 for (int k = 0; k < 3; ++k) {
@@ -252,16 +352,20 @@ static void drawZones(ImDrawList* d, const Bind& B, const std::vector<glm::vec3>
                 for (int k = 0; k < 3; ++k) d->PrimWriteIdx(ImDrawIdx(base + unsigned(k)));
                 for (int k = 0; k < 3; ++k) d->PrimWriteVtx(s[k], uv, c[k]);
             }
+        }
         for (const auto& ln : Z.outline) {
             std::vector<ImVec2> run;
-            auto flush = [&] { if (run.size() > 1) d->AddPolyline(run.data(), int(run.size()), IM_COL32(r, g, b, int(255 * line)), 0, sel || hov ? 1.8f : 1.1f); run.clear(); };
+            auto flush = [&] { if (run.size() > 1) d->AddPolyline(run.data(), int(run.size()), edge, 0, wide); run.clear(); };
             for (const auto& s : ln) { ImVec2 q; float dep; if (pr.to(at(P, s), q, dep) && !(pr.hidden && pr.hidden(q, dep))) run.push_back(q); else flush(); }
             flush();
         }
         ImVec2 c; float dep;
-        if (pr.to(at(P, Z.centre), c, dep) && !(pr.hidden && pr.hidden(c, dep)))
+        if (pr.to(at(P, Z.centre), c, dep) && !(pr.hidden && pr.hidden(c, dep))) {
+            numbers.push_back({z, c, sel || hov});
             uiProbeRect(std::string(pr.hidden ? "facezone:" : "muscle:") + kFaceMuscles[z].name, c.x - 5, c.y - 4, c.x + 5, c.y + 4);
+        }
     }
+    for (const auto& [z, c, strong] : numbers) number(z, c, strong);
 }
 
 // ---- the character's face from the front, painted from the live mesh -------------------------------------------------
@@ -305,7 +409,7 @@ struct FaceView {
     ImVec2 at(const glm::vec3& p) const { return ImVec2(0.5f * (a.x + b.x) + (p.x - mid.x) * scale, 0.5f * (a.y + b.y) - (p.y - mid.y) * scale); }
     Proj proj() const { const FaceView v = *this; Proj r; r.to = [v](const glm::vec3& p, ImVec2& o, float& d) { o = v.at(p); d = -p.z; return true; }; return r; }
 };
-static FaceView faceView(const Bind& B, ImVec2 a, ImVec2 b, float heightIod = 3.35f) {
+static FaceView faceView(const Bind& B, ImVec2 a, ImVec2 b, float heightIod) {
     FaceView v;
     v.a = a; v.b = b;
     v.mid = glm::vec2(B.lm[27].x, 0.55f * B.lm[27].y + 0.45f * B.lm[8].y + 0.10f * B.iod);
@@ -368,6 +472,32 @@ static void paintFace(ImDrawList* d, const CharacterCreatorContext& ctx, const F
     d->PopClipRect();
 }
 
+// the general face as clay, unlit by the scene and always at rest: it is the map, the character is what moves
+static void paintGeneral(ImDrawList* d, const General& G, const FaceView& v) {
+    static const glm::vec3 tone[3] = {{206, 198, 190}, {226, 226, 224}, {92, 80, 76}};
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    d->PushClipRect(v.a, v.b, true);
+    for (size_t i = 0; i < G.front.size(); i += 8000) {
+        const size_t e = std::min(G.front.size(), i + 8000);
+        const int n = int(e - i) * 3;
+        d->PrimReserve(n, n);
+        const unsigned base = d->_VtxCurrentIdx;
+        for (int k = 0; k < n; ++k) d->PrimWriteIdx(ImDrawIdx(base + unsigned(k)));
+        for (size_t q = i; q < e; ++q) for (int c = 0; c < 3; ++c) {
+            const uint32_t p = G.front[q].t[c];
+            const float l = std::clamp(0.20f + 0.56f * std::max(0.0f, glm::dot(G.N[p], glm::vec3(-0.40f, 0.50f, 0.77f))) + 0.24f * std::max(0.0f, G.N[p].z), 0.0f, 1.0f);
+            const glm::vec3 k = tone[G.front[q].part] * l;
+            d->PrimWriteVtx(v.at(G.P[p]), white, IM_COL32(int(k.r), int(k.g), int(k.b), 255));
+        }
+    }
+    d->PopClipRect();
+}
+
+// the area under the pointer: on the general face in the panel, and on the character
+struct Hover { int panel = -1, face = -1, panelFrame = -1; };
+static Hover& hover() { static Hover h; return h; }
+static int panelHover() { return hover().panelFrame >= ImGui::GetFrameCount() - 1 ? hover().panel : -1; }
+
 // one pull, shared by the panel map and the face in the viewport
 struct Pull { int zone = -1; bool onFace = false; };
 static Pull& pull() { static Pull p; return p; }
@@ -376,37 +506,41 @@ static void zoneTip(int z) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui
 
 }  // namespace facemap
 
-// the panel's map: this character's face, live
+// the panel's map: the general face; each of its areas moves the same area of the character
 static void drawMuscleMap(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, bool& anyCommit) {
     using namespace facemap;
-    const Bind& B = bind(ctx);
-    const float w = ImGui::GetContentRegionAvail().x, h = std::min(w * 1.12f, 340.0f);
+    const Bind& C = bind(ctx);
+    const General& G = general();
+    const bool own = !G.B.ok;   // no general head in the assets: the character's own face stands in
+    const Bind& B = own ? C : G.B;
+    const float w = ImGui::GetContentRegionAvail().x, h = std::min(w * 1.12f, 360.0f);
     const ImVec2 o = ImGui::GetCursorScreenPos(), e(o.x + w, o.y + h);
     ImGui::InvisibleButton("##MuscleMapPad", ImVec2(w, h));
     uiProbeNote("Muscle map");
     const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
     ImDrawList* d = ImGui::GetWindowDrawList();
     d->AddRectFilled(o, e, IM_COL32(26, 28, 32, 255), 6.0f);
-    if (!B.ok) { d->AddText(ImVec2(o.x + 10, o.y + 10), kU32TextMuted, "This head has no face landmarks."); return; }
-    const FaceView v = faceView(B, o, e);
+    if (!C.ok) { d->AddText(ImVec2(o.x + 10, o.y + 10), kU32TextMuted, "This head has no face landmarks."); return; }
+    const FaceView v = faceView(B, o, e, 3.75f);
     const Proj pr = v.proj();
-    const auto& P = ctx.meshData->currentPositions;
-    paintFace(d, ctx, v, 0.92f);
+    const auto& P = own ? ctx.meshData->currentPositions : G.P;
+    if (own) paintFace(d, ctx, v, 0.92f); else paintGeneral(d, G, v);
     const ImVec2 m = ImGui::GetIO().MousePos;
-    const int over = hovered && !active ? hitZone(B, P, pr, m, ctx) : -1;
-    if (over >= 0) ui.hoverMuscle = over;
+    const int over = hovered && !active ? hitZone(B, P, pr, m) : -1;
+    hover().panel = active && pull().zone >= 0 ? pull().zone : over;
+    hover().panelFrame = ImGui::GetFrameCount();
     if (ImGui::IsItemActivated()) {
-        pull() = {hitZone(B, P, pr, ImGui::GetIO().MouseClickedPos[0], ctx), false};
+        pull() = {hitZone(B, P, pr, ImGui::GetIO().MouseClickedPos[0]), false};
         if (pull().zone >= 0) ui.activeMuscleZone = pull().zone;
     }
     d->PushClipRect(o, e, true);
-    drawZones(d, B, P, pr, ctx, ui, over >= 0 ? over : ui.hoverMuscle, active && pull().zone >= 0, 0.34f);
+    drawZones(d, B, P, pr, ctx, ui, over >= 0 ? over : hover().face, pull().zone >= 0, 0.46f);
     d->PopClipRect();
     if (over >= 0) zoneTip(over);
     if (active && pull().zone >= 0 && !pull().onFace && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.5f)) {
         const ImVec2 dl = ImGui::GetIO().MouseDelta;
         const Zone& Z = B.zone[size_t(pull().zone)];
-        const bool right = pull().zone == 22 || (Z.ok && at(ctx.meshData->restPositions, Z.centre).x < -0.002f);   // outwards is away from the nose
+        const bool right = pull().zone == 22 || (Z.ok && at(P, Z.centre).x < -0.002f);   // outwards is away from the nose
         moveFaceMuscle(*ctx.expr, pull().zone, -dl.y / 120.0f, dl.x / 120.0f * (right ? -1.0f : 1.0f), ui.muscleSymmetry);
         if (dl.x != 0.0f || dl.y != 0.0f) ctx.dirtyGeometry = true;
         d->AddLine(ImGui::GetIO().MouseClickedPos[0], m, IM_COL32(120, 240, 90, 220), 2.0f);
@@ -416,6 +550,10 @@ static void drawMuscleMap(CharacterCreatorContext& ctx, CharacterCreatorUIState&
         ScopedFont sm(ctx.fontSmall);
         d->AddText(ImVec2(o.x + 7, o.y + 5), kU32TextDisabled, "R");
         d->AddText(ImVec2(e.x - 15, o.y + 5), kU32TextDisabled, "L");
+        const char* t = own ? "This character" : "General face (FLAME)";
+        const ImVec2 sz = ImGui::CalcTextSize(t), q(0.5f * (o.x + e.x - sz.x), e.y - sz.y - 6);
+        d->AddRectFilled(ImVec2(q.x - 6, q.y - 2), ImVec2(q.x + sz.x + 6, q.y + sz.y + 2), IM_COL32(18, 20, 24, 200), 4.0f);
+        d->AddText(q, IM_COL32(225, 228, 234, 255), t);
     }
 }
 
@@ -423,7 +561,7 @@ static void drawMuscleMap(CharacterCreatorContext& ctx, CharacterCreatorUIState&
 static void drawFaceZonesViewport(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, const ViewportMetrics& vm) {
     using namespace facemap;
     const bool on = ui.showRightDock && ui.rightTab == 5 && ui.editFacialSubTab <= 1 && ui.faceMapOnFace && !ui.meshEdit && ctx.expr && ctx.camera && ctx.camera->distance() < 1.3f;
-    if (!on) { if (pull().onFace) pull() = {}; ui.hoverMuscle = -1; return; }
+    if (!on) { if (pull().onFace) pull() = {}; ui.hoverMuscle = hover().face = -1; return; }
     const Bind& B = bind(ctx);
     if (!B.ok) return;
     const auto& P = ctx.meshData->currentPositions;
@@ -471,11 +609,23 @@ static void drawFaceZonesViewport(CharacterCreatorContext& ctx, CharacterCreator
     ImGuiIO& io = ImGui::GetIO();
     const bool inView = io.MousePos.x >= float(vm.vx) && io.MousePos.x < float(vm.vx + vm.vw) && io.MousePos.y >= top && io.MousePos.y < top + float(vm.vh);
     const bool free = inView && !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && !ImGui::IsAnyItemActive();
-    const int over = pull().zone < 0 && free ? hitZone(B, P, pr, io.MousePos, ctx) : -1;
-    ui.hoverMuscle = over;
+    const int over = pull().zone < 0 && free ? hitZone(B, P, pr, io.MousePos) : -1;
+    hover().face = pull().onFace ? pull().zone : over;
+    const int fromPanel = panelHover();
+    ui.hoverMuscle = over >= 0 ? over : fromPanel;
     ImDrawList* d = ImGui::GetBackgroundDrawList();
     d->PushClipRect(ImVec2(float(vm.vx), top), ImVec2(float(vm.vx + vm.vw), top + float(vm.vh)));
-    drawZones(d, B, P, pr, ctx, ui, over, pull().onFace, 0.30f);
+    drawZones(d, B, P, pr, ctx, ui, ui.hoverMuscle, pull().zone >= 0, 0.17f);
+    if (fromPanel >= 0) {   // name the area that the general face points at
+        ImVec2 c; float dep;
+        const bool eye = fromPanel == 21 || fromPanel == 22;
+        if ((eye || B.zone[size_t(fromPanel)].ok) && pr.to(eye ? B.me->landmark(P, fromPanel == 22 ? 37 : 43) : at(P, B.zone[size_t(fromPanel)].centre), c, dep)) {
+            const char* t = kFaceMuscles[fromPanel].name;
+            const ImVec2 sz = ImGui::CalcTextSize(t), q(c.x + 13.0f, c.y - 0.5f * sz.y);
+            d->AddRectFilled(ImVec2(q.x - 5, q.y - 3), ImVec2(q.x + sz.x + 5, q.y + sz.y + 3), IM_COL32(18, 20, 24, 225), 4.0f);
+            d->AddText(q, IM_COL32(255, 255, 255, 255), t);
+        }
+    }
     if (over >= 0 || pull().onFace) ImGui::SetNextFrameWantCaptureMouse(true);
     if (over >= 0) {
         zoneTip(over);
