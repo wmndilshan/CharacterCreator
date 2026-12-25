@@ -410,15 +410,19 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
 }
 
 // ---------------------------------------------------------------------------------------------------- panel
-// Returns true when the Hair tab shows the guide groom (drawGroomPanel) instead of the style builder.
-static bool drawHairModeSwitch(CharacterCreatorContext& ctx) {
+// The page the Hair tab shows: 0 style builder, 1 guide groom (drawGroomPanel), 2 facial hair (drawFacialHair).
+static int drawHairModeSwitch(CharacterCreatorContext& ctx) {
     using namespace groom20;
-    if (!ctx.studio) return false;
+    static bool facial = false;
+    if (!ctx.studio) return 2;
     FBHairStudio& s = *ctx.studio;
-    int mode = s.manualMode() ? 1 : 0;
-    static const ui20::Seg kModes[2] = {{fbicon::kScissors, "Style builder", "Style builder", "Procedural hairstyle from a few shape controls"},
-                                        {fbicon::kSpline, "Guide groom", "Guide groom", "Manual groom: place and sculpt guide curves, generate strands from them (XGen-style)"}};
-    if (ui20::segmented("##HairMode", &mode, kModes, 2, ui20::kDense)) {
+    facial = facial && ctx.beard;
+    int mode = facial ? 2 : s.manualMode() ? 1 : 0;
+    static const ui20::Seg kModes[3] = {{fbicon::kScissors, "Style", "Style builder", "Procedural hairstyle from a few shape controls"},
+                                        {fbicon::kSpline, "Guides", "Guide groom", "Manual groom: place and sculpt guide curves, generate strands from them (XGen-style)"},
+                                        {fbicon::kSmile, "Beard", "Facial hair", "Beards, moustaches and stubble: pick a style, shape it, brush it on the face, save it"}};
+    if (ui20::segmented("##HairMode", &mode, kModes, ctx.beard ? 3 : 2, ui20::kDense)) {
+        facial = mode == 2;
         if (mode == 1) {
             if (!s.manualMode()) {
                 nlohmann::json a = {{"from", st().startFromStyle && (!s.groom().manual || st().startPreset > 0) ? "style" : "empty"}, {"reset", true}};
@@ -426,9 +430,9 @@ static bool drawHairModeSwitch(CharacterCreatorContext& ctx) {
                 if (st().startFromStyle && st().startPreset > 0 && st().startPreset <= int(presets.size())) a["style"] = presets[size_t(st().startPreset - 1)].name;
                 if (!run(ctx, "groom.begin", a) && a["from"] == "style") run(ctx, "groom.begin", {{"from", "empty"}, {"reset", true}});
             }
-        } else run(ctx, "groom.exit");
+        } else if (mode == 0 && s.manualMode()) run(ctx, "groom.exit");
     }
-    ImGui::SameLine();
+    if (facial) { ImGui::Spacing(); return 2; }
     if (!s.manualMode()) {
         ImGui::Checkbox("start from this style", &st().startFromStyle);
         ui20::tip("Start from this style", nullptr, "A new guide groom starts from a hairstyle: its guides carry the cut and flow, its texture "
@@ -449,7 +453,7 @@ static bool drawHairModeSwitch(CharacterCreatorContext& ctx) {
         }
     }
     ImGui::Spacing();
-    return s.manualMode();
+    return s.manualMode() ? 1 : 0;
 }
 
 static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {

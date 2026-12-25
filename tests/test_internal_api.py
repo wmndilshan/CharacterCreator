@@ -40,7 +40,7 @@ def main():
 
         cat = b.call("cmd.catalog")
         check("catalog lists hair styles, morphs, expressions, body, lighting, ops",
-              len(cat["hair_styles"]) == 22 and len(cat["morphs"]) > 40 and len(cat["expressions"]) == 36 and cat["body"]["presets"] and len(cat["ops"]) >= 18,
+              len(cat["hair_styles"]) == 24 and len(cat["morphs"]) > 40 and len(cat["expressions"]) == 36 and cat["body"]["presets"] and len(cat["ops"]) >= 18,
               {k: len(v) if isinstance(v, list) else "obj" for k, v in cat.items()})
         # hair
         r = ap("hair.style", style="Wavy Lob")

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <iterator>
 #include <numeric>
+#include <unordered_map>
 
 namespace fb {
 
@@ -66,26 +67,122 @@ uint64_t fbits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
 
 struct Preset {
     const char* name; const char* id; const char* desc;
-    bool on; float len, dens, mou, chin, chk, sb, neck, cheekLine, neckLine, jawBand, soft, width, mess, curl;
+    bool on; float len, dens, mou, chin, chk, sb, neck, cheekLine, neckLine, jawBand, soft, width, mess, curl, clump, sideL, chinL, mouL;
 };
+//                                                      len   dens   mou chin chk  sb neck  cheekL neckL band soft  width  mess  curl   clump side  chin  mou
 const Preset kPresets[] = {
-    {"Clean shaven", "clean", "No facial hair", false, 1.5f, 1.0f, 1, 1, 1, 1, 1, 0, 0, 0, 0.5f, 1.0f, 0.35f, 0.15f},
-    {"Light stubble", "light_stubble", "A day or two of growth", true, 0.7f, 1.1f, 1, 1, 1, 1, 1, 0, 0, 0, 0.75f, 0.9f, 0.45f, 0.0f},
-    {"Heavy stubble", "heavy_stubble", "About a week of growth", true, 2.5f, 1.15f, 1, 1, 1, 1, 1, 2, 0, 0, 0.6f, 1.0f, 0.4f, 0.05f},
-    {"Short beard", "short_beard", "Short, trimmed full beard", true, 7.0f, 1.0f, 1, 1, 1, 1, 0.9f, 0, 0, 0, 0.35f, 1.1f, 0.35f, 0.2f},
-    {"Full beard", "full_beard", "Long, full beard", true, 25.0f, 1.0f, 1, 1, 1, 1, 1, 0, -4, 0, 0.4f, 1.25f, 0.45f, 0.35f},
-    {"Goatee", "goatee", "Moustache joined to a chin beard", true, 9.0f, 1.1f, 1, 1, 0, 0, 0, 0, 0, 0, 0.3f, 1.1f, 0.3f, 0.15f},
-    {"Moustache", "moustache", "Moustache only", true, 9.0f, 1.1f, 1, 0, 0, 0, 0, 0, 0, 0, 0.3f, 1.15f, 0.25f, 0.1f},
-    {"Chin strap", "chin_strap", "Narrow band along the jaw", true, 5.0f, 1.1f, 0, 1, 1, 1, 0, 0, 0, 14, 0.25f, 1.05f, 0.3f, 0.1f},
-    {"Circle beard", "circle_beard", "Moustache and a rounded chin beard", true, 6.0f, 1.1f, 1, 1, 0, 0, 0, 0, 0, 0, 0.3f, 1.05f, 0.3f, 0.1f},
-    {"Mutton chops", "mutton_chops", "Sideburns down the cheeks, clean chin", true, 10.0f, 1.0f, 0, 0, 1, 1, 0, 0, 0, 0, 0.35f, 1.1f, 0.4f, 0.2f},
+    {"Clean shaven", "clean", "No facial hair", false, 1.5f, 1.0f, 1, 1, 1, 1, 1, 0, 0, 0, 0.5f, 1.0f, 0.35f, 0.15f, 0.5f, 1, 1, 1},
+    {"Light stubble", "light_stubble", "A day or two of growth", true, 0.7f, 0.95f, 1, 1, 1, 1, 1, 0, 0, 0, 0.8f, 0.8f, 0.45f, 0.0f, 0.0f, 1, 1, 1.4f},
+    {"Heavy stubble", "heavy_stubble", "About a week of growth", true, 2.5f, 1.05f, 1, 1, 1, 1, 1, 1, 0, 0, 0.6f, 0.9f, 0.4f, 0.05f, 0.2f, 1, 1, 1.5f},
+    {"Short beard", "short_beard", "Short, trimmed full beard", true, 7.0f, 1.1f, 1, 1, 1, 1, 0.9f, 0, 0, 0, 0.35f, 1.0f, 0.3f, 0.2f, 0.45f, 0.9f, 1, 1.2f},
+    {"Full beard", "full_beard", "Long, full beard", true, 24.0f, 1.2f, 1, 1, 1, 1, 1, 1, 0, 0, 0.4f, 1.1f, 0.35f, 0.4f, 0.55f, 0.75f, 1, 1},
+    {"Goatee", "goatee", "Moustache joined to a chin beard", true, 9.0f, 1.2f, 1, 1, 0, 0, 0, 0, 0, 0, 0.25f, 1.05f, 0.3f, 0.2f, 0.5f, 1, 1.1f, 1},
+    {"Moustache", "moustache", "Moustache only", true, 9.0f, 1.3f, 1, 0, 0, 0, 0, 0, 0, 0, 0.25f, 1.1f, 0.2f, 0.1f, 0.5f, 1, 1, 1.2f},
+    {"Chin strap", "chin_strap", "Narrow band along the jaw", true, 4.0f, 1.25f, 0, 1, 1, 1, 0.8f, 0, 6, 12, 0.15f, 0.95f, 0.25f, 0.1f, 0.3f, 1, 1, 1},
+    {"Circle beard", "circle_beard", "Moustache and a rounded chin beard", true, 5.0f, 1.25f, 1, 1, 0, 0, 0, 0, 0, 0, 0.15f, 1.0f, 0.25f, 0.1f, 0.35f, 1, 1, 1.3f},
+    {"Mutton chops", "mutton_chops", "Sideburns down the cheeks, clean chin", true, 11.0f, 1.2f, 0, 0, 1, 1, 0, 0, 0, 0, 0.3f, 1.05f, 0.35f, 0.25f, 0.5f, 1.3f, 1, 1},
+    {"Boxed beard", "boxed_beard", "Short beard with sharp barbered edges", true, 5.0f, 1.35f, 1, 1, 1, 1, 0.8f, -3, 5, 0, 0.05f, 0.95f, 0.2f, 0.1f, 0.35f, 0.7f, 1.1f, 1.3f},
+    {"Faded beard", "faded_beard", "Skin-short sideburns growing into a fuller chin", true, 12.0f, 1.2f, 1, 1, 1, 1, 0.9f, 0, 0, 0, 0.3f, 1.0f, 0.3f, 0.2f, 0.45f, 0.35f, 1.15f, 0.9f},
+    {"Ducktail", "ducktail", "Trimmed sides, a long tapered chin", true, 18.0f, 1.2f, 1, 1, 1, 1, 0.9f, 0, 0, 0, 0.3f, 1.05f, 0.25f, 0.2f, 0.7f, 0.55f, 2.0f, 0.9f},
+    {"Long beard", "long_beard", "Several months of growth", true, 45.0f, 1.3f, 1, 1, 1, 1, 1, 2, 0, 0, 0.45f, 1.15f, 0.4f, 0.45f, 0.6f, 0.75f, 1.15f, 0.8f},
 };
 
 }  // namespace
 
+namespace {
+uint64_t paintKey(const glm::ivec3& c) {
+    return (uint64_t(uint32_t(c.x + 4096)) << 42) | (uint64_t(uint32_t(c.y + 4096)) << 21) | uint64_t(uint32_t(c.z + 4096));
+}
+}  // namespace
+
+void BeardPaint::touch() { static uint64_t next = 1; version_ = next++; }
+
+glm::vec2 BeardPaint::sample(const glm::vec3& q) const {
+    const glm::vec3 g = q / kCell, i0 = glm::floor(g), f = g - i0;
+    glm::vec2 acc(0.0f);
+    for (int k = 0; k < 8; ++k) {
+        const glm::ivec3 d(k & 1, (k >> 1) & 1, k >> 2);
+        const auto it = cells_.find(paintKey(glm::ivec3(i0) + d));
+        if (it == cells_.end()) continue;
+        acc += it->second * (d.x ? f.x : 1.0f - f.x) * (d.y ? f.y : 1.0f - f.y) * (d.z ? f.z : 1.0f - f.z);
+    }
+    return acc;
+}
+
+void BeardPaint::dab(const glm::vec3& q, float radius, float strength, Mode mode) {
+    const glm::ivec3 lo(glm::floor((q - radius) / kCell)), hi(glm::ceil((q + radius) / kCell));
+    for (int z = lo.z; z <= hi.z; ++z) for (int y = lo.y; y <= hi.y; ++y) for (int x = lo.x; x <= hi.x; ++x) {
+        const float d = glm::length(glm::vec3(x, y, z) * kCell - q) / std::max(1e-4f, radius);
+        const float k = strength * (1.0f - smooth(0.45f, 1.0f, d));
+        if (k <= 0.0f) continue;
+        const uint64_t key = paintKey(glm::ivec3(x, y, z));
+        glm::vec2& c = cells_[key];
+        switch (mode) {
+            case Grow: c.x = std::min(1.0f, c.x + k); break;
+            case Shave: c.x = std::max(-1.0f, c.x - k); break;
+            case Longer: c.y = std::min(1.0f, c.y + 0.5f * k); break;
+            case Shorter: c.y = std::max(-1.0f, c.y - 0.5f * k); break;
+            case Restore: c *= 1.0f - std::min(1.0f, k); break;
+        }
+        if (std::abs(c.x) + std::abs(c.y) < 0.004f) cells_.erase(key);
+    }
+}
+
+std::vector<float> BeardPaint::toArray() const {
+    std::vector<float> a;
+    a.reserve(cells_.size() * 5);
+    for (const auto& [k, v] : cells_) {
+        a.push_back(float(int(k >> 42) - 4096)); a.push_back(float(int((k >> 21) & 0x1fffff) - 4096)); a.push_back(float(int(k & 0x1fffff) - 4096));
+        a.push_back(std::round(v.x * 100.0f) / 100.0f); a.push_back(std::round(v.y * 100.0f) / 100.0f);
+    }
+    return a;
+}
+
+std::shared_ptr<BeardPaint> BeardPaint::fromArray(const std::vector<float>& a) {
+    if (a.size() < 5) return nullptr;
+    auto p = std::make_shared<BeardPaint>();
+    for (size_t i = 0; i + 4 < a.size(); i += 5) {
+        if (std::abs(a[i]) > 4000.0f || std::abs(a[i + 1]) > 4000.0f || std::abs(a[i + 2]) > 4000.0f) continue;
+        p->cells_[paintKey(glm::ivec3(int(a[i]), int(a[i + 1]), int(a[i + 2])))] = glm::clamp(glm::vec2(a[i + 3], a[i + 4]), -1.0f, 1.0f);
+    }
+    p->touch();
+    return p;
+}
+
+bool beardSurfaceHit(const FaceMeshData& m, const glm::vec3& ro, const glm::vec3& rd, glm::vec3& p, glm::vec3& n, glm::vec3& rest) {
+    const auto& R = m.restPositions;
+    const auto& C = m.currentPositions.size() == R.size() ? m.currentPositions : R;
+    float best = 1e9f;
+    for (const auto& sf : m.sourceFaces) {
+        if (sf.materialName.find("Skin") == std::string::npos && sf.materialName != "default") continue;
+        const int32_t a = sf.corners[0].vIdx, b = sf.corners[1].vIdx, c = sf.corners[2].vIdx;
+        if (a < 0 || b < 0 || c < 0 || size_t(a) >= C.size() || size_t(b) >= C.size() || size_t(c) >= C.size()) continue;
+        const glm::vec3 e1 = C[a == b ? c : b] - C[a], e2 = C[c] - C[a], h = glm::cross(rd, e2);
+        const float det = glm::dot(e1, h);
+        if (std::abs(det) < 1e-14f) continue;
+        const glm::vec3 s = ro - C[a];
+        const float u = glm::dot(s, h) / det;
+        if (u < 0.0f || u > 1.0f) continue;
+        const glm::vec3 q = glm::cross(s, e1);
+        const float v = glm::dot(rd, q) / det;
+        if (v < 0.0f || u + v > 1.0f) continue;
+        const float t = glm::dot(e2, q) / det;
+        if (t <= 1e-5f || t >= best) continue;
+        best = t;
+        p = ro + rd * t;
+        n = glm::normalize(glm::cross(e1, e2));
+        rest = R[a] * (1.0f - u - v) + R[b] * u + R[c] * v;
+    }
+    if (best >= 1e9f) return false;
+    if (glm::dot(n, rd) > 0.0f) n = -n;
+    return true;
+}
+
 int FBBeardRenderer::presetCount() { return int(std::size(kPresets)); }
 const char* FBBeardRenderer::presetName(int i) { return (i >= 0 && i < presetCount()) ? kPresets[i].name : ""; }
 const char* FBBeardRenderer::presetDesc(int i) { return (i >= 0 && i < presetCount()) ? kPresets[i].desc : ""; }
+
+const char* FBBeardRenderer::presetId(int i) { return (i >= 0 && i < presetCount()) ? kPresets[i].id : ""; }
 
 int FBBeardRenderer::presetIndex(const std::string& s) {
     std::string k;
@@ -107,6 +204,8 @@ void FBBeardRenderer::applyPreset(int i, FBBeardParams& p) {
     p.moustache = q.mou; p.chin = q.chin; p.cheeks = q.chk; p.sideburns = q.sb; p.neck = q.neck;
     p.cheekLineMm = q.cheekLine; p.neckLineMm = q.neckLine; p.jawBandMm = q.jawBand;
     p.edgeSoftness = q.soft; p.widthScale = q.width; p.messiness = q.mess; p.curl = q.curl;
+    p.clump = q.clump; p.sideLength = q.sideL; p.chinLength = q.chinL; p.moustacheLength = q.mouL;
+    p.paint.reset();
     p.photoCoverage = 0.0f; p.photoSkin = 0.0f;   // a chosen style replaces the photographed beard, in the strands and in the skin
 }
 
@@ -124,6 +223,8 @@ bool FBBeardRenderer::init(const std::string& shaderDir, std::string& err) {
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, tan));
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, data));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, nrm));
     glBindVertexArray(0);
     loaded_ = true;
     return true;
@@ -171,6 +272,7 @@ void FBBeardRenderer::sync(const FaceMeshData& m, const glm::vec3& eyeL, const g
         sig = mix64(sig, fbits(p.*(f.ptr)));
     }
     sig = mix64(sig, covVersion_);
+    sig = mix64(sig, p.paint ? p.paint->version() : 0);
     if (sig != builtSig_) {
         rebuild(m, eyeL, eyeR, p);
         builtSig_ = sig;
@@ -178,7 +280,7 @@ void FBBeardRenderer::sync(const FaceMeshData& m, const glm::vec3& eyeL, const g
     }
     if (!wasEnabled_) deformed = true;   // the mesh may have moved while the beard was off
     wasEnabled_ = true;
-    if (hairs_.empty()) { indexCount_ = 0; return; }
+    if (hairs_.empty()) { indexCount_ = 0; topoHairs_ = 0; return; }
     if (deformed) repose(m);
 }
 
@@ -192,7 +294,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         }
     } report{hairs_, tStart, covW_ > 0 ? p.photoCoverage : 0.0f};
     tris_.clear(); hairs_.clear(); local_.clear(); width_.clear();
-    nDark_ = 0;
+    undercoat_.clear();
     lm_ = Landmarks{};
     const auto& R = m.restPositions;
     const size_t nV = R.size();
@@ -268,43 +370,100 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
     if (!ok) {   // proportional fallback
         yTip = E.y - 0.045f * s; ySub = E.y - 0.058f * s; yPog = E.y - 0.105f * s; yMen = E.y - 0.118f * s;
     }
-    const float yMouth = ySub - 0.34f * (ySub - yMen);
+    float yMouth = ySub - 0.30f * (ySub - yMen);
+    {   // the lip line: the notch of the profile between the upper and the lower lip
+        const int bLo = bOf(ySub - 0.036f * s), bHi = bOf(ySub - 0.010f * s);
+        float bestDepth = 0.0004f;
+        for (int b = bLo; b <= bHi; ++b) {
+            float up = -1e9f, dn = -1e9f;
+            for (int d = 2; d <= 9; ++d) { up = std::max(up, prof[size_t(std::min(NB - 1, b + d))]); dn = std::max(dn, prof[size_t(std::max(0, b - d))]); }
+            const float depth = std::min(up, dn) - prof[size_t(b)];
+            if (depth > bestDepth) { bestDepth = depth; yMouth = yOf(b); }
+        }
+    }
     lm_ = Landmarks{true, yTip, ySub, yMouth, yPog, yMen};
     const float cz = E.z - 0.082f * s;   // vertical axis of the head for the azimuth
 
-    // ---- beard zones: weight in [0, 1] at a rest position; zone 0 moustache, 1 chin, 2 cheeks, 3 sideburns, 4 neck
-    const float soft = (0.6f + 5.0f * std::clamp(p.edgeSoftness, 0.0f, 1.0f)) * 0.001f;
-    const float mw = 0.026f * s, lipTop = yMouth + 0.0075f * s, lipBot = yMouth - 0.0085f * s;
-    auto zoneWeightP = [&](const FBBeardParams& p, const glm::vec3& q, int& zone) -> float {
-        zone = -1;
-        const float ax = q.x - E.x;
-        const float a = glm::degrees(std::atan2(std::abs(ax), q.z - cz));   // 0 front .. 180 back
-        if (a > 88.0f) return 0.0f;
-        const float y = q.y;
-        static const float ta[] = {0.0f, 16.0f, 24.0f, 32.0f, 46.0f, 62.0f, 74.0f, 88.0f};
-        const float tv[] = {ySub - 0.0015f * s, ySub - 0.004f * s, yMouth + 0.004f * s, yMouth + 0.014f * s,
-                            ySub + 0.006f * s, E.y - 0.022f * s, E.y + 0.006f * s, E.y + 0.012f * s};
-        const float yTopFree = lerpTable(ta, tv, 8, a) + p.cheekLineMm * 0.001f * smooth(20.0f, 32.0f, a);
-        const float u = smooth(0.0f, 84.0f, a);
-        const float yJaw = glm::mix(yMen, yMouth - 0.003f * s, std::pow(u, 1.25f));
-        const float yNeck = glm::mix(yMen - 0.034f * s, yMouth - 0.006f * s, u) + p.neckLineMm * 0.001f;
-        const float yTop = p.jawBandMm > 0.01f ? std::min(yTopFree, yJaw + p.jawBandMm * 0.001f) : yTopFree;
+    // ---- beard zones: weight in [0, 1] at a rest position; zone 0 moustache, 1 chin, 2 cheeks, 3 sideburns, 4 neck.
+    //      The outline follows barbering landmarks rather than fixed angles: tt runs from the mouth corner (0) to the
+    //      front of the ear (1); the cheek line drops from the sideburn in a concave curve to the moustache, the neck
+    //      line runs from under the chin to the angle of the jaw, and the auricle is always bare.
+    float soft = (0.6f + 5.0f * std::clamp(p.edgeSoftness, 0.0f, 1.0f)) * 0.001f;
+    const float mw = 0.026f * s, lipTop = std::min(yMouth + 0.0105f * s, ySub - 0.0045f * s), lipBot = yMouth - 0.0085f * s;
+    const float aMC = 19.0f;                       // azimuth of the mouth corner
+    float aEar = 84.0f, yEarBot = ySub - 0.004f * s, zEar = -1e9f;
+    if (earDist_) {                                // measured: the front and the lobe of the auricle on this head
+        std::vector<float> az, ys, zs;
+        for (size_t i = 0; i < nV; ++i) {
+            if (!skinV[i] || std::abs(R[i].x - E.x) < 0.045f * s || earDist_(R[i]) > 0.0f) continue;
+            az.push_back(glm::degrees(std::atan2(std::abs(R[i].x - E.x), R[i].z - cz)));
+            ys.push_back(R[i].y); zs.push_back(R[i].z);
+        }
+        if (az.size() > 30) {
+            std::sort(az.begin(), az.end()); std::sort(ys.begin(), ys.end()); std::sort(zs.begin(), zs.end());
+            aEar = std::clamp(az[az.size() / 25], 70.0f, 105.0f);
+            yEarBot = ys[ys.size() / 50];
+            zEar = zs[zs.size() / 2];
+        }
+    }
+    struct Area { float y, a, ax, tt, yTop, yJaw, yNeck; };
+    auto areaAt = [&](const FBBeardParams& p, const glm::vec3& q) {
+        Area r;
+        r.y = q.y; r.ax = q.x - E.x;
+        r.a = glm::degrees(std::atan2(std::abs(r.ax), q.z - cz));
+        r.tt = (r.a - aMC) / (aEar - aMC);
+        static const float tx[] = {-0.29f, -0.14f, -0.06f, 0.03f, 0.22f, 0.45f, 0.64f, 0.76f, 0.84f, 0.92f, 1.0f};
+        const float ty[] = {ySub - 0.0010f * s, ySub - 0.0022f * s, glm::mix(ySub, yMouth, 0.42f), yMouth + 0.0085f * s, yMouth + 0.007f * s, yMouth + 0.012f * s,
+                            yMouth + 0.021f * s, yMouth + 0.036f * s, E.y - 0.012f * s, E.y + 0.020f * s, E.y + 0.034f * s};
+        r.yTop = lerpTable(tx, ty, 11, r.tt) + p.cheekLineMm * 0.001f * smooth(0.0f, 0.2f, r.tt);
+        const float jt = std::clamp(r.tt, 0.0f, 1.0f);
+        r.yJaw = glm::mix(yMen + 0.002f * s, yEarBot - 0.010f * s, std::pow(jt, 1.5f));
+        r.yNeck = r.yJaw - glm::mix(0.017f, 0.007f, jt) * s + p.neckLineMm * 0.001f;
+        return r;
+    };
+    auto zoneWeights = [&](const FBBeardParams& p, const glm::vec3& q, float w[5], Area& ar) -> bool {
+        for (int k = 0; k < 5; ++k) w[k] = 0.0f;
+        ar = areaAt(p, q);
+        if (ar.tt > 1.6f || q.z < zEar) return false;
+        const float y = ar.y, a = ar.a, ax = std::abs(ar.ax), tt = ar.tt;
         if (a < 34.0f) {   // lips stay bare
             const float ex = ax / mw, ey = (y - 0.5f * (lipTop + lipBot)) / (0.5f * (lipTop - lipBot));
-            if (ex * ex + ey * ey < 1.0f) return 0.0f;
+            if (ex * ex + ey * ey < 1.0f) return false;
         }
-        float w[5];
-        w[0] = p.moustache * band(y, lipTop - 0.001f, yTopFree, soft) * (1.0f - smooth(20.0f, 27.0f, a));
-        const float chinTop = p.jawBandMm > 0.01f ? std::min(yMouth + 0.002f * s, yJaw + p.jawBandMm * 0.001f) : yMouth + 0.002f * s;
-        w[1] = p.chin * band(y, yJaw, chinTop, soft) * (1.0f - smooth(24.0f, 31.0f, a));
-        w[2] = p.cheeks * band(y, yJaw, yTop, soft) * smooth(20.0f, 27.0f, a) * (1.0f - smooth(70.0f, 78.0f, a));
-        w[3] = p.sideburns * band(y, yJaw, yTopFree, soft) * smooth(62.0f, 70.0f, a) * (1.0f - smooth(84.0f, 88.0f, a));
-        w[4] = p.neck * band(y, yNeck, yJaw, soft) * (1.0f - smooth(70.0f, 84.0f, a));
-        float best = 0.0f;
-        for (int k = 0; k < 5; ++k) if (w[k] > best) { best = w[k]; zone = k; }
+        float bare = 1.0f;
+        if (earDist_) bare = smooth(0.0010f, 0.0035f, earDist_(q)) * (1.0f - smooth(1.0f, 1.12f, tt) * smooth(yEarBot + 0.004f, yEarBot - 0.004f, y));   // not behind the angle of the jaw
+        else bare = 1.0f - smooth(84.0f, 88.0f, a);
+        if (bare <= 0.0f) return false;
+        const float yTopFree = ar.yTop;
+        const float yTop = p.jawBandMm > 0.01f ? std::min(yTopFree, ar.yJaw + p.jawBandMm * 0.001f * glm::mix(1.0f, 0.75f, std::clamp(tt, 0.0f, 1.0f))) : yTopFree;
+        // the moustache reaches around the mouth corners and joins the chin beard there
+        const float corner = smooth(0.016f * s, 0.027f * s, ax);
+        w[0] = p.moustache * band(y, glm::mix(lipTop - 0.0005f, yMouth - glm::mix(0.001f, 0.006f, std::clamp(p.chin, 0.0f, 1.0f)) * s, corner), yTopFree, std::min(soft, 0.0022f)) * (1.0f - smooth(0.030f * s, 0.035f * s, ax));
+        const float chinTop = p.jawBandMm > 0.01f ? std::min(yMouth + 0.002f * s, ar.yJaw + p.jawBandMm * 0.001f) : yMouth + 0.002f * s;
+        // outside the mouth corners, narrowing toward the chin: a goatee is a rounded shield, not a box
+        const float side1 = glm::mix(0.022f, 0.031f, smooth(yMen, yMouth - 0.004f * s, y)) * s;
+        w[1] = p.chin * band(y, ar.yJaw, chinTop, soft) * (1.0f - smooth(side1, side1 + 0.0035f * s + soft, ax)) * (1.0f - smooth(0.14f, 0.30f, tt));
+        // soul patch: full in the middle below the lip, nearly bare on both sides of it
+        const float bx = (ax - 0.0145f * s) / (0.0085f * s), by = (y - (lipBot - 0.0045f * s)) / (0.0075f * s);
+        w[1] *= 1.0f - 0.24f * (1.0f - smooth(0.1f, 1.0f, std::sqrt(bx * bx + by * by)));
+        w[2] = p.cheeks * band(y, ar.yJaw, yTop, soft) * glm::mix(smooth(0.0f, 0.12f, tt), smooth(side1 - soft, side1 + 0.0035f * s, ax), std::clamp(p.chin, 0.0f, 1.0f)) *
+               (1.0f - smooth(0.74f, 0.86f, tt));   // takes over where the chin ends
+        w[3] = p.sideburns * band(y, ar.yJaw, yTopFree, soft) * smooth(0.72f, 0.84f, tt);
+        w[4] = p.neck * band(y, ar.yNeck, ar.yJaw, std::max(soft, 0.002f)) * (1.0f - smooth(0.80f, 1.0f, tt));
         // natural growth thins out toward the cheek line
-        if (zone == 2 || zone == 3) best *= glm::mix(0.55f, 1.0f, smooth(yTop, yTop - 0.012f * s, y));
-        return best;
+        const float thin = glm::mix(0.45f + 0.4f * (1.0f - std::clamp(p.edgeSoftness, 0.0f, 1.0f)), 1.0f, smooth(yTop, yTop - 0.010f * s, y));
+        w[2] *= thin;
+        w[3] *= glm::mix(thin, 1.0f, smooth(0.80f, 0.92f, tt));
+        for (int k = 0; k < 5; ++k) w[k] *= bare;
+        return true;
+    };
+    auto zoneWeightP = [&](const FBBeardParams& p, const glm::vec3& q, int& zone) -> float {
+        zone = -1;
+        float w[5]; Area ar;
+        if (!zoneWeights(p, q, w, ar)) return 0.0f;
+        float best = 0.0f, sum = 0.0f;   // neighbouring zones fade into each other: their sum has no seams
+        for (int k = 0; k < 5; ++k) { sum += w[k]; if (w[k] > best) { best = w[k]; zone = k; } }
+        return std::min(1.0f, sum);
     };
 
     // ---- photo coverage: apparent coverage c in the photo -> follicle weight through Beer-Lambert, n ~ -ln(1 - c),
@@ -321,7 +480,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         c = std::clamp(c, 0.0f, 0.95f);
         return std::clamp(-std::log(1.0f - c) / 0.9163f, 0.0f, 1.0f);
     };
-    auto weightAt = [&](const glm::vec3& q, const glm::vec2& uv, int& zone) -> float {
+    auto styleWeight = [&](const glm::vec3& q, const glm::vec2& uv, int& zone) -> float {
         const float wz = zoneWeightP(p, q, zone);
         if (pc <= 0.0f || uv.x < 0.0f) return wz;
         int zg = -1;
@@ -330,6 +489,17 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         const float wm = mapWeight(sampleCoverage(uv)) * zoneGate[zg] * std::min(1.0f, wg * 2.0f);
         if (zone < 0) zone = zg;
         return glm::mix(wz, wm, pc);
+    };
+    const BeardPaint* paint = p.paint && !p.paint->empty() ? p.paint.get() : nullptr;
+    auto weightAt = [&](const glm::vec3& q, const glm::vec2& uv, int& zone) -> float {
+        float w = styleWeight(q, uv, zone);
+        if (!paint) return w;
+        const float c = paint->sample(q).x;
+        if (c > 0.0f && !(earDist_ && earDist_(q) < 0.002f)) {
+            w += (1.0f - w) * c;
+            if (zone < 0) zone = 2;
+        } else if (c < 0.0f) w *= std::max(0.0f, 1.0f + c);
+        return w;
     };
     auto triUv = [&](size_t t, const glm::vec3& b) {
         const auto& u = skinUv[t];
@@ -374,25 +544,93 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
     if (keep.empty()) return;
     windSign_ = windAcc >= 0.0 ? 1.0f : -1.0f;
 
+    // ==== guide-driven groom (the XGen way): roots from the density mask -> sparse guides grown over the skin with
+    //      collision -> every hair interpolated from its nearest guides -> clump / noise / curl / stray / cut modifiers ====
     const float L = std::clamp(p.lengthMm, 0.3f, 60.0f) * 0.001f;   // metres
     const float Lmm = L * 1000.0f;
-    pts_ = Lmm <= 3.0f ? 3 : (Lmm <= 8.0f ? 4 : (Lmm <= 20.0f ? 6 : 8));
-    const float hpc = std::clamp(p.density, 0.2f, 2.0f) * glm::mix(120.0f, 60.0f, smooth(3.0f, 20.0f, Lmm));   // hairs per cm^2
+    pts_ = Lmm <= 1.5f ? 3 : (Lmm <= 5.0f ? 4 : (Lmm <= 12.0f ? 6 : 8));
+    if (p.curl > 0.3f && Lmm > 5.0f) pts_ = std::min(10, pts_ + 3);
+    const float hpc = std::clamp(p.density, 0.2f, 2.0f) * glm::mix(130.0f, 115.0f, smooth(3.0f, 20.0f, Lmm));   // hairs per cm^2
+    const int maxHairs = std::min(kMaxHairs, 240000 / pts_);
     const double expected = sumW * 1e4 * double(hpc);
-    const float rate = expected > kMaxHairs ? float(kMaxHairs / expected) : 1.0f;
-
-    struct Tmp { Hair h; std::vector<glm::vec3> loc; std::vector<float> w; };
-    std::vector<Tmp> tmp;
-    tmp.reserve(size_t(std::min(expected, double(kMaxHairs))) + 16);
-    Rng rnd{0x5eed1234u};
+    const float rate = expected > maxHairs ? float(maxHairs / expected) : 1.0f;
+    const float widen = std::min(1.35f, std::sqrt(1.0f / std::max(0.2f, rate)));   // fewer hairs than asked for: slightly thicker ones
     const glm::vec3 down(0.0f, -1.0f, 0.0f);
-    const float wRoot0 = 0.000095f * std::clamp(p.widthScale, 0.5f, 2.0f) * glm::mix(1.0f, 1.35f, smooth(5.0f, 25.0f, Lmm));
-    const float taper = Lmm < 4.0f ? 0.2f : 0.75f;
-    const float elevBase = glm::mix(0.75f, 0.18f, smooth(1.0f, 12.0f, Lmm));
-    const float grav = smooth(5.0f, 30.0f, Lmm) * 0.35f;
-    const float bulk = 0.10f * smooth(6.0f, 30.0f, Lmm);
-    const float scatter = 0.12f + 0.55f * std::clamp(p.messiness, 0.0f, 1.0f);
+    const float wRoot0 = 0.000105f * std::clamp(p.widthScale, 0.5f, 2.0f) * glm::mix(1.0f, 1.25f, smooth(5.0f, 25.0f, Lmm)) * widen;
+    const float taper = Lmm < 4.0f ? 0.2f : 0.70f;
+    const float mess = std::clamp(p.messiness, 0.0f, 1.0f);
+    const float clumpAmt = std::clamp(p.clump, 0.0f, 1.0f) * smooth(1.5f, 6.0f, Lmm);
+    Rng rnd{0x5eed1234u};
 
+    // ---- skin proximity: height above the smooth surface through the planes of the nearby vertices
+    const float cell = 0.008f;
+    auto cellKey = [&](const glm::ivec3& c) {
+        return (uint64_t(uint32_t(c.x + 4096)) << 42) | (uint64_t(uint32_t(c.y + 4096)) << 21) | uint64_t(uint32_t(c.z + 4096));
+    };
+    auto cellOf = [&](const glm::vec3& q, float cs) { return glm::ivec3(glm::floor(q / cs)); };
+    std::unordered_map<uint64_t, std::vector<uint32_t>> vgrid;
+    for (size_t i = 0; i < nV; ++i) {
+        if (!skinV[i] || glm::length(vn[i]) < 1e-14f || R[i].y > E.y + 0.06f || R[i].y < yMen - 0.12f) continue;
+        vgrid[cellKey(cellOf(R[i], cell))].push_back(uint32_t(i));
+    }
+    auto heightAt = [&](const glm::vec3& q, glm::vec3& nOut) -> float {
+        const glm::ivec3 c = cellOf(q, cell);
+        float ws = 0.0f, h = 0.0f;
+        glm::vec3 na(0.0f);
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const auto it = vgrid.find(cellKey(c + glm::ivec3(dx, dy, dz)));
+            if (it == vgrid.end()) continue;
+            for (uint32_t i : it->second) {
+                const glm::vec3 d = q - R[i];
+                const float d2 = glm::dot(d, d);
+                if (d2 > 1.7e-4f) continue;
+                const glm::vec3 n = glm::normalize(vn[i]) * windSign_;
+                const float w = 1.0f / (d2 * d2 + 1e-12f);
+                ws += w; h += w * glm::dot(d, n); na += w * n;
+            }
+        }
+        if (ws <= 0.0f) return 1.0f;
+        nOut = glm::normalize(na);
+        return h / ws;
+    };
+
+    // ---- length field (fraction of the length setting): short sideburns and cheek line, full at the chin, a
+    //      moustache trimmed to the lip, a neck that fades out
+    auto lengthAt = [&](const glm::vec3& q, const float w[5], const Area& ar) {
+        const float below = std::clamp((ar.yTop - ar.y) / (0.045f * s), 0.0f, 1.0f);
+        const float side = std::clamp(p.sideLength, 0.1f, 2.0f), chinL = std::clamp(p.chinLength, 0.3f, 3.0f), mouL = std::clamp(p.moustacheLength, 0.3f, 3.0f);
+        const float f[5] = {0.55f * mouL,
+                            glm::mix(0.72f, 1.10f, smooth(yMouth - 0.012f * s, yMen, ar.y)) * chinL,
+                            glm::mix(glm::mix(0.45f, 0.95f, below) * side, glm::mix(0.7f, 1.0f, below) * std::max(side, chinL) , 0.45f * (1.0f - smooth(0.05f, 0.45f, ar.tt))),
+                            glm::mix(0.32f, 0.62f, below) * side,
+                            glm::mix(0.25f, 0.70f, smooth(ar.yNeck, ar.yJaw, ar.y)) * glm::mix(chinL, side, std::clamp(ar.tt, 0.0f, 1.0f))};
+        float ws = 1e-6f, acc = 0.0f;
+        for (int k = 0; k < 5; ++k) { ws += w[k]; acc += w[k] * f[k]; }
+        (void)q;
+        if (ws < 1e-4f) return 0.6f * L;   // painted outside the style's zones
+        return std::max(0.0003f, L * acc / ws);
+    };
+    auto combAt = [&](const glm::vec3& q, const float w[5]) {   // combing direction, blended over the zones
+        const float ax = q.x - E.x, sg = ax >= 0.0f ? 1.0f : -1.0f, aax = std::abs(ax);
+        const glm::vec3 out(sg, 0.0f, 0.0f);
+        const float fromMid = smooth(0.0005f, 0.008f, aax), atCorner = smooth(0.016f * s, 0.028f * s, aax);
+        const glm::vec3 d[5] = {glm::normalize(down * glm::mix(0.62f, 1.0f, atCorner) + out * fromMid * glm::mix(1.0f, 0.15f, atCorner)),
+                                glm::normalize(down - out * 0.10f * smooth(0.004f, 0.02f, aax) + glm::vec3(0, 0, 0.2f)),
+                                glm::normalize(down + glm::vec3(0.0f, 0.0f, 0.42f)),
+                                glm::normalize(down + glm::vec3(0.0f, 0.0f, 0.16f)),
+                                glm::normalize(down + glm::vec3(0.0f, 0.0f, 0.10f))};
+        glm::vec3 acc(0.0f);
+        for (int k = 0; k < 5; ++k) acc += d[k] * w[k];
+        return glm::length(acc) > 1e-4f ? glm::normalize(acc) : down;
+    };
+
+    // ---- roots
+    struct Root { uint32_t tri; glm::vec3 bary, q, N, comb; float len, r0, r1; };
+    std::vector<Root> roots;
+    roots.reserve(size_t(std::min(expected, double(maxHairs))) + 16);
+    FBBeardParams pLen = p;   // the length field does not depend on which zones are switched on
+    pLen.moustache = pLen.chin = pLen.cheeks = pLen.sideburns = pLen.neck = 1.0f;
+    if (pc > 0.5f) pLen.cheekLineMm = pAll.cheekLineMm;
     for (size_t k = 0; k < keep.size(); ++k) {
         const Tri& T = skin[keep[k]];
         const glm::vec3 &A = R[T.v0], &B = R[T.v1], &C = R[T.v2];
@@ -400,88 +638,258 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         int n = int(nExp);
         if (rnd() < nExp - float(n)) ++n;
         for (int j = 0; j < n; ++j) {
-            float r1 = rnd(), r2 = rnd();
-            const float sr = std::sqrt(r1);
+            const float r1 = rnd(), r2 = rnd(), sr = std::sqrt(r1);
             const glm::vec3 bary(1.0f - sr, sr * (1.0f - r2), sr * r2);
             const glm::vec3 q = A * bary.x + B * bary.y + C * bary.z;
             int zone;
             float w = weightAt(q, triUv(keep[k], bary), zone);
             if (w <= 0.0f) continue;
-            w *= 0.72f + 0.28f * vnoise(q * 120.0f);   // patchy natural growth (~8 mm cells)
+            w *= 0.86f + 0.14f * vnoise(q * 120.0f);   // patchy natural growth (~8 mm cells)
             if (rnd() >= w) continue;
-
+            Root r;
+            r.tri = keep[k]; r.bary = bary; r.q = q;
             glm::vec3 N = vn[T.v0] * bary.x + vn[T.v1] * bary.y + vn[T.v2] * bary.z;
-            N = glm::length(N) > 1e-12f ? glm::normalize(N) * windSign_ : glm::normalize(glm::cross(B - A, C - A)) * windSign_;
-            const float ax = q.x - E.x;
-            glm::vec3 d = down;
-            if (zone == 0) d = down * 0.85f + glm::vec3(ax >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f) * 0.9f * smooth(0.002f, 0.012f, std::abs(ax));
-            else if (zone == 1) d = down + glm::vec3(0.0f, 0.0f, 0.25f);
-            else if (zone == 2) d = down + glm::vec3(0.0f, 0.0f, 0.35f);
-            glm::vec3 Tg = d - N * glm::dot(d, N);
-            if (glm::length(Tg) < 0.2f) {   // surface faces down (under the chin): grow toward the throat
-                const glm::vec3 back(0.0f, 0.0f, -1.0f);
-                Tg = back - N * glm::dot(back, N);
+            r.N = glm::length(N) > 1e-12f ? glm::normalize(N) * windSign_ : glm::normalize(glm::cross(B - A, C - A)) * windSign_;
+            float wz[5]; Area ar;
+            zoneWeights(pLen, q, wz, ar);
+            r.len = lengthAt(q, wz, ar);
+            r.comb = combAt(q, wz);
+            if (zone == 0) {   // trimmed to the lip: the hair ends about where the lip starts
+                const float room = std::max(0.0f, q.y - lipTop) * 1.5f + 0.0015f;
+                r.len = glm::mix(std::min(r.len, room), r.len, smooth(1.0f, 2.0f, p.moustacheLength));
             }
-            Tg = glm::normalize(Tg);
-            const float phi = (rnd() - 0.5f) * 2.0f * scatter;
-            Tg = glm::normalize(Tg * std::cos(phi) + glm::cross(N, Tg) * std::sin(phi));
-            const float elev = elevBase + (rnd() - 0.5f) * 0.2f;
-            const glm::vec3 dir0 = glm::normalize(Tg * std::cos(elev) + N * std::sin(elev));
-            const float jit = Lmm < 3.0f ? 0.5f + 0.9f * rnd() : 0.78f + 0.4f * rnd();
-            const float Lh = L * jit;
-            const float step = Lh / float(pts_ - 1);
-            const glm::vec3 Bn = glm::normalize(glm::cross(dir0, N));
-            const float amp = std::clamp(p.curl, 0.0f, 1.0f) * std::min(0.0025f, 0.18f * Lh);
-            const float ph = rnd() * 6.2831853f;
-
-            Tmp t;
-            t.h.tri = uint32_t(tris_.size());
-            t.h.bary = bary;
-            t.h.seed = rnd();
-            t.h.grey = rnd() < p.gray;
-            // rest frame of the root triangle
-            glm::vec3 e1 = B - A;
-            e1 = glm::normalize(e1 - N * glm::dot(e1, N));
-            const glm::vec3 e2 = glm::cross(N, e1);
-            glm::vec3 cur = q + N * 0.0002f, dir = dir0;
-            const float wRoot = wRoot0 * (0.8f + 0.4f * t.h.seed);
-            for (int i = 0; i < pts_; ++i) {
-                const float sPos = float(i) / float(pts_ - 1);
-                glm::vec3 pt = cur + N * (bulk * Lh * sPos);
-                if (amp > 0.0f) pt += (Bn * std::sin(ph + 6.2831853f * sPos * Lh / 0.006f) + N * 0.5f * std::cos(ph + 6.2831853f * sPos * Lh / 0.006f)) * amp * sPos;
-                const glm::vec3 dl = pt - q;
-                t.loc.push_back(glm::vec3(glm::dot(dl, e1), glm::dot(dl, e2), glm::dot(dl, N)));
-                t.w.push_back(std::max(0.000015f, wRoot * (1.0f - taper * std::pow(sPos, 1.3f))));
-                dir = glm::normalize(dir + down * grav);
-                cur += dir * step;
-            }
-            tmp.push_back(std::move(t));
-            tris_.push_back(T);   // one entry per hair keeps the lookup trivial
-            if (int(tmp.size()) >= kMaxHairs) break;
+            if (paint) r.len = std::clamp(r.len * std::pow(4.0f, paint->sample(q).y), 0.0003f, 0.08f);
+            r.r0 = rnd(); r.r1 = rnd();
+            roots.push_back(r);
         }
-        if (int(tmp.size()) >= kMaxHairs) break;
+    }
+    if (roots.empty()) return;
+    if (int(roots.size()) > maxHairs) {
+        for (size_t i = roots.size(); i > 1; --i) std::swap(roots[i - 1], roots[size_t(rnd() * float(i)) % i]);
+        roots.resize(size_t(maxHairs));
     }
 
-    // random order (any prefix covers the whole beard: fast LOD), grey hairs drawn as a second range
-    std::vector<uint32_t> order(tmp.size());
-    std::iota(order.begin(), order.end(), 0u);
-    for (size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[size_t(rnd() * float(i)) % i]);
-    std::stable_partition(order.begin(), order.end(), [&](uint32_t i) { return !tmp[i].h.grey; });
-    std::vector<Tri> triSorted;
-    triSorted.reserve(order.size());
-    hairs_.reserve(order.size());
-    local_.reserve(order.size() * size_t(pts_));
-    width_.reserve(order.size() * size_t(pts_));
-    for (uint32_t i : order) {
-        Hair h = tmp[i].h;
-        triSorted.push_back(tris_[h.tri]);
-        h.tri = uint32_t(hairs_.size());
-        hairs_.push_back(h);
-        local_.insert(local_.end(), tmp[i].loc.begin(), tmp[i].loc.end());
-        width_.insert(width_.end(), tmp[i].w.begin(), tmp[i].w.end());
-        if (!h.grey) ++nDark_;
+    // ---- Poisson subset of the roots with radius rad; nearest members of the subset for each root
+    struct Picked { std::vector<uint32_t> ids; std::unordered_map<uint64_t, std::vector<uint32_t>> grid; float rad; };
+    auto pick = [&](float rad) {
+        Picked s0; s0.rad = rad;
+        for (uint32_t i = 0; i < roots.size(); ++i) {
+            const glm::ivec3 c = cellOf(roots[i].q, rad);
+            bool ok2 = true;
+            for (int dz = -1; dz <= 1 && ok2; ++dz) for (int dy = -1; dy <= 1 && ok2; ++dy) for (int dx = -1; dx <= 1 && ok2; ++dx) {
+                const auto it = s0.grid.find(cellKey(c + glm::ivec3(dx, dy, dz)));
+                if (it == s0.grid.end()) continue;
+                for (uint32_t j : it->second) if (glm::length(roots[s0.ids[j]].q - roots[i].q) < rad) { ok2 = false; break; }
+            }
+            if (ok2) { s0.grid[cellKey(c)].push_back(uint32_t(s0.ids.size())); s0.ids.push_back(i); }
+        }
+        return s0;
+    };
+    auto nearest = [&](const Picked& s0, const glm::vec3& q, int out[3], float d[3]) {
+        for (int k = 0; k < 3; ++k) { out[k] = -1; d[k] = 1e9f; }
+        const glm::ivec3 c = cellOf(q, s0.rad);
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const auto it = s0.grid.find(cellKey(c + glm::ivec3(dx, dy, dz)));
+            if (it == s0.grid.end()) continue;
+            for (uint32_t j : it->second) {
+                const float dd = glm::length(roots[s0.ids[j]].q - q);
+                if (dd < d[2]) {
+                    int k = 2;
+                    while (k > 0 && dd < d[k - 1]) { d[k] = d[k - 1]; out[k] = out[k - 1]; --k; }
+                    d[k] = dd; out[k] = int(j);
+                }
+            }
+        }
+    };
+
+    // ---- guides
+    const Picked gs = pick(0.0045f);
+    const int P = pts_;
+    const float elevBase = glm::mix(0.80f, 0.42f, smooth(1.0f, 12.0f, Lmm));
+    std::vector<glm::vec3> gdisp(gs.ids.size() * size_t(P));   // displacement from the root, per unit of the guide's length
+    for (size_t g = 0; g < gs.ids.size(); ++g) {
+        const Root& r = roots[gs.ids[g]];
+        glm::vec3 Tg = r.comb - r.N * glm::dot(r.comb, r.N);
+        if (glm::length(Tg) < 0.25f) Tg = glm::vec3(0.0f, 0.0f, 1.0f) - r.N * r.N.z;   // under the chin: combed forward
+        Tg = glm::normalize(Tg);
+        const float phi = (vnoise(r.q * 160.0f) - 0.5f) * (0.25f + 1.1f * mess);
+        Tg = glm::normalize(Tg * std::cos(phi) + glm::cross(r.N, Tg) * std::sin(phi));
+        glm::vec3 dir = glm::normalize(Tg * std::cos(elevBase) + r.N * std::sin(elevBase)), cur = r.q;
+        const int sub = 3;
+        const float ds = r.len / float((P - 1) * sub);
+        for (int i = 0; i < P; ++i) {
+            gdisp[g * size_t(P) + size_t(i)] = (cur - r.q) / r.len;
+            if (i == P - 1) break;
+            for (int k = 0; k < sub; ++k) {
+                // bends toward the combed direction and gravity with a ~12 mm bending length
+                const float pull = std::min(1.0f, ds / 0.012f);
+                dir = glm::normalize(glm::mix(dir, glm::normalize(r.comb * 0.7f + down * 0.6f), pull));
+                cur += dir * ds;
+                glm::vec3 n;
+                const float h = heightAt(cur, n);
+                const float hMin = std::min(0.0012f, 0.12f * r.len);
+                if (h < hMin) {
+                    cur += n * (hMin - h);
+                    const float into = glm::dot(dir, n);
+                    if (into < 0.0f) dir = glm::normalize(dir - n * into);
+                }
+            }
+        }
     }
-    tris_.swap(triSorted);
+
+    // ---- hairs: interpolated from the guides, layered above the skin
+    const size_t nR = roots.size();
+    std::vector<glm::vec3> pos(nR * size_t(P));   // rest space
+    std::vector<float> lay(nR), hairLen(nR);
+    std::vector<uint8_t> strayF(nR);
+    const float bulk = 0.05f + 0.17f * smooth(3.0f, 25.0f, Lmm);
+    #pragma omp parallel for schedule(static) num_threads(2)
+    for (int h = 0; h < int(nR); ++h) {
+        const Root& r = roots[size_t(h)];
+        Rng rr{uint32_t(h) * 2654435761u + 77u};
+        strayF[size_t(h)] = rr() < 0.03f + 0.12f * mess;
+        lay[size_t(h)] = rr();
+        const float jit = Lmm < 3.0f ? 0.5f + 0.9f * rr() : (strayF[size_t(h)] ? 0.85f + 0.4f * rr() : 0.72f + 0.32f * rr());
+        const float Lh = r.len * jit;
+        hairLen[size_t(h)] = Lh;
+        int gi[3]; float gd[3];
+        nearest(gs, r.q, gi, gd);
+        const float phi = (rr() - 0.5f) * (0.18f + 0.75f * mess) * (strayF[size_t(h)] ? 2.2f : 1.0f);
+        const float cp = std::cos(phi), sp = std::sin(phi);
+        for (int i = 0; i < P; ++i) {
+            const float sPos = float(i) / float(P - 1);
+            glm::vec3 dv(0.0f);
+            float ws = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                if (gi[k] < 0) continue;
+                const float w = 1.0f / (gd[k] * gd[k] + 1e-7f);
+                dv += gdisp[size_t(gi[k]) * size_t(P) + size_t(i)] * w; ws += w;
+            }
+            if (ws > 0.0f) dv /= ws;
+            // scatter: rotate about the root normal
+            const glm::vec3 dn = r.N * glm::dot(dv, r.N), dt = dv - dn;
+            dv = dn + dt * cp + glm::cross(r.N, dt) * sp;
+            pos[size_t(h) * size_t(P) + size_t(i)] = r.q + dv * Lh + r.N * (lay[size_t(h)] * bulk * Lh * std::pow(sPos, 0.7f));
+        }
+    }
+
+    // ---- clumping in two scales: hairs gather toward their clump's centre hair from root to tip
+    if (clumpAmt > 0.01f) {
+        const std::vector<glm::vec3> base = pos;
+        const float c1 = glm::mix(0.0016f, 0.0034f, smooth(4.0f, 25.0f, Lmm));
+        for (int level = 0; level < 2; ++level) {
+            const Picked cs = pick(level == 0 ? c1 : c1 * 2.6f);
+            const float amt = clumpAmt * (level == 0 ? 0.85f : 0.40f * smooth(6.0f, 18.0f, Lmm));
+            if (amt < 0.01f) continue;
+            #pragma omp parallel for schedule(static) num_threads(2)
+            for (int h = 0; h < int(nR); ++h) {
+                int ci[3]; float cd[3];
+                nearest(cs, roots[size_t(h)].q, ci, cd);
+                if (ci[0] < 0) continue;
+                const uint32_t c = cs.ids[size_t(ci[0])];
+                const float own = amt * (0.55f + 0.45f * hashU(c * 9176u + 3u + uint32_t(level))) * (strayF[size_t(h)] ? 0.2f : 1.0f);
+                // no attraction across a sudden length change
+                const float cut = std::min(1.0f, hairLen[size_t(h)] / std::max(1e-5f, hairLen[c]));
+                for (int i = 1; i < P; ++i) {
+                    const float sPos = float(i) / float(P - 1);
+                    const float f = sPos * cut * float(P - 1);
+                    const int i0 = std::min(int(f), P - 2);
+                    const glm::vec3 cp = glm::mix(base[size_t(c) * size_t(P) + size_t(i0)], base[size_t(c) * size_t(P) + size_t(i0 + 1)], f - float(i0));
+                    glm::vec3& q = pos[size_t(h) * size_t(P) + size_t(i)];
+                    const glm::vec3 cpl = cp + roots[size_t(h)].N * ((lay[size_t(h)] - lay[c]) * bulk * hairLen[size_t(h)] * 0.6f * sPos);
+                    q = glm::mix(q, cpl, own * smooth(0.05f, 0.95f, sPos));
+                }
+            }
+        }
+    }
+
+    // ---- curl (in phase within a clump), noise, skin clearance
+    {
+        const Picked cs = pick(0.0028f);
+        const float amp0 = std::clamp(p.curl, 0.0f, 1.0f);
+        #pragma omp parallel for schedule(static) num_threads(2)
+        for (int h = 0; h < int(nR); ++h) {
+            const Root& r = roots[size_t(h)];
+            const float Lh = hairLen[size_t(h)];
+            int ci[3]; float cd[3];
+            nearest(cs, r.q, ci, cd);
+            const uint32_t c = ci[0] >= 0 ? cs.ids[size_t(ci[0])] : uint32_t(h);
+            const float ph = 6.2831853f * hashU(c * 7919u + 11u) + (r.r0 - 0.5f) * 1.1f, hand = hashU(c * 31u + 5u) < 0.5f ? 1.0f : -1.0f;
+            const float period = glm::mix(0.013f, 0.0055f, amp0) * (0.8f + 0.4f * hashU(c * 131u + 7u));
+            const float amp = amp0 * std::min(0.0016f, 0.13f * Lh) * (0.7f + 0.6f * r.r1);
+            const float nz = (0.00035f + 0.0012f * mess) * smooth(2.0f, 12.0f, Lh * 1000.0f);
+            glm::vec3* q = &pos[size_t(h) * size_t(P)];
+            const glm::vec3 ax0 = glm::normalize(q[P - 1] - q[0] + glm::vec3(1e-7f));
+            glm::vec3 b1 = glm::cross(ax0, r.N);
+            b1 = glm::length(b1) > 1e-3f ? glm::normalize(b1) : glm::normalize(glm::cross(ax0, glm::vec3(1, 0, 0)));
+            const glm::vec3 b2 = glm::cross(b1, ax0);
+            for (int i = 1; i < P; ++i) {
+                const float sPos = float(i) / float(P - 1);
+                const float a = ph + hand * 6.2831853f * sPos * Lh / period;
+                q[i] += (b1 * std::sin(a) + b2 * std::cos(a) * 0.8f) * amp * smooth(0.0f, 0.35f, sPos);
+                q[i] += (b1 * (vnoise(q[i] * 260.0f + glm::vec3(float(h % 97))) - 0.5f) + b2 * (vnoise(q[i] * 260.0f + glm::vec3(float(h % 89) + 40.0f)) - 0.5f)) * 2.0f * nz * sPos;
+                glm::vec3 n;
+                const float hh = heightAt(q[i], n), hMin = std::min(0.0005f, 0.10f * Lh) + 0.02f * lay[size_t(h)] * Lh * sPos;
+                if (hh < hMin) q[i] += n * (hMin - hh);
+            }
+        }
+    }
+
+    // ---- draw order. The hairs are blended without depth writes, so they are stored from the lowest and innermost to
+    //      the highest and outermost (hair from above lies over the roots below, like roof shingles), in three groups by
+    //      side: draw() starts with the side away from the camera.
+    std::vector<uint32_t> order(nR);
+    std::iota(order.begin(), order.end(), 0u);
+    auto sideOf = [&](uint32_t i) { const float x = roots[i].q.x - E.x; return x < -0.012f * s ? 0 : (x > 0.012f * s ? 2 : 1); };
+    auto keyOf = [&](uint32_t i) { return (roots[i].q.y - yMen) / 0.10f + 0.55f * lay[i] + 0.12f * roots[i].r1; };
+    std::vector<float> okey(nR);
+    for (uint32_t i = 0; i < nR; ++i) okey[i] = float(sideOf(i)) * 100.0f + keyOf(i);
+    std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return okey[x] < okey[y]; });
+    sideCount_[0] = sideCount_[1] = sideCount_[2] = 0;
+    tris_.reserve(nR); hairs_.reserve(nR); local_.reserve(nR * size_t(P)); width_.reserve(nR * size_t(P));
+    for (uint32_t i : order) {
+        const Root& r = roots[i];
+        const Tri& T = skin[r.tri];
+        Hair h;
+        h.tri = uint32_t(tris_.size()); h.bary = r.bary; h.seed = std::min(0.999f, r.r1); h.layer = lay[i];
+        h.grey = hashU(i * 40503u + 9u) < p.gray;
+        glm::vec3 e1 = R[T.v1] - R[T.v0];
+        e1 = glm::normalize(e1 - r.N * glm::dot(e1, r.N));
+        const glm::vec3 e2 = glm::cross(r.N, e1);
+        const float wRoot = wRoot0 * (0.75f + 0.5f * h.seed);
+        for (int k = 0; k < P; ++k) {
+            const float sPos = float(k) / float(P - 1);
+            const glm::vec3 dl = pos[size_t(i) * size_t(P) + size_t(k)] - r.q;
+            local_.push_back(glm::vec3(glm::dot(dl, e1), glm::dot(dl, e2), glm::dot(dl, r.N)));
+            width_.push_back(std::max(0.000015f, wRoot * (1.0f - taper * std::pow(sPos, 1.6f))));
+        }
+        tris_.push_back(T);
+        hairs_.push_back(h);
+        ++sideCount_[sideOf(i)];
+    }
+
+    // ---- undercoat: the skin triangles of the beard, subdivided, with the hair density at every point (optical depth
+    //      of the hair below the pixel scale). It lies exactly on the skin, so it is even and keeps the barbered edge.
+    soft = std::max(soft, 0.0026f);   // the hairs draw the crisp edge; the layer under them is sampled every ~1 mm
+    undercoat_.clear();
+    undercoat_.reserve(keep.size() * kUnderVerts);
+    for (size_t k = 0; k < keep.size(); ++k) {
+        const Tri& T = skin[keep[k]];
+        for (int i = 0; i <= kUnderDiv; ++i) for (int j = 0; j <= kUnderDiv - i; ++j) {
+            const glm::vec3 bary(float(kUnderDiv - i - j) / kUnderDiv, float(i) / kUnderDiv, float(j) / kUnderDiv);
+            const glm::vec3 q = R[T.v0] * bary.x + R[T.v1] * bary.y + R[T.v2] * bary.z;
+            int zone;
+            Under u{T, bary, weightAt(q, triUv(keep[k], bary), zone), 0.0f};
+            if (u.cover > 0.0f) {
+                float wz[5]; Area ar;
+                zoneWeights(pLen, q, wz, ar);
+                u.len = lengthAt(q, wz, ar);
+                if (paint) u.len = std::clamp(u.len * std::pow(4.0f, paint->sample(q).y), 0.0003f, 0.08f);
+                u.cover *= 0.88f + 0.12f * vnoise(q * 300.0f);
+            }
+            undercoat_.push_back(u);
+        }
+    }
 }
 
 void FBBeardRenderer::repose(const FaceMeshData& m) {
@@ -489,48 +897,87 @@ void FBBeardRenderer::repose(const FaceMeshData& m) {
     const auto& nrm = m.currentNormals;
     const bool hasN = nrm.size() == pos.size();
     const size_t nH = hairs_.size();
-    cpuVerts_.resize(nH * size_t(pts_) * 2);
-    cpuIdx_.clear();
-    cpuIdx_.reserve(nH * size_t(pts_ * 2 + 1));
-    std::vector<glm::vec3> P(static_cast<size_t>(pts_));
-    for (size_t h = 0; h < nH; ++h) {
-        const Hair& hr = hairs_[h];
-        const Tri& T = tris_[hr.tri];
-        if (T.v0 >= pos.size() || T.v1 >= pos.size() || T.v2 >= pos.size()) continue;
+    auto frame = [&](const Tri& T, const glm::vec3& bary, glm::vec3& root, glm::vec3& e1, glm::vec3& e2, glm::vec3& N) {
         const glm::vec3 &A = pos[T.v0], &B = pos[T.v1], &C = pos[T.v2];
-        const glm::vec3 root = A * hr.bary.x + B * hr.bary.y + C * hr.bary.z;
+        root = A * bary.x + B * bary.y + C * bary.z;
         const glm::vec3 fn = glm::cross(B - A, C - A) * windSign_;
-        glm::vec3 N = hasN ? nrm[T.v0] * hr.bary.x + nrm[T.v1] * hr.bary.y + nrm[T.v2] * hr.bary.z : fn;
+        N = hasN ? nrm[T.v0] * bary.x + nrm[T.v1] * bary.y + nrm[T.v2] * bary.z : fn;
         if (glm::length(N) < 1e-12f) N = fn;
         N = glm::normalize(N);
         if (glm::dot(N, fn) < 0.0f) N = -N;
-        glm::vec3 e1 = B - A;
+        e1 = B - A;
         e1 = glm::normalize(e1 - N * glm::dot(e1, N));
-        const glm::vec3 e2 = glm::cross(N, e1);
+        e2 = glm::cross(N, e1);
+    };
+    const size_t strandV = nH * size_t(pts_) * 2;
+    cpuVerts_.assign(strandV + undercoat_.size(), Vertex{});
+    #pragma omp parallel for schedule(static) num_threads(2)
+    for (int hh = 0; hh < int(nH); ++hh) {
+        const size_t h = size_t(hh);
+        const Hair& hr = hairs_[h];
+        const Tri& T = tris_[hr.tri];
+        if (T.v0 >= pos.size() || T.v1 >= pos.size() || T.v2 >= pos.size()) continue;
+        glm::vec3 root, e1, e2, N;
+        frame(T, hr.bary, root, e1, e2, N);
         const glm::vec3* L = &local_[h * size_t(pts_)];
-        for (int i = 0; i < pts_; ++i) P[size_t(i)] = root + e1 * L[i].x + e2 * L[i].y + N * L[i].z;
-        const uint32_t vb = uint32_t(h * size_t(pts_) * 2);
+        glm::vec3 P[16];
+        for (int i = 0; i < pts_; ++i) P[i] = root + e1 * L[i].x + e2 * L[i].y + N * L[i].z;
+        const size_t vb = h * size_t(pts_) * 2;
+        const float packed = std::floor(std::clamp(hr.layer, 0.0f, 1.0f) * 15.0f) + hr.seed;   // integer part: layer, fraction: seed
         for (int i = 0; i < pts_; ++i) {
-            glm::vec3 tg = i + 1 < pts_ ? P[size_t(i + 1)] - P[size_t(i)] : P[size_t(i)] - P[size_t(i - 1)];
+            glm::vec3 tg = P[std::min(i + 1, pts_ - 1)] - P[std::max(i - 1, 0)];
             const float tl = glm::length(tg);
             tg = tl > 1e-9f ? tg / tl : N;
-            const float u = float(i) / float(pts_ - 1);
-            const float w = width_[h * size_t(pts_) + size_t(i)];
+            const float u = float(i) / float(pts_ - 1), w = width_[h * size_t(pts_) + size_t(i)];
             for (int sd = 0; sd < 2; ++sd) {
-                Vertex& v = cpuVerts_[vb + uint32_t(i * 2 + sd)];
-                v.pos = P[size_t(i)];
-                v.tan = tg;
-                v.data = glm::vec4(sd == 0 ? -1.0f : 1.0f, u, hr.seed, w);
-                cpuIdx_.push_back(vb + uint32_t(i * 2 + sd));
+                Vertex& v = cpuVerts_[vb + size_t(i * 2 + sd)];
+                v.pos = P[i]; v.tan = tg; v.nrm = N;
+                v.data = glm::vec4((sd == 0 ? -1.0f : 1.0f) * (hr.grey ? 2.0f : 1.0f), u, packed, w);
             }
         }
-        cpuIdx_.push_back(kRestart);
     }
-    indexCount_ = GLsizei(cpuIdx_.size());
+    for (size_t d = 0; d < undercoat_.size(); ++d) {
+        const Under& uc = undercoat_[d];
+        if (uc.v.v0 >= pos.size() || uc.v.v1 >= pos.size() || uc.v.v2 >= pos.size()) continue;
+        glm::vec3 root, e1, e2, N;
+        frame(uc.v, uc.bary, root, e1, e2, N);
+        Vertex& v = cpuVerts_[strandV + d];
+        v.pos = root + N * 0.0001f;
+        v.tan = e1; v.nrm = N;
+        v.data = glm::vec4(0.0f, 0.0f, uc.cover, uc.len);
+    }
+    const bool topo = topoHairs_ != nH || topoPts_ != pts_ || topoUnder_ != undercoat_.size();
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(cpuVerts_.size() * sizeof(Vertex)), cpuVerts_.data(), GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(cpuIdx_.size() * sizeof(uint32_t)), cpuIdx_.data(), GL_DYNAMIC_DRAW);
+    if (topo) {   // the indices depend only on the counts
+        std::vector<uint32_t> idx;
+        idx.reserve((nH + (nH + 1) / 2) * size_t(pts_ * 2 + 1) + undercoat_.size() / kUnderVerts * size_t(kUnderDiv * kUnderDiv * 3));
+        for (size_t h = 0; h < nH; ++h) {
+            for (int i = 0; i < pts_ * 2; ++i) idx.push_back(uint32_t(h * size_t(pts_) * 2) + uint32_t(i));
+            idx.push_back(kRestart);
+        }
+        for (size_t h = 0; h < nH; h += 2) {   // every second hair, in the same order: the interactive level of detail
+            for (int i = 0; i < pts_ * 2; ++i) idx.push_back(uint32_t(h * size_t(pts_) * 2) + uint32_t(i));
+            idx.push_back(kRestart);
+        }
+        for (size_t d = 0; d + kUnderVerts <= undercoat_.size(); d += kUnderVerts) {   // triangles
+            uint32_t row = uint32_t(strandV + d);
+            for (int i = 0; i < kUnderDiv; ++i) {
+                const uint32_t n = uint32_t(kUnderDiv - i + 1), next = row + n;
+                for (uint32_t j = 0; j + 1 < n; ++j) {
+                    idx.insert(idx.end(), {row + j, next + j, row + j + 1});
+                    if (j + 2 < n) idx.insert(idx.end(), {row + j + 1, next + j, next + j + 1});
+                }
+                row = next;
+            }
+        }
+        glBindVertexArray(vao_);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint32_t)), idx.data(), GL_STATIC_DRAW);
+        glBindVertexArray(0);
+        indexCount_ = GLsizei(idx.size());
+        topoHairs_ = nH; topoPts_ = pts_; topoUnder_ = undercoat_.size();
+    }
 }
 
 void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos,
@@ -563,41 +1010,46 @@ void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const 
     glEnable(GL_PRIMITIVE_RESTART);
     glPrimitiveRestartIndex(kRestart);
     glBindVertexArray(vao_);
-    const GLsizei per = GLsizei(pts_ * 2 + 1);
-    const int nGrey = int(hairs_.size()) - nDark_;
-    auto range = [&](int first, int count, const glm::vec3& sigma) {
-        if (count <= 0) return;
-        const int n = fastLod ? std::max(1, count * 2 / 5) : count;
-        sh_.setVec3("uSigma", sigma);
-        glDrawElements(GL_TRIANGLE_STRIP, n * per, GL_UNSIGNED_INT, (void*)(size_t(first) * size_t(per) * sizeof(uint32_t)));
-    };
+    const size_t per = size_t(pts_ * 2 + 1), nH = hairs_.size(), nFast = (nH + 1) / 2;
     const glm::vec3 sigma = fbh::melaninSigma(p.eumelanin, p.pheomelanin);
     const float L = p.lengthMm;
-    // 1) under-hair darkening: hair below the pixel scale (stubble, and the inner layers of a beard) absorbs light the
-    //    individual strokes cannot show. Drawn multiplicatively (dst *= mix(1, T, a)): overlapping strokes multiply, so
-    //    the darkening follows Beer-Lambert in the local hair density, and T is the pigment's own transmittance over a
-    //    ~0.6 fibre path (display encoded), so dark hair darkens toward brown-black, never toward a fixed grey.
-    //    Long hair covers the skin with resolved strokes, so the pass keeps a floor there instead of fading out.
-    const float shadowAmt = std::clamp(p.shadow, 0.0f, 1.0f) * glm::mix(1.0f, 0.55f, smooth(8.0f, 25.0f, L)) *
-                            smooth(0.5f, 5.0f, p.eumelanin + p.pheomelanin);
-    if (shadowAmt > 0.01f && nDark_ > 0) {
-        const glm::vec3 T = glm::pow(glm::exp(-sigma * 0.6f), glm::vec3(1.0f / 2.2f));
+    sh_.setFloat("uLengthM", L * 0.001f);
+    sh_.setVec3("uSigma", sigma);
+    sh_.setVec3("uSigmaGrey", glm::vec3(0.62f, 0.66f, 0.74f));   // grey hairs: silver, a little pigment left (pure white reads blond on skin)
+    // 1) undercoat: the hair below the pixel scale (stubble, and the inner layers of a beard) absorbs light the
+    //    individual strokes cannot show. Drawn on the skin multiplicatively (dst *= mix(1, T, a)):
+    //    the darkening follows Beer-Lambert in the local hair density, and T is the
+    //    pigment's own transmittance (display encoded), so dark hair darkens toward brown-black, never a fixed grey.
+    const float pigment = smooth(0.3f, 5.0f, p.eumelanin + p.pheomelanin) * (1.0f - 0.75f * std::clamp(p.gray, 0.0f, 1.0f));
+    const float photo = covW_ > 0 ? std::clamp(p.photoCoverage, 0.0f, 1.0f) : 0.0f;   // that beard's shade is in the photographed skin already
+    const float under = 2.0f * (1.0f - 0.75f * photo) * std::clamp(p.shadow, 0.0f, 1.0f) * pigment * std::clamp(p.density, 0.2f, 1.6f) *
+                        glm::mix(0.26f, 1.7f, smooth(0.5f, 11.0f, L * std::sqrt(p.widthScale)));   // optical depth over a fully covered patch
+    if (under > 0.01f && !undercoat_.empty()) {
         glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
         sh_.setInt("uMultiply", 1);
-        sh_.setFloat("uWidthMul", 6.0f);
-        sh_.setFloat("uAlphaMul", 0.45f * shadowAmt);
-        sh_.setFloat("uAlphaMax", 0.4f * shadowAmt);
-        sh_.setVec3("uTintColor", T);
-        range(0, nDark_, sigma);
+        sh_.setFloat("uAlphaMul", under);
+        sh_.setVec3("uTintColor", glm::pow(glm::exp(-sigma * glm::mix(1.2f, 2.4f, smooth(1.0f, 7.0f, L))), glm::vec3(1.0f / 2.2f)));
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-1.0f, -2.0f);
+        glDrawElements(GL_TRIANGLES, GLsizei(undercoat_.size() / kUnderVerts * size_t(kUnderDiv * kUnderDiv * 3)), GL_UNSIGNED_INT,
+                       (void*)((nH + nFast) * per * sizeof(uint32_t)));
+        glPolygonOffset(0.0f, 0.0f);
+        glDisable(GL_POLYGON_OFFSET_FILL);
         sh_.setInt("uMultiply", 0);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
     }
-    // 2) the hairs: stubble is mostly thinner than a pixel, so its coverage is boosted
-    sh_.setFloat("uWidthMul", fastLod ? 1.4f : 1.0f);
-    sh_.setFloat("uAlphaMul", glm::mix(1.7f, 1.15f, smooth(2.0f, 12.0f, L)));
-    sh_.setFloat("uAlphaMax", 0.85f);
-    range(0, nDark_, sigma);
-    range(nDark_, nGrey, glm::vec3(0.62f, 0.66f, 0.74f));   // grey hairs: silver, a little pigment left (pure white reads blond on skin)
+    // 2) the hairs, the side away from the camera first
+    sh_.setFloat("uWidthMul", fastLod ? 1.45f : 1.0f);
+    sh_.setFloat("uAlphaMul", glm::mix(1.0f, 1.1f, smooth(2.0f, 12.0f, L)));
+    sh_.setFloat("uAlphaMax", 0.95f);
+    const glm::vec3 camHead = glm::vec3(glm::inverse(model) * glm::vec4(camPos, 1.0f));
+    const size_t first[3] = {0, size_t(sideCount_[0]), size_t(sideCount_[0] + sideCount_[1])};
+    for (int k = 0; k < 3; ++k) {
+        const int sd = camHead.x >= 0.0f ? k : 2 - k;
+        size_t f = first[sd], n = size_t(sideCount_[sd]);
+        if (fastLod) { const size_t e = (f + n + 1) / 2; f = (f + 1) / 2; n = e - f; f += nH; }
+        if (n > 0) glDrawElements(GL_TRIANGLE_STRIP, GLsizei(n * per), GL_UNSIGNED_INT, (void*)(f * per * sizeof(uint32_t)));
+    }
     glBindVertexArray(0);
     glDisable(GL_PRIMITIVE_RESTART);
     glDepthMask(GL_TRUE);

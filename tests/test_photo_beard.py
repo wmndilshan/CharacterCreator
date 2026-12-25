@@ -39,6 +39,18 @@ def test_a_beard_becomes_skin_and_the_upper_face_stays(tmp_path):
     assert np.abs(out - im)[y < 0.45].max() <= 1
 
 
+def test_the_strand_map_follows_the_photographed_beard(tmp_path):
+    _, hair, y = atlas(tmp_path, True)
+    pb.shaven(tmp_path)
+    assert pb.coverage(tmp_path) > 0
+    cov = cv2.imread(str(tmp_path / "beard_coverage.png"), cv2.IMREAD_GRAYSCALE) / 255.0
+    zone = pb.region_masks(tmp_path / "head.obj", 1024)[0] > 0
+    core = cv2.erode((hair & zone).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+    away = cv2.dilate(hair.astype(np.uint8), np.ones((41, 41), np.uint8)) == 0
+    assert cov[core].mean() > 0.5
+    assert cov[away].max() < 0.05
+
+
 def test_a_beardless_skin_gets_no_second_texture(tmp_path):
     atlas(tmp_path, False)
     assert pb.shaven(tmp_path) == 0

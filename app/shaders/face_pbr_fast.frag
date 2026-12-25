@@ -121,6 +121,12 @@ uniform int uDebugFlat;
 #endif
 
 // Matches measured FLAME ear UVs: right u=[0.12..0.255], left u=[0.735..0.87], v=[0.35..0.615]
+// chroma (colour / luminance) of this person's own cheeks, from a small mip of the skin texture: the tone the ears are
+// harmonised to. A fixed pale pink made the ears of every tan or dark skinned head look like another person's.
+vec3 cheekChroma() {
+    vec3 c = textureLod(uAlbedoTex, vec2(0.36, 0.49), 6.0).rgb + textureLod(uAlbedoTex, vec2(0.64, 0.49), 6.0).rgb;
+    return c / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-3) * vec3(1.03, 0.99, 0.97);
+}
 float earMaskUV(vec2 uv) {
     const float f = 0.012;
     vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv)
@@ -206,7 +212,7 @@ void main() {
     if (hdOn) {
         if (earMask > 0.02) {
             float earL = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-            albedo = mix(albedo, vec3(earL) * vec3(1.16, 0.94, 0.84) * vec3(1.02, 0.996, 0.993), earMask * 0.30);
+            albedo = mix(albedo, vec3(earL) * cheekChroma() * vec3(1.02, 0.996, 0.993), earMask * 0.76);
         }
         albedo = mix(albedo, mix(albedo * 0.45 + vec3(0.58, 0.24, 0.25) * 0.55, vec3(0.58, 0.24, 0.25), 0.45), lipMask * 0.10);
     }
@@ -267,7 +273,7 @@ void main() {
         albedo = mix(albedo, vec3(0.055, 0.020, 0.024), oralPouch * 0.94);
         if (earMask > 0.02) {
             float earL = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-            vec3 normEar = mix(albedo, vec3(earL) * vec3(1.16, 0.94, 0.84), clamp(uEarCtrl.x, 0.0, 1.0) * 0.55);
+            vec3 normEar = mix(albedo, vec3(earL) * cheekChroma(), clamp(uEarCtrl.x * 2.0, 0.0, 1.0));
             normEar *= vec3(1.0 + 0.20 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
             albedo = mix(albedo, normEar, earMask);
         }
@@ -369,7 +375,7 @@ void main() {
             float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
             albedo = pow(max(albedo, vec3(1e-4)), vec3(1.0 + uSkinGradeA.x * 0.75)) * uSkinGradeB.x;
             float ringFeather = 1.0 - smoothstep(0.062, 0.072, abs(vRelC.x));
-            vec3 earTarget = mix(albedo, vec3(luma) * vec3(1.16, 0.94, 0.84), clamp(uEarCtrl.x + 0.35 * ringFeather, 0.0, 0.95) * 0.50);
+            vec3 earTarget = mix(albedo, vec3(luma) * cheekChroma(), clamp(uEarCtrl.x * 2.0 + 0.35 * ringFeather, 0.0, 1.0));
             earTarget *= vec3(1.0 + 0.22 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.08 * uEarCtrl.y);
             albedo = clamp(earTarget, vec3(0.0), vec3(1.5));
             if (uHasPoreNormal == 1 && uSkinDetail.x > 1e-3) {
@@ -508,7 +514,7 @@ void main() {
         + (diffTerm * wrapFR.y + sssTint * albedo * sssFR.y + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor) * vestDirect;
 
     if (thinTransMask > 1e-4) {
-        vec3 transTint = vec3(0.92, 0.28, 0.14) * albedo;
+        vec3 transTint = vec3(0.74, 0.31, 0.19) * albedo;
         vec3 Hk = normalize(Lk + N * 0.45);
         float vhK = clamp(dot(V, -Hk), 0.0, 1.0);
         Lo += transTint * uKeyColor * ((vhK * vhK * vhK * 0.55 + clamp(0.45 - dot(N, Lk) * 0.35, 0.0, 1.0) * 0.22) * thinTransMask * hairKeyShadow);

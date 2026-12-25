@@ -14,6 +14,7 @@
 #include "FeatureFields.hpp"
 #include "ExportManager.hpp"
 #include "FBBrowRenderer.hpp"
+#include "BeardLibrary.hpp"
 #include "FBBeardRenderer.hpp"
 #include "HairRenderer.hpp"
 #include "FBHairStudio.hpp"

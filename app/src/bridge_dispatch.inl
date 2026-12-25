@@ -688,7 +688,7 @@
                         return bf; }()}, {"beard_presets", [&]() {
                         nlohmann::json bp = nlohmann::json::array();
                         for (int i = 0; i < fb::FBBeardRenderer::presetCount(); ++i) bp.push_back(fb::FBBeardRenderer::presetName(i));
-                        return bp; }()}, {"morph_presets", [&]() {
+                        return bp; }()}, {"beard_styles", fb::beardlib::list(finalRoot / "cache" / "beards")}, {"morph_presets", [&]() {
                         nlohmann::json mp = nlohmann::json::array();
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
@@ -968,6 +968,47 @@
                             }
                             if (!v.contains("enabled") && !v.contains("preset")) nb.enabled = true;   // setting fields shows the beard
                         }
+                        // own styles and the brush: the same functions as the Hair panel
+                        const fs::path beardDir = finalRoot / "cache" / "beards";
+                        std::string berr;
+                        if (v.contains("style")) {
+                            if (!fb::beardlib::load(beardDir, v.value("style", std::string()), nb, berr)) { bad("UNKNOWN_STYLE", berr); return; }
+                        }
+                        if (v.value("clear_paint", false)) nb.paint.reset();
+                        if (v.contains("paint")) {   // [{az_deg, up_mm, radius_mm, strength, mode, symmetric}]: az 0 = front, up from the mouth
+                            static const char* const kModes[] = {"grow", "shave", "longer", "shorter", "restore"};
+                            if (!v["paint"].is_array() || !gResearch.beardRenderer) { bad("INVALID_PARAMS", "paint must be a list of dabs"); return; }
+                            auto live = nb.paint ? std::make_shared<fb::BeardPaint>(*nb.paint) : std::make_shared<fb::BeardPaint>();
+                            const glm::vec3 eye = 0.5f * (controller.leftEyeCenter() + controller.rightEyeCenter());
+                            int hits = 0;
+                            for (const auto& d : v["paint"]) {
+                                const std::string mode = d.value("mode", std::string("grow"));
+                                int mi = -1;
+                                for (int i = 0; i < 5; ++i) if (mode == kModes[i]) mi = i;
+                                if (mi < 0) { bad("INVALID_PARAMS", "paint mode must be grow, shave, longer, shorter or restore"); return; }
+                                const float az = glm::radians(d.value("az_deg", 0.0f)), r = std::clamp(d.value("radius_mm", 8.0f), 1.0f, 40.0f) * 1e-3f;
+                                const glm::vec3 dir(std::sin(az), 0.0f, std::cos(az));
+                                const glm::vec3 c(eye.x, eye.y - 0.068f + 0.001f * d.value("up_mm", 0.0f), eye.z - 0.075f);
+                                glm::vec3 p, n, rest;
+                                if (!fb::beardSurfaceHit(meshData, c + dir * 0.4f, -dir, p, n, rest)) continue;
+                                const float k = std::clamp(d.value("strength", 1.0f), 0.0f, 1.0f);
+                                live->dab(rest, r, k, fb::BeardPaint::Mode(mi));
+                                if (d.value("symmetric", true) && std::abs(rest.x) > 0.001f) live->dab(glm::vec3(-rest.x, rest.y, rest.z), r, k, fb::BeardPaint::Mode(mi));
+                                ++hits;
+                            }
+                            live->touch();
+                            nb.paint = live;
+                            nb.enabled = true;
+                            res["dabs"] = hits;
+                        }
+                        if (v.contains("save_style")) {
+                            if (!fb::beardlib::save(beardDir, v.value("save_style", std::string()), nb, berr)) { bad("INVALID_PARAMS", berr); return; }
+                            res["saved"] = fb::beardlib::cleanName(v.value("save_style", std::string()));
+                        }
+                        if (v.contains("delete_style")) {
+                            if (!fb::beardlib::remove(beardDir, v.value("delete_style", std::string()))) { bad("UNKNOWN_STYLE", "no saved beard style of that name"); return; }
+                        }
+                        res["styles"] = fb::beardlib::list(beardDir);
                         *ctx.beard = nb;
                         res["applied"] = applied;
                         res["enabled"] = nb.enabled;

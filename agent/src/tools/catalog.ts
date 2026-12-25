@@ -73,9 +73,9 @@ async function guard<T>(ctx: ToolContext, f: () => Promise<ToolResult>, recovery
 async function apply(ctx: ToolContext, op: string, args: Record<string, unknown> = {}) {
   return ctx.studio.call("cmd.apply", { op, args });
 }
-const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short beard", "Full beard", "Goatee", "Moustache", "Chin strap", "Circle beard", "Mutton chops"] as const;
+const BEARD_PRESETS = ["Clean shaven", "Light stubble", "Heavy stubble", "Short beard", "Full beard", "Goatee", "Moustache", "Chin strap", "Circle beard", "Mutton chops", "Boxed beard", "Faded beard", "Ducktail", "Long beard"] as const;
 const BEARD_FIELDS = ["lengthMm", "density", "moustache", "chin", "cheeks", "sideburns", "neck", "cheekLineMm", "neckLineMm", "jawBandMm", "edgeSoftness",
-  "widthScale", "messiness", "curl", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage", "photoSkin"] as const;
+  "widthScale", "messiness", "curl", "clump", "sideLength", "chinLength", "moustacheLength", "eumelanin", "pheomelanin", "gray", "shadow", "photoCoverage", "photoSkin"] as const;
 const FACE_MUSCLES = ["Inner brow", "Outer brow L", "Outer brow R", "Upper lid L", "Upper lid R", "Cheek raiser L", "Cheek raiser R", "Nose", "Upper lip", "Mouth corner L", "Mouth corner R",
   "Lower lip", "Jaw", "Brow squeeze", "Lower lid L", "Lower lid R", "Cheek puff L", "Cheek puff R", "Chin"] as const;
 const FACS_CHANNEL: string[] = [...Array.from({ length: 20 }, (_, i) => `facs.${i}`), "face.smile", "face.openSmile", "face.purse", "face.browRaise",
@@ -196,13 +196,26 @@ const characterTools: ToolDef[] = [
     description: "Facial hair as real strands rooted in the skin (follows expressions). preset: " + BEARD_PRESETS.join(", ") +
       ". values refine it: lengthMm 0.3..60 (~0.7 light stubble, 2-3 heavy stubble, 5-10 short beard, 20+ full beard), density 0.2..2, " +
       "zone coverage 0..1 (moustache, chin, cheeks, sideburns, neck), cheekLineMm -15..15 and neckLineMm -20..20 move those edges up (+), " +
-      "jawBandMm 0..40 (>0 keeps a band along the jaw: chin strap), edgeSoftness 0..1, widthScale 0.5..2, messiness 0..1, curl 0..1, " +
+      "jawBandMm 0..40 (>0 keeps a band along the jaw: chin strap), edgeSoftness 0..1 (0 = razor-sharp line-up), widthScale 0.5..2, messiness 0..1, curl 0..1, " +
+      "clump 0..1 (tufts), sideLength 0.1..2 (low = faded sides), chinLength 0.3..3 (high = ducktail), moustacheLength 0.3..3 (up to 1 trimmed to the lip), " +
+      "paint draws or shaves hair with a brush (new shapes no preset has), save_style keeps the result under a name, style loads a saved one, " +
       "colour eumelanin 0.5..12 (8-10 dark brown), pheomelanin 0..6 (warmth), gray 0..1 (share of white hairs). enabled false = clean shaven. On a photo head any style also swaps the photographed beard in the skin for shaved skin.",
     schema: z.object({
       preset: z.enum(BEARD_PRESETS).optional(),
       enabled: z.boolean().optional(),
       photo: z.boolean().optional().describe("true: back to the beard the photos show (photo heads only)"),
-      values: z.array(z.object({ param: z.enum(BEARD_FIELDS), value: z.number() })).max(18).optional(),
+      values: z.array(z.object({ param: z.enum(BEARD_FIELDS), value: z.number() })).max(24).optional(),
+      paint: z.array(z.object({
+        mode: z.enum(["grow", "shave", "longer", "shorter", "restore"]),
+        az_deg: z.number().min(-110).max(110).describe("0 = front of the face, + = the character's left"),
+        up_mm: z.number().min(-90).max(110).describe("height above the mouth"),
+        radius_mm: z.number().min(1).max(40).default(8),
+        strength: z.number().min(0).max(1).default(1),
+        symmetric: z.boolean().default(true),
+      })).max(64).optional().describe("brush dabs on top of the style; a line is a row of overlapping dabs"),
+      clear_paint: z.boolean().optional(),
+      style: z.string().max(40).optional().describe("load one of the user's saved beards"),
+      save_style: z.string().max(40).optional().describe("save the resulting beard under this name"),
     }),
     run: (a, ctx) => guard(ctx, async () => {
       const args: Record<string, unknown> = {};
@@ -210,6 +223,10 @@ const characterTools: ToolDef[] = [
       if (a.preset) args.preset = a.preset;
       if (a.enabled !== undefined) args.enabled = a.enabled;
       if (a.values?.length) args.values = Object.fromEntries(a.values.map((v) => [v.param, v.value]));
+      if (a.paint?.length) args.paint = a.paint;
+      if (a.clear_paint) args.clear_paint = true;
+      if (a.style) args.style = a.style;
+      if (a.save_style) args.save_style = a.save_style;
       const r = await apply(ctx, "face.beard", args);
       const b = (await ctx.studio.state()).beard ?? {};
       const msg = r.enabled ? `beard ${r.preset}: length ${Number(b.lengthMm).toFixed(1)} mm, density ${Number(b.density).toFixed(2)}, grey ${Number(b.gray).toFixed(2)}` : "clean shaven";

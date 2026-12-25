@@ -2,7 +2,9 @@
 
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aTan;
-layout(location = 2) in vec4 aData; // x: side (-1/+1), y: u (0..1), z: seed, w: widthM
+layout(location = 2) in vec4 aData; // hair: x side (+-1, +-2 grey), y u (0..1), z layer 0..15 + seed, w width (m)
+                                    // undercoat: z hair density (0..1), w hair length (m)
+layout(location = 3) in vec3 aNrm;  // skin normal at the root
 
 uniform mat4 uModel;
 uniform mat4 uVP;
@@ -23,9 +25,10 @@ uniform vec3 uRimColor;
 uniform float uAmbient;
 
 uniform vec3 uSigma;
+uniform vec3 uSigmaGrey;
+uniform float uLengthM;
 uniform vec3 uTintColor;
-uniform float uTintMix;
-uniform int uMultiply;     // 1: skin-occlusion pass; the colour is the transmittance through the hair layer
+uniform int uMultiply;     // 1: undercoat; the colour is the transmittance through the hair layer
 uniform int uToneMapLegacy;   // 0 (default): hue-preserving display mapping (cc_lighting.glsl ccToneMap), 1: legacy per channel
 
 out vec4 vColAlpha;
@@ -50,6 +53,15 @@ vec3 ACESFilm(vec3 x) {
 }
 
 void main() {
+    if (uMultiply == 1) {
+        vec4 wp = uModel * vec4(aPos, 1.0);
+        gl_Position = uVP * wp;
+        // the undercoat of a short patch is thinner than that of the full length; grazing views look through more hair
+        float n = aData.w / max(uLengthM, 1e-5);
+        vColAlpha = vec4(uTintColor, uAlphaMul * aData.z * mix(0.55, 1.0, clamp(n, 0.0, 1.0)));
+        vCross = 0.0;
+        return;
+    }
     vec3 P = (uModel * vec4(aPos, 1.0)).xyz;
     vec3 T = normalize(uNormMat * aTan);
 
@@ -66,38 +78,44 @@ void main() {
     float wDrawPx = max(wPx, 0.90);
     float coverage = clamp((wPx / wDrawPx) * 1.45, 0.0, 1.0);
 
-    cp.xy += nrm * aData.x * (0.5 * wDrawPx) * (2.0 / uViewport) * cp.w;
+    cp.xy += nrm * sign(aData.x) * (0.5 * wDrawPx) * (2.0 / uViewport) * cp.w;
     gl_Position = cp;
 
     float u = aData.y;
-    float seed = aData.z;
-    float rootEnv = mix(0.28, 1.0, smoothstep(0.0, 0.28, u));
-    float tipFade = 1.0 - 0.85 * smoothstep(0.35, 1.0, u);
-    float aOut = clamp(coverage * 0.82 * rootEnv * tipFade * uAlphaMul, 0.0, uAlphaMax);
-    vCross = aData.x;
+    float layer = floor(aData.z) / 15.0, seed = fract(aData.z);
+    bool grey = abs(aData.x) > 1.5;
+    float lenK = smoothstep(0.002, 0.010, uLengthM);
+    // a longer hair leaves the skin inside the coat: only stubble fades in at its root
+    float rootEnv = mix(mix(0.45, 0.80, lenK), 1.0, smoothstep(0.0, 0.25, u));
+    float tipFade = 1.0 - mix(0.55, 0.80, lenK) * smoothstep(0.55, 1.0, u);
+    float aOut = clamp(coverage * rootEnv * tipFade * uAlphaMul, 0.0, uAlphaMax);
 
     vec3 V = normalize(uCamPos - P);
-    vec3 albedo = mix(fastExpNeg3(uSigma * (1.15 + 0.30 * seed)), uTintColor, uTintMix);
+    vec3 N = normalize(uNormMat * aNrm);
+    vec3 albedo = fastExpNeg3((grey ? uSigmaGrey : uSigma) * (0.95 + 0.45 * seed));
 
-    float tk = dot(T, uKeyDir), tf = dot(T, uFillDir);
-    float sinK = sqrt(max(0.0, 1.0 - tk * tk));
-    float sinF = sqrt(max(0.0, 1.0 - tf * tf));
+    // fibre lighting (Kajiya-Kay diffuse, two shifted Marschner-like lobes) over the coat lit as a volume: the skin
+    // normal gives the beard its form, the depth in the coat its self-shadowing
+    float tk = dot(T, uKeyDir), tf = dot(T, uFillDir), tr = dot(T, uRimDir);
+    float sinK = sqrt(max(0.0, 1.0 - tk * tk)), sinF = sqrt(max(0.0, 1.0 - tf * tf)), sinR = sqrt(max(0.0, 1.0 - tr * tr));
+    float wrapK = mix(0.12, 1.0, clamp(dot(N, uKeyDir) * 0.6 + 0.4, 0.0, 1.0));
+    float wrapF = mix(0.30, 1.0, clamp(dot(N, uFillDir) * 0.5 + 0.5, 0.0, 1.0));
+    float wrapR = clamp(dot(N, uRimDir) * 0.8 + 0.2, 0.0, 1.0);
+    float height = clamp(layer * mix(0.35, 1.0, u) + 0.25 * u, 0.0, 1.0);
+    float ao = mix(1.0, mix(0.34, 1.12, smoothstep(0.0, 0.85, height)), lenK) * mix(0.72, 1.0, smoothstep(0.0, 0.35, u));
 
-    // Soft satin eyebrow cuticle sheen (warm-tinted, low glare so dark brows never frost white)
+    vec3 Ts = normalize(T + N * 0.06 * (seed - 0.5));
     vec3 Hk = normalize(uKeyDir + V);
-    float th = dot(T, Hk);
-    float sinH = sqrt(max(0.0, 1.0 - th * th));
-    vec3 specTint = mix(albedo, vec3(0.34, 0.24, 0.17), 0.38);
-    float s2 = sinH * sinH;
-    float s4 = s2 * s2;
-    float s16 = s4 * s4 * s4 * s4;
-    float specK = (s16 * s4) * 0.032;
+    float th1 = dot(normalize(Ts - N * 0.05), Hk), th2 = dot(normalize(Ts + N * 0.10), Hk);
+    float s1 = pow(max(0.0, 1.0 - th1 * th1), 45.0), s2 = pow(max(0.0, 1.0 - th2 * th2), 12.0);
+    vec3 spec = vec3(0.055) * s1 + sqrt(albedo) * 0.10 * s2;
 
-    float rootAO = mix(0.58, 1.0, smoothstep(0.0, 0.32, u)) * (0.84 + 0.32 * seed);
-    vec3 lin = (albedo * (uKeyColor * sinK * 0.30 + uFillColor * sinF * 0.20 + vec3(uAmbient * 0.38))
-                + uKeyColor * specTint * specK) * rootAO;
-    vec3 s1 = sqrt(ACESFilm(max(lin, vec3(0.0))));
-    vec3 srgb = s1 * (1.135 - 0.135 * s1);
+    vec3 lin = albedo * (uKeyColor * sinK * wrapK * 0.36 + uFillColor * sinF * wrapF * 0.22 + vec3(uAmbient * 0.38))
+             + uKeyColor * spec * wrapK * (0.45 + 0.9 * seed)
+             + uRimColor * (albedo * 0.35 + 0.030) * sinR * sinR * wrapR;
+    lin *= ao;
+    vec3 q1 = sqrt(ACESFilm(max(lin, vec3(0.0))));
+    vec3 srgb = q1 * (1.135 - 0.135 * q1);
     vColAlpha = vec4(srgb, aOut);
-    if (uMultiply == 1) vColAlpha = vec4(uTintColor, aOut);
+    vCross = sign(aData.x);
 }

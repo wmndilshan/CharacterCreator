@@ -34,6 +34,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include "BeardLibrary.hpp"
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -295,7 +296,7 @@ struct StudioSnapshot {
 };
 
 static bool beardEqual(const FBBeardParams& a, const FBBeardParams& b) {
-    if (a.enabled != b.enabled || a.preset != b.preset) return false;
+    if (a.enabled != b.enabled || a.preset != b.preset || a.paint != b.paint) return false;
     for (const auto& f : beardFields())
         if (std::abs(a.*(f.ptr) - b.*(f.ptr)) > 1e-4f) return false;
     return true;
@@ -940,7 +941,7 @@ struct HairCatalogItem {
     const char* label;
     int category; // 1=Short, 2=Medium, 3=Long, 4=Updo
 };
-static constexpr std::array<HairCatalogItem, 22> kHairCatalog{{
+static constexpr std::array<HairCatalogItem, 24> kHairCatalog{{
     {"buzz_cut",              "Buzz Cut",          1},
     {"crew_cut",              "Crew Cut",          1},
     {"textured_crop",         "Textured Crop",     1},
@@ -948,6 +949,8 @@ static constexpr std::array<HairCatalogItem, 22> kHairCatalog{{
     {"slick_back",            "Slick Back",        1},
     {"undercut",              "Undercut",          1},
     {"curly_top",             "Curly Top",         1},
+    {"curly_fade",            "Curly Fade",        1},
+    {"afro_taper",            "Tapered Afro",      1},
     {"medium_flow",           "Mid-Length Flow",   2},
     {"man_bun",               "Man Bun",           4},
     {"bob_bangs",             "French Bob",        2},
@@ -2406,6 +2409,7 @@ namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, Char
 #include "photo_workspace_ui.inl"
 #include "mesh_editor_ui.inl"
 #include "groom_ui.inl"
+#include "beard_ui.inl"
 #include "feature_editor_ui.inl"
 #include "navigation_ui.inl"
 #include "garment_ui.inl"
@@ -2975,7 +2979,9 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
             if (ui.rightTab == 8 && !searching) drawSceneTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 10 && !searching) drawRenderTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 4 && !searching) {
-                if (drawHairModeSwitch(ctx)) drawGroomPanel(ctx, anyCommit);   // XGen-style guide groom
+                const int page = drawHairModeSwitch(ctx);
+                if (page == 2) drawFacialHair(ctx, anyCommit);                  // beards and moustaches
+                else if (page == 1) drawGroomPanel(ctx, anyCommit);             // XGen-style guide groom
                 else drawHairBuilder(ctx, anyCommit);                           // build a groom from scratch
             }
             if (searching) {
@@ -4946,6 +4952,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     drawRigOverlay(ctx, act, ui, vm);
     drawMeshEditViewport(ctx, act, ui, vm);   // Phase 20
     drawGroomViewport(ctx, ui, vm);           // manual groom guides / brushes
+    drawBeardViewport(ctx, ui, vm);           // beard brush
     if (!ui.meshEdit) drawClothToolsViewport(ctx, vm);
     drawViewportNav(ctx, act, ui, vm);
     if (ui.rightTab == 0 || ui.rightTab == 1) drawFeatureHandles(ctx, ui, vm);

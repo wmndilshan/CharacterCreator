@@ -423,7 +423,7 @@ def curls(ic, cx, cy, r):
     ic._over(ic.stroke(np.c_[cx + np.cos(th) * r, cy + np.sin(th) * r], 0.95, taper=True), STRAND)
 
 
-@icon("curly_top")
+@icon("curly_top", "curly_fade")
 def _(ic):
     head_p(ic); fade_p(ic, 0)
     out = offset(SKULL_P[:int(len(SKULL_P) * .64)], (3.0, 6.6, 7.0, 5.0, 2.0, 0.4))
@@ -431,6 +431,16 @@ def _(ic):
     ic.hair(np.concatenate([scallop(resample(out, 240), 1.9, 9), scallop(resample(low, 200), 1.2, 8)]))
     for x, y in ((31, 19), (38, 24), (39, 13.5), (47, 20), (49, 10.5), (55, 25), (58, 15.5), (65, 22), (69, 14.5), (73, 27)):
         curls(ic, x, y, 2.5)
+
+
+@icon("afro_taper")
+def _(ic):
+    head_p(ic); fade_p(ic, 0)
+    out = offset(SKULL_P[:int(len(SKULL_P) * .66)], (3.0, 8.0, 9.0, 7.0, 2.6, 0.4))
+    low = curve([(81.4, 37), (72, 32), (60, 29), (46, 29), (37, 29), (27.6, 24)])
+    ic.hair(np.concatenate([scallop(resample(out, 240), 1.1, 22), scallop(resample(low, 200), 0.7, 16)]))
+    for x, y in ((31, 17), (37, 23), (38, 11.5), (46, 18), (48, 8.5), (54, 24), (57, 13.5), (64, 20), (68, 12.5), (73, 26)):
+        curls(ic, x, y, 1.5)
 
 
 @icon("medium_flow", "base_layered")
@@ -820,6 +830,38 @@ def _(ic):
     face_low(ic)
     o = resample(JAW, 120)[6:-6]; i_ = o + np.c_[np.zeros(len(o)), np.zeros(len(o))] + normals(o) * 5.0
     ic.hair(np.concatenate([o, i_[::-1]]), between(o, i_, 1, .5, .5))
+
+
+@icon("beard_boxed_beard")
+def _(ic):
+    face_low(ic)
+    full_beard(ic, 1, edge=(255, 255, 255))
+
+
+@icon("beard_faded_beard")
+def _(ic):
+    face_low(ic)
+    full_beard(ic, 0, fill=(56, 63, 71), edge=None, dots=True)
+    ic.line(JAW, 1.6, HEAD)
+    ic.hair(curve([(33, 52, 1), (41, 47), (50, 46.6), (59, 47), (67, 52, 1), (66, 68), (58, 82), (50, 86), (42, 82), (34, 68)], True),
+            [curve([(50 + s * (14 - i * 5), 60), (50 + s * (12 - i * 4.6), 70), (50 + s * (6 - i * 2.4), 80)]) for s in (-1, 1) for i in range(3)])
+    ic.hair(curve([(39.6, 53.8), (45, 51.6), (50, 52.4), (55, 51.6), (60.4, 53.8), (55, 58.6), (50, 59.6), (45, 58.6)], True), [], fill=(38, 43, 50), w=1.1)
+
+
+@icon("beard_ducktail")
+def _(ic):
+    face_low(ic)
+    ic.hair(curve([(32, 62, 1), (38, 64), (50, 66), (62, 64), (68, 62, 1), (62, 80), (50, 97, 1), (38, 80)], True),
+            [curve([(50 + s * (12 - i * 5), 70), (50 + s * (8 - i * 3.4), 82), (50 + s * 1.2, 93 - i * 2)]) for s in (-1, 1) for i in range(3)])
+    full_beard(ic, 1)
+
+
+@icon("beard_long_beard")
+def _(ic):
+    face_low(ic)
+    ic.hair(curve([(25, 46, 1), (30, 66), (35, 88), (50, 97), (65, 88), (70, 66), (75, 46, 1)], True),
+            [curve([(50 + s * (20 - i * 5), 60), (50 + s * (17 - i * 4.6), 76), (50 + s * (9 - i * 2.6), 92)]) for s in (-1, 1) for i in range(4)])
+    full_beard(ic, 6)
 
 
 @icon("beard_mutton_chops")

@@ -1,9 +1,10 @@
 # Manual guide groom (XGen-style workflow)
 
-The Hair tab has two modes:
+The Hair tab has three pages:
 
-- **Style builder**: the existing procedural hairstyle, driven by a few shape controls.
-- **Guide groom**: a manual groom you build the way you would in Maya XGen. You place and sculpt guide curves, and the app generates render strands ("primitives") from them through a stack of modifiers.
+- **Style** (style builder): the existing procedural hairstyle, driven by a few shape controls.
+- **Guides** (guide groom): a manual groom you build the way you would in Maya XGen. You place and sculpt guide curves, and the app generates render strands ("primitives") from them through a stack of modifiers.
+- **Beard** (facial hair): see [BEARD_GROOM.md](../appearance/BEARD_GROOM.md).
 
 Both the UI and the AI agent drive the guide groom through the same typed commands (`groom.*`).
 
@@ -78,7 +79,7 @@ The preview is invalid after an edit that changes the number of guides (an added
 
 ## UI
 
-To start, go to the Hair tab, switch to **Guide groom**, and choose whether to start from the current style or from an empty groom.
+To start, go to the Hair tab, switch to **Guides**, and choose whether to start from the current style or from an empty groom.
 
 | Area | Contents |
 |---|---|

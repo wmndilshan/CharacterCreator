@@ -396,7 +396,7 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             ImGui::TextColored(kColTextDisabled, "Tip: open the mouth (Facial > jaw) to see the teeth while editing.");
         }
     }
-    if (id == "hair" && ctx.studio) drawHairBuilder(ctx, anyCommit);   // same builder as the Hair tab
+    if (id == "hair" && ctx.studio) { drawHairBuilder(ctx, anyCommit); drawFacialHair(ctx, anyCommit); }   // as in the Hair tab
     gFilterMorphSliders = false;
     ImGui::Spacing();
     ImGui::Checkbox("Show all parameters (legacy list)", &ui.featureLegacyList);

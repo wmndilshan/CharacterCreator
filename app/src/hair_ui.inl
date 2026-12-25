@@ -726,6 +726,66 @@ static void paintIconCard(ImDrawList* d, ImVec2 o, float s, const char* name) {
         d->AddImage((ImTextureID)(intptr_t)t, ImVec2(o.x + s * 0.05f, o.y + s * 0.05f), ImVec2(o.x + s * 0.95f, o.y + s * 0.95f));
 }
 
+namespace beard21 { static void panel(CharacterCreatorContext& ctx, FBBeardParams& bd, float avail, bool& anyCommit); }   // beard_ui.inl
+
+// Facial hair: strands rooted in the skin (FBBeardRenderer), styles weight the beard zones. A page of the Hair tab.
+static void drawFacialHair(CharacterCreatorContext& ctx, bool& anyCommit) {
+    if (!ctx.beard) return;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    ui20::sectionTitle(fbicon::kScissors, "Facial hair", ctx.fontBold);
+    auto& bd = *ctx.beard;
+    ImGui::PushID("facialhair");
+    {
+        const ImVec2 b0 = ImGui::GetCursorScreenPos();
+        const int styles = std::min(fb::FBBeardRenderer::presetCount(), 64);
+        const bool fromPhoto = ctx.beardPhoto && bd.photoSkin >= 0.5f;
+        for (int i = 0; i < styles; ++i) {
+            hair20::tileSlot(i, hair20::tileCols(avail), b0);
+            const char* name = fb::FBBeardRenderer::presetName(i);
+            std::string cap = name;
+            if (const size_t gap = cap.find(' '); gap != std::string::npos) cap[gap] = '\n';
+            const bool sel = !fromPhoto && (bd.enabled ? (bd.preset == i && i > 0) : i == 0);
+            if (hair20::iconTile(name, cap.c_str(), fb::FBBeardRenderer::presetDesc(i), std::string("beard_") + fb::FBBeardRenderer::presetId(i), sel, hair20::tileSize(avail), 2)) {
+                fb::FBBeardRenderer::applyPreset(i, bd);
+                anyCommit = true;
+            }
+        }
+        if (ctx.beardPhoto) {
+            hair20::tileSlot(styles, hair20::tileCols(avail), b0);
+            if (hair20::iconTile("From photo", "From\nphoto", "The beard the photos show, in the skin and as strands", "beard_photo", fromPhoto,
+                                 hair20::tileSize(avail), 2)) {
+                bd = *ctx.beardPhoto;
+                anyCommit = true;
+            }
+        }
+        hair20::tileGridEnd(b0, avail);
+    }
+    beard21::panel(ctx, bd, avail, anyCommit);
+    if (bd.enabled) {
+        const fb::FBBeardParams def;
+        for (const auto& f : fb::beardFields()) {
+            if (f.ptr == &fb::FBBeardParams::eumelanin || f.ptr == &fb::FBBeardParams::pheomelanin || f.ptr == &fb::FBBeardParams::gray ||
+                f.ptr == &fb::FBBeardParams::photoSkin) continue;   // the style tiles choose it
+            if (f.ptr == &fb::FBBeardParams::lengthMm) ImGui::TextColored(kColTextDisabled, "Length");
+            if (f.ptr == &fb::FBBeardParams::density) ImGui::TextColored(kColTextDisabled, "Hair");
+            if (f.ptr == &fb::FBBeardParams::moustache) ImGui::TextColored(kColTextDisabled, "Areas and lines");
+            char fmt[24];
+            std::snprintf(fmt, sizeof(fmt), "%%.%df%s%s", *f.unit ? 1 : 2, *f.unit ? " " : "", f.unit);
+            hair20::pSlider(f.name, f.label, &(bd.*(f.ptr)), f.lo, f.hi, def.*(f.ptr), fmt, ctx.fontMono);
+            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
+        }
+        ui20::melaninPicker("Beard colour", &bd.eumelanin, &bd.pheomelanin, 12.0f, 6.0f, &bd.gray);
+        hair20::pSlider("gray", "Grey hairs", &bd.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono);
+        if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
+        if (ctx.studio && ui20::iconLabelButton(fbicon::kPalette, "Match hair colour##beard", nullptr, "Use the head hair's pigment for the beard")) {
+            const auto& sp = ctx.studio->spec;
+            bd.eumelanin = sp.eumelanin; bd.pheomelanin = sp.pheomelanin; bd.gray = std::max(bd.gray, sp.gray);
+            anyCommit = true;
+        }
+    }
+    ImGui::PopID();
+}
+
 // Full Hair Builder (inspector Hair tab).
 static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
     if (!ctx.studio) return;
@@ -878,59 +938,6 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
         // picker drags request a regeneration per change; requests made while one runs coalesce into one queued rebuild
         // (history is untouched here: the picker reports every drag step, and the studio history records committed edits)
         if (colourEdit) regen = true;
-    }
-
-    // ---- facial hair: strands rooted in the skin (FBBeardRenderer), styles weight the beard zones ----
-    if (ctx.beard) {
-        ui20::sectionTitle(fbicon::kScissors, "Facial hair", ctx.fontBold);
-        auto& bd = *ctx.beard;
-        ImGui::PushID("facialhair");
-        {
-            static const char* const kBeardIcons[] = {"clean", "light_stubble", "heavy_stubble", "short_beard", "full_beard",
-                                                      "goatee", "moustache", "chin_strap", "circle_beard", "mutton_chops"};
-            const ImVec2 b0 = ImGui::GetCursorScreenPos();
-            const int styles = std::min(fb::FBBeardRenderer::presetCount(), int(std::size(kBeardIcons)));
-            const bool fromPhoto = ctx.beardPhoto && bd.photoSkin >= 0.5f;
-            for (int i = 0; i < styles; ++i) {
-                hair20::tileSlot(i, hair20::tileCols(avail), b0);
-                const char* name = fb::FBBeardRenderer::presetName(i);
-                std::string cap = name;
-                if (const size_t gap = cap.find(' '); gap != std::string::npos) cap[gap] = '\n';
-                const bool sel = !fromPhoto && (bd.enabled ? (bd.preset == i && i > 0) : i == 0);
-                if (hair20::iconTile(name, cap.c_str(), fb::FBBeardRenderer::presetDesc(i), std::string("beard_") + kBeardIcons[i], sel, hair20::tileSize(avail), 2)) {
-                    fb::FBBeardRenderer::applyPreset(i, bd);
-                    anyCommit = true;
-                }
-            }
-            if (ctx.beardPhoto) {
-                hair20::tileSlot(styles, hair20::tileCols(avail), b0);
-                if (hair20::iconTile("From photo", "From\nphoto", "The beard the photos show, in the skin and as strands", "beard_photo", fromPhoto,
-                                     hair20::tileSize(avail), 2)) {
-                    bd = *ctx.beardPhoto;
-                    anyCommit = true;
-                }
-            }
-            hair20::tileGridEnd(b0, avail);
-        }
-        if (bd.enabled) {
-            const fb::FBBeardParams def;
-            for (const auto& f : fb::beardFields()) {
-                if (f.ptr == &fb::FBBeardParams::eumelanin || f.ptr == &fb::FBBeardParams::pheomelanin || f.ptr == &fb::FBBeardParams::gray ||
-                    f.ptr == &fb::FBBeardParams::photoSkin) continue;   // the style tiles choose it
-                char fmt[24];
-                std::snprintf(fmt, sizeof(fmt), "%%.%df%s%s", *f.unit ? 1 : 2, *f.unit ? " " : "", f.unit);
-                hair20::pSlider(f.name, f.label, &(bd.*(f.ptr)), f.lo, f.hi, def.*(f.ptr), fmt, ctx.fontMono);
-                if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-            }
-            ui20::melaninPicker("Beard colour", &bd.eumelanin, &bd.pheomelanin, 12.0f, 6.0f, &bd.gray);
-            hair20::pSlider("gray", "Grey hairs", &bd.gray, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono);
-            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-            if (ui20::iconLabelButton(fbicon::kPalette, "Match hair colour##beard", nullptr, "Use the head hair's pigment for the beard")) {
-                bd.eumelanin = sp.eumelanin; bd.pheomelanin = sp.pheomelanin; bd.gray = std::max(bd.gray, sp.gray);
-                anyCommit = true;
-            }
-        }
-        ImGui::PopID();
     }
 
     // ---- advanced shaping: the original handle editor, every detail slider and free gathers ----
