@@ -117,6 +117,11 @@ struct BodyGarment {
     std::vector<glm::vec3> calmRefPos;
     glm::vec3 prevPinCenter{0.0f};
     bool hasPrevPinCenter = false;
+    // cloth in motion: where the body carried each vertex at the last tick, its smoothed speed (m per tick), and how far the
+    // simulated cloth may stray from there (metres; skirts are free)
+    std::vector<glm::vec3> carryPos, carryVel;
+    std::vector<float> reach;
+    std::vector<std::array<uint32_t, 2>> seamWeld;   // boundary vertices drawn as one point, so a seam never shows a slit
     std::vector<float> vertArea;     // cached tributary area (m^2) per vertex for fast XPBD
     std::vector<std::array<uint32_t, 2>> edges;
     float density = 0.16f, stretchStiffness = 1500.0f, bendingStiffness = 4e-6f, friction = 0.30f;
@@ -294,6 +299,10 @@ public:
     float clothBendingScale = 1.0f;  // bending compliance inverse multiplier
     float clothFriction = 0.35f;     // body-cloth tangential Coulomb friction
     float clothDamping = 0.02f;      // aerodynamic velocity damping
+    // Cloth rides along with the body: without this a limb that moves further than its own thickness between two ticks
+    // passes through the cloth, and collision then pushes the cloth out on the wrong side. 0 = off (cloth is only dragged).
+    float clothCarry = 1.0f;
+    float clothSwing = 0.35f;        // part of the body's acceleration the cloth still feels (secondary motion)
     int clothSubsteps = 2;
     int clothIterations = 3;
     // interactive 3D cloth tools (0 = off, 1 = grab/tug, 2 = pin/unpin vertex)
@@ -461,6 +470,11 @@ private:
     std::vector<std::vector<int>> faceAdj_;   // base-mesh triangle 1-ring (garment cover map dilation)
     void updateGarments();
     void stepCloth(double dt);
+    // cloth in motion (both solvers): how far the body carried each vertex since the last tick, and the part of its
+    // acceleration the cloth lags by; then the limit on how far cloth strays from its place on the body
+    void carryWithBody(BodyGarment& g, std::vector<glm::vec3>& move, std::vector<glm::vec3>& lag);
+    static glm::vec3 withinReach(const glm::vec3& p, const glm::vec3& place, float reach);
+    std::vector<glm::vec3> carryMove_, carryLag_;
     void uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& P);
     void bindToSkin(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body) const;   // Phase 20
     void bindGarment(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body,

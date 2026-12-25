@@ -20,7 +20,7 @@ Before this phase:
 | File | Content |
 |---|---|
 | `skin_albedo` | Skin only. Facial-hair pixels are taken out of the photo projection with `keep *= clip(1 − 2.5·score)`. Those texels are filled from the subject's own nearest clean observed skin, using multi-scale normalised convolution. The lips are kept out of the fill sources, so a removed moustache does not turn into a brown ring. |
-| `beard_coverage.png` | UV coverage map, 0–1. It is projected from the photo coverage through the same triangle warp as the skin, and smoothed to about 2 mm. |
+| `beard_coverage.png` | UV coverage map, 0–1. It is projected from the photo coverage through the same triangle warp as the skin, and smoothed to about 2 mm. When the full-face skin has a shaved version, `photo_beard.coverage` replaces it: the map is then how much darker the photographed skin is than the skin under it, which also covers the jaw, the sideburns and under the chin. |
 | `skin_provenance.png` | R = skin observed in the photo; G = skin inferred under facial hair; B = not observed (base skin). |
 
 ### Texels the front camera never saw

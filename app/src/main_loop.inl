@@ -159,6 +159,7 @@
             nlohmann::json bj = {{"enabled", bp.enabled}, {"preset", fb::FBBeardRenderer::presetName(bp.preset)},
                                  {"hairs", gResearch.beardRenderer ? gResearch.beardRenderer->hairCount() : 0}};
             for (const auto& f : fb::beardFields()) bj[f.name] = bp.*(f.ptr);
+            bj["painted_cells"] = bp.paint ? bp.paint->toArray().size() / 5 : size_t(0);
             st["beard"] = bj;
         }
         const auto& sg = gResearch.skinGrade;
@@ -1554,6 +1555,7 @@
                         {"beard", [&] {
                             nlohmann::json bj = {{"enabled", gResearch.beardParams.enabled}, {"preset", gResearch.beardParams.preset}};
                             for (const auto& f : fb::beardFields()) bj[f.name] = gResearch.beardParams.*(f.ptr);
+                            if (gResearch.beardParams.paint && !gResearch.beardParams.paint->empty()) bj["paint"] = gResearch.beardParams.paint->toArray();
                             return bj;
                         }()},
                         {"hairVisible", istate.showHair},   // hair.set_bald / bald photo: part of the character
@@ -1773,6 +1775,7 @@
                             bp.enabled = bj.value("enabled", false);
                             bp.preset = bj.value("preset", 0);
                             for (const auto& f : fb::beardFields()) bp.*(f.ptr) = bj.value(f.name, bp.*(f.ptr));
+                            if (bj.contains("paint")) bp.paint = fb::BeardPaint::fromArray(bj["paint"].get<std::vector<float>>());
                         }
                     }
                     istate.showHair = app.value("hairVisible", true);   // older projects: hair shown
@@ -2172,6 +2175,10 @@
                 }
                 if (gPhotoHairVisibleRequest >= 0) { istate.showHair = gPhotoHairVisibleRequest == 1; gPhotoHairVisibleRequest = -1; }
                 // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
+                if (gFBH) {   // no follicles on the ears of this head
+                    const fbh::HeadModel& hm = gFBH->head();
+                    beardRenderer.setEarDistance([&hm](const glm::vec3& q) { return hm.onAuricle(q) ? std::min(-0.001f, hm.earMaskDist(q, true)) : hm.earMaskDist(q, true); }, hm.meshHash);
+                }
                 beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false);
             } else {
             ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);

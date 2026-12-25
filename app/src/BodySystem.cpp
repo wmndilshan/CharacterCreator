@@ -593,6 +593,42 @@ void BodySystem::rebuildShapeDependent() {
     lastShapeMs = msSince(t0);
 }
 
+// Per body vertex, 0..1: how far inside the outline of close-fitting cloth it lies. Skin near a hem, under loose cloth and
+// on the neck (joined to the head) stays 0. Empty when nothing is worn.
+static std::vector<float> skinUnderCloth(const std::vector<BodyGarment>& garments, const std::vector<uint16_t>& faces, const std::vector<float>& weights) {
+    std::vector<float> m;
+    for (const BodyGarment& g : garments) {
+        if (!g.visible || g.procedural) continue;
+        if (m.empty()) m.assign(size_t(kV), 0.0f);
+        for (size_t i = 0; i < g.anchorTri.size(); ++i)
+            for (int a = 0; a < BodyGarment::kAnchors; ++a)
+                if (g.anchorLocal[i][size_t(a)].z < 0.03f)
+                    for (int k = 0; k < 3; ++k) m[faces[size_t(g.anchorTri[i][size_t(a)]) * 3 + size_t(k)]] = 1.0f;
+    }
+    if (m.empty()) return m;
+    std::vector<float> n;
+    for (int pass = 0; pass < 4; ++pass) {   // close gaps between cloth vertices, then step back from the hem
+        n = m;
+        for (size_t t = 0; t + 2 < faces.size(); t += 3) {
+            const uint32_t a = faces[t], b = faces[t + 1], c = faces[t + 2];
+            const float e = pass == 0 ? std::max({m[a], m[b], m[c]}) : std::min({m[a], m[b], m[c]});
+            for (uint32_t v : {a, b, c}) n[v] = pass == 0 ? std::max(n[v], e) : std::min(n[v], e);
+        }
+        m.swap(n);
+    }
+    std::vector<float> cnt(size_t(kV), 0.0f);
+    n.assign(size_t(kV), 0.0f);
+    for (size_t t = 0; t + 2 < faces.size(); t += 3) {   // a soft edge, inside the stepped-back area only
+        const float e = (m[faces[t]] + m[faces[t + 1]] + m[faces[t + 2]]) / 3.0f;
+        for (int k = 0; k < 3; ++k) { n[faces[t + size_t(k)]] += e; cnt[faces[t + size_t(k)]] += 1.0f; }
+    }
+    for (int v = 0; v < kV; ++v) {
+        const bool neck = weights[size_t(v) * kJ + 12] + weights[size_t(v) * kJ + 15] > 0.02f;
+        m[size_t(v)] = neck ? 0.0f : m[size_t(v)] * n[size_t(v)] / std::max(1.0f, cnt[size_t(v)]);
+    }
+    return m;
+}
+
 void BodySystem::rebuildBodyCollider() {
     clo3d::GarmentMesh mesh;
     mesh.vertices.resize(size_t(kV));
@@ -896,6 +932,9 @@ void BodySystem::poseNow() {
         rot = posed_.rot;
         zdskin::computeVertexNormals(dispPos_, smpl_.faces, dispNrm_);
     }
+    // skin that lies well under close-fitting cloth is drawn a little deeper, so it cannot show through a fold
+    std::vector<float> sink = skinUnderCloth(garments_, smpl_.faces, smpl_.weights);
+    if (subdivide && !sink.empty()) sink = subdiv_.apply(sink, 1, false);
     lastSubdivMs = msSince(t1);
     perfLap.lap(kPsDisplay);
 
@@ -906,6 +945,7 @@ void BodySystem::poseNow() {
     for (long i = 0; i < long(n); ++i) {
         float* o = &db[size_t(i) * 16];
         for (int k = 0; k < 3; ++k) { o[k] = dispPos_[size_t(i) * 3 + size_t(k)]; o[3 + k] = dispNrm_[size_t(i) * 3 + size_t(k)]; }
+        if (!sink.empty()) for (int k = 0; k < 3; ++k) o[k] -= 0.010f * sink[size_t(i)] * o[3 + k];
         std::memcpy(o + 6, &rot[size_t(i) * 9], 9 * sizeof(float));
         o[15] = stretch[size_t(i)];
     }
@@ -946,7 +986,7 @@ bool BodySystem::update(double dt) {
     if (!ready_) return false;
     bool changed = false;
     if (aoStale_ && !interactiveShapeDrag) shapeDirty_ = true;
-    if (garmentsDirty_) { garmentsDirty_ = false; ++clothWakeEpoch_; updateGarments(); }
+    if (garmentsDirty_) { garmentsDirty_ = false; poseDirty_ = true; ++clothWakeEpoch_; updateGarments(); }   // the skin under the clothes changes too
     if (shapeDirty_) { rebuildShapeDependent(); changed = true; }
     bool liveActive = (liveSim_ != nullptr) && clothDynamics && clothPlaying;
     if (liveActive) {
@@ -1958,7 +1998,8 @@ void BodySystem::updateGarments() {
         }
         float maxJump2 = 0.0f;
         for (float j2 : jump2) maxJump2 = std::max(maxJump2, j2);
-        const bool poseSnap = hadTarget && (maxJump2 > 0.14f * 0.14f);
+        const float snapAt = clothCarry > 0.0f ? 0.8f : 0.14f;   // carried cloth follows a fast limb; only a cut re-seeds it
+        const bool poseSnap = hadTarget && (maxJump2 > snapAt * snapAt);
         // Initialise anatomical structural pins (collar/shoulders OR waistband ONLY — rest is completely free draped cloth!)
         if (g.pinWeight.size() != nv) {
             g.pinWeight.assign(nv, 0.0f);
@@ -2067,6 +2108,23 @@ void BodySystem::updateGarments() {
                     }
                     std::sort(seamPairs.begin(), seamPairs.end());
                     seamPairs.erase(std::unique(seamPairs.begin(), seamPairs.end()), seamPairs.end());
+                    {   // which seam vertices are drawn as one point: nearest pairs first, at most four per point
+                        std::vector<std::pair<float, uint64_t>> byDist;
+                        for (uint64_t pk : seamPairs)
+                            byDist.push_back({glm::length(g.target[uint32_t(pk >> 32)] - g.target[uint32_t(pk & 0xffffffffu)]), pk});
+                        std::sort(byDist.begin(), byDist.end());
+                        std::vector<uint32_t> up(nv), count(nv, 1);
+                        for (size_t i = 0; i < nv; ++i) up[i] = uint32_t(i);
+                        auto top = [&](uint32_t x) { while (up[x] != x) x = up[x]; return x; };
+                        g.seamWeld.clear();
+                        for (const auto& [dist, pk] : byDist) {
+                            const uint32_t ra = top(uint32_t(pk >> 32)), rb = top(uint32_t(pk & 0xffffffffu));
+                            if (ra == rb || count[ra] + count[rb] > 4) continue;
+                            up[rb] = ra; count[ra] += count[rb];
+                        }
+                        for (size_t i = 0; i < nv; ++i) if (top(uint32_t(i)) != i) g.seamWeld.push_back({top(uint32_t(i)), uint32_t(i)});
+                        std::sort(g.seamWeld.begin(), g.seamWeld.end());
+                    }
                     std::vector<uint64_t> placketPairs;
                     if (isTop && (nm == "blouse" || nm == "school_uniform")) {
                         // Button-placket closure across front blouse halves below the collar notch (eliminates chest diamond holes)
@@ -2165,7 +2223,7 @@ void BodySystem::updateGarments() {
                         while (k2 < allE.size() && allE[k2] == allE[k]) ++k2;
                         if (k2 - k == 1) {
                             const uint32_t a = uint32_t(allE[k] >> 32), b = uint32_t(allE[k] & 0xffffffffu);
-                            if (!g.saree.enabled && g.name.find("(Tie)") == std::string::npos && !(seamed[a] && seamed[b])) g.hemEdges.push_back({a, b});
+                            if (!g.saree.enabled && g.name.find("(Tie)") == std::string::npos && !seamed[a] && !seamed[b]) g.hemEdges.push_back({a, b});
                         }
                         k = k2;
                     }
@@ -2220,11 +2278,12 @@ void BodySystem::updateGarments() {
         } else if (!clothDynamics || !g.simInit || !g.dynamic || poseSnap) {
             g.simPos = g.target;
             g.simPrev = g.target;
+            g.carryPos.clear();
             g.simInit = clothDynamics && g.dynamic;
             g.prevPinCenter = pinCtr;
             g.hasPrevPinCenter = (pinCnt > 0);
             uploadGarment(g, g.target);
-        } else if (g.hasPrevPinCenter && pinCnt > 0) {
+        } else if (g.hasPrevPinCenter && pinCnt > 0 && clothCarry <= 0.0f) {
             const glm::vec3 jump = pinCtr - g.prevPinCenter;
             const float jLen = glm::length(jump);
             if (jLen > 0.14f) {
@@ -2251,6 +2310,15 @@ void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& fit
     g.fitPos = fit;
     g.uploaded = true;
     g.pos = fit;
+    for (size_t k = 0; k < g.seamWeld.size();) {   // pairs are grouped by their first vertex
+        const uint32_t a = g.seamWeld[k][0];
+        size_t e = k;
+        glm::vec3 sum = fit[a];
+        while (e < g.seamWeld.size() && g.seamWeld[e][0] == a) sum += fit[g.seamWeld[e++][1]];
+        sum /= float(e - k + 1);
+        g.pos[a] = sum;
+        for (; k < e; ++k) g.pos[g.seamWeld[k][1]] = sum;
+    }
     clearNeck(g, g.pos);
     const std::vector<glm::vec3>& P = g.pos;
     if (g.nrm.size() != nv) g.nrm.assign(nv, glm::vec3(0.0f));
@@ -2397,6 +2465,44 @@ void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& fit
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+static bool isTopKind(const std::string& k) {
+    return k == "blouse" || k == "setin_tee" || k == "fitted_tee" || k == "tee" || k == "school_uniform";
+}
+
+void BodySystem::carryWithBody(BodyGarment& g, std::vector<glm::vec3>& move, std::vector<glm::vec3>& lag) {
+    const size_t nv = g.target.size();
+    if (g.reach.size() != nv) {   // loose cloth may stray further than close-fitting cloth; what hangs below the hips is free
+        const std::string nm = g.engineKind.empty() ? g.name : g.engineKind;
+        bool hangs = g.saree.enabled;
+        for (const char* k : {"skirt", "dress", "uniform", "petticoat", "saree", "shawl", "dupatta", "pattern"}) hangs |= nm.find(k) != std::string::npos;
+        const float hipY = jointWorld(0).y;
+        g.reach.resize(nv);
+        for (size_t i = 0; i < nv; ++i) {
+            const float gap = std::max(0.0f, g.anchorLocal[i][0].z);
+            g.reach[i] = g.saree.enabled || (hangs && g.target[i].y < hipY + 0.05f) ? 0.45f : std::clamp(0.03f + gap, 0.03f, 0.12f);
+        }
+    }
+    if (g.carryPos.size() != nv) { g.carryPos = g.target; g.carryVel.assign(nv, glm::vec3(0.0f)); }
+    move.resize(nv); lag.resize(nv);
+    const float c = std::min(1.0f, clothCarry), swing = std::clamp(clothSwing, 0.0f, 1.0f);
+    for (size_t i = 0; i < nv; ++i) {
+        const glm::vec3 mv = (g.target[i] - g.carryPos[i]) * c;
+        g.carryPos[i] = g.target[i];
+        glm::vec3 l = (mv - g.carryVel[i]) * swing;
+        const float ll = glm::length(l), most = 0.25f * std::min(g.reach[i], 0.06f);
+        if (ll > most) l *= most / ll;
+        g.carryVel[i] = glm::mix(g.carryVel[i], mv, 0.5f);
+        move[i] = mv; lag[i] = l;
+    }
+}
+
+// free up to half the reach, then held ever more firmly
+glm::vec3 BodySystem::withinReach(const glm::vec3& p, const glm::vec3& place, float reach) {
+    const glm::vec3 d = p - place;
+    const float half = 0.5f * reach, l = glm::length(d);
+    return l <= half ? p : place + d * ((half + half * (1.0f - std::exp(-(l - half) / half))) / l);
+}
+
 // Fast MKS XPBD cloth solver (stretch/shear, across-hinge XPBD bending, tethers, anatomical pins, wind,
 // shape-calibrated 20 inscribed body capsules + Coulomb tangential friction + layer separation).
 void BodySystem::stepCloth(double dt) {
@@ -2464,7 +2570,7 @@ void BodySystem::stepCloth(double dt) {
         auto& sol = liveSim_->solver();
         sol.gravity = clo3d::Vec3(0.0f, -9.81f * clothGravityScale, 0.0f);
         sol.substeps = std::max(sol.substeps, 4);
-        sol.iterationsPerSubstep = std::max(sol.iterationsPerSubstep, 12);
+        sol.iterationsPerSubstep = std::max(sol.iterationsPerSubstep, clothCarry > 0.0f && !hasSareePart ? 6 : 12);   // carried cloth starts each step nearly solved
 
         float maxDisp2 = 0.0f;
         if (prevLiveBodyVerts_.size() == size_t(kV) * 3) {
@@ -2476,6 +2582,23 @@ void BodySystem::stepCloth(double dt) {
             }
         }
         bool needLiveStep = true;
+        auto isLive = [&](const BodyGarment& g) {
+            return !g.procedural && !g.engineInstance.empty() && g.simVertexEnd > g.simVertexBegin && g.simVertexEnd <= sol.positions.size() &&
+                   g.target.size() == g.simVertexEnd - g.simVertexBegin;
+        };
+        // a saree's folds lie over each other and belong to different parts of the body: riding along pulls them apart
+        const bool carry = clothCarry > 0.0f && !hasSareePart && prevLiveBodyVerts_.size() == size_t(kV) * 3;
+        if (carry && maxDisp2 >= 1e-8f) {   // the cloth rides along, so to the solver the body has not moved: one step is enough
+            for (BodyGarment& g : garments_) {
+                if (!isLive(g)) continue;
+                carryWithBody(g, carryMove_, carryLag_);
+                for (size_t i = 0; i < g.target.size(); ++i) {
+                    const size_t k = g.simVertexBegin + i;
+                    sol.positions[k] += clo3d::Vec3(carryMove_[i].x, carryMove_[i].y, carryMove_[i].z);
+                    if (sol.invMass[k] > 0.0f) sol.velocities[k] -= clo3d::Vec3(carryLag_[i].x, carryLag_[i].y, carryLag_[i].z) / liveDt;
+                }
+            }
+        }
         if (prevLiveBodyVerts_.size() == size_t(kV) * 3 && maxDisp2 < 1e-8f) {
             liveCollider_->snapToCurrent();
             if (!hasWind && !clothGrabActive) {
@@ -2486,7 +2609,11 @@ void BodySystem::stepCloth(double dt) {
             }
         } else {
             liveIdleFrames_ = 0;
-            if (prevLiveBodyVerts_.size() == size_t(kV) * 3 && maxDisp2 > 0.025f * 0.025f) {
+            if (carry) {
+                CC_PERF_SCOPE("body.cloth.live_collider");
+                liveCollider_->update(curBody);
+                liveCollider_->snapToCurrent();
+            } else if (prevLiveBodyVerts_.size() == size_t(kV) * 3 && maxDisp2 > 0.025f * 0.025f) {
                 const float maxDisp = std::sqrt(maxDisp2);
                 const int bridgeSteps = std::clamp(int(std::ceil(maxDisp / 0.028f)), 2, 8);
                 std::vector<clo3d::Vec3> interp(size_t(kV), clo3d::Vec3(0.0f));
@@ -2547,6 +2674,18 @@ void BodySystem::stepCloth(double dt) {
         if (needLiveStep) {
             CC_PERF_SCOPE("body.cloth.live_step");
             liveSim_->step(liveDt, false);
+            if (carry)
+                for (const BodyGarment& g : garments_) {
+                    if (!isLive(g) || g.reach.size() != g.target.size()) continue;
+                    for (size_t i = 0; i < g.target.size(); ++i) {
+                        const size_t k = g.simVertexBegin + i;
+                        const clo3d::Vec3 q = sol.positions[k];
+                        const glm::vec3 w = glm::vec3(q.x, q.y, q.z) + clo3dToWorld, held = withinReach(w, g.target[i], g.reach[i]);
+                        if (held == w) continue;
+                        sol.positions[k] += clo3d::Vec3(held.x - w.x, held.y - w.y, held.z - w.z);
+                        sol.velocities[k] *= 0.5f;
+                    }
+                }
         }
         prevLiveBodyVerts_.resize(size_t(kV) * 3);
         for (int v = 0; v < kV; ++v) {
@@ -2586,7 +2725,7 @@ void BodySystem::stepCloth(double dt) {
     {
         static const bool noSleepEnv = std::getenv("FB_NO_CLOTH_SLEEP") != nullptr;
         uint64_t sig = zdskin::fnv1a(posed_.pos.data(), posed_.pos.size() * sizeof(float));
-        const float knobs[14] = {float(clothSubsteps), float(clothIterations), clothGravityScale, windStrength, windAzimuthDeg,
+        const float knobs[16] = {clothCarry, clothSwing, float(clothSubsteps), float(clothIterations), clothGravityScale, windStrength, windAzimuthDeg,
                                  windTurbulence, clothStiffnessScale, clothBendingScale, clothFriction, clothDamping,
                                  float(clothToolMode), float(clothPlaying ? 1 : 0), float(clothDynamics ? 1 : 0),
                                  float(clothWakeEpoch_ & 0xFFFFFF)};
@@ -2654,18 +2793,24 @@ void BodySystem::stepCloth(double dt) {
     for (size_t gi : stepOrder) {
         BodyGarment& g = garments_[gi];
         if (!g.visible || !g.simInit || !g.dynamic || g.target.empty()) continue;
-        if (g.layer >= 2 && !innerBuilt) {
+        // a top over trousers or a skirt: kept outside it. Library garments use layers 1 and 2, clo3d outfits number from 0
+        const bool fromEngine = !g.engineInstance.empty();
+        const bool outer = g.layer >= 2 || (fromEngine && g.layer >= 1 && isTopKind(g.engineKind));
+        auto isInner = [&](const BodyGarment& ig) {
+            return ig.visible && !ig.procedural && (fromEngine ? !ig.engineInstance.empty() && ig.layer < g.layer : ig.layer == 1);
+        };
+        if (outer && !innerBuilt) {
             innerBuilt = true;
             innerEnv.fill(0.0f);
             for (const BodyGarment& ig : garments_) {
-                if (!ig.visible || ig.procedural || ig.layer != 1) continue;
+                if (!isInner(ig)) continue;
                 const auto& ip = ig.simPos.size() == ig.target.size() ? ig.simPos : ig.target;
                 for (const glm::vec3& q : ip) { envMinY = std::min(envMinY, q.y); envMaxY = std::max(envMaxY, q.y); }
             }
             if (envMaxY > envMinY + 0.02f) {
                 const float invSpanY = 31.0f / (envMaxY - envMinY);
                 for (const BodyGarment& ig : garments_) {
-                    if (!ig.visible || ig.procedural || ig.layer != 1) continue;
+                    if (!isInner(ig)) continue;
                     const auto& ip = ig.simPos.size() == ig.target.size() ? ig.simPos : ig.target;
                     for (const glm::vec3& q : ip) {
                         const int iy = std::clamp(int((q.y - envMinY) * invSpanY), 0, 31);
@@ -2717,6 +2862,14 @@ void BodySystem::stepCloth(double dt) {
                 const uint32_t i0 = g.idx[t], i1 = g.idx[t + 1], i2 = g.idx[t + 2];
                 const float third = 0.5f * glm::length(glm::cross(g.target[i1] - g.target[i0], g.target[i2] - g.target[i0])) / 3.0f;
                 g.vertArea[i0] += third; g.vertArea[i1] += third; g.vertArea[i2] += third;
+            }
+        }
+
+        if (clothCarry > 0.0f) {   // ride along with the body, then feel part of its acceleration
+            carryWithBody(g, carryMove_, carryLag_);
+            for (size_t i = 0; i < nv; ++i) {
+                g.simPos[i] += carryMove_[i];
+                g.simPrev[i] += carryMove_[i] + carryLag_[i] / float(sub);
             }
         }
 
@@ -2862,7 +3015,7 @@ void BodySystem::stepCloth(double dt) {
             CC_PERF_SCOPE("body.cloth.body_collision");
             const float clearTarget = std::max(0.008f, minSkinClear);
             clo3d::DeformableBodyCollider::ArmSideRule armSide;
-            if (useBvh && (g.layer >= 2 || g.name == "blouse" || g.name == "tee" || g.name == "school_uniform" || g.name == "fitted_tee")) {
+            if (useBvh && (outer || g.name == "blouse" || g.name == "tee" || g.name == "school_uniform" || g.name == "fitted_tee")) {
                 armSide.mode = 4;
                 armSide.minFacing = 0.0f;
                 armSide.trunk.assign(nv, 0);
@@ -2894,7 +3047,7 @@ void BodySystem::stepCloth(double dt) {
                     p = glm::vec3(pVec[i].x, pVec[i].y, pVec[i].z);
                     const float sc = glm::dot(g.bodyN[i], p) - g.coverD[i];
                     if (sc > 0.0f) p -= g.bodyN[i] * sc;
-                    if (g.layer >= 2 && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
+                    if (outer && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
                         const float fy = std::clamp((p.y - envMinY) / (envMaxY - envMinY) * 31.0f, 0.0f, 30.999f);
                         const int y0 = int(fy), y1 = std::min(31, y0 + 1);
                         const float wy = fy - float(y0);
@@ -2916,7 +3069,9 @@ void BodySystem::stepCloth(double dt) {
                     if (p.y < floorY_ + 0.005f) p.y = floorY_ + 0.005f;
                     const glm::vec3 dv = p - tgt;
                     const float dl2 = glm::dot(dv, dv);
-                    if (dl2 > 0.45f * 0.45f) p = tgt + dv * (0.45f / std::sqrt(dl2));
+                    if (clothCarry <= 0.0f) {
+                        if (dl2 > 0.45f * 0.45f) p = tgt + dv * (0.45f / std::sqrt(dl2));
+                    } else p = withinReach(p, tgt, g.reach[i]);
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) p = tgt;
                 }
                 colLap.lap(kPsPost);
@@ -2959,7 +3114,7 @@ void BodySystem::stepCloth(double dt) {
                     }
                     const float sc = glm::dot(g.bodyN[i], p) - g.coverD[i];
                     if (sc > 0.0f) p -= g.bodyN[i] * sc;
-                    if (g.layer >= 2 && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
+                    if (outer && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
                         const float fy = std::clamp((p.y - envMinY) / (envMaxY - envMinY) * 31.0f, 0.0f, 30.999f);
                         const int y0 = int(fy), y1 = std::min(31, y0 + 1);
                         const float wy = fy - float(y0);
@@ -2992,7 +3147,9 @@ void BodySystem::stepCloth(double dt) {
 
                     const glm::vec3 dv = p - tgt;
                     const float dl2 = glm::dot(dv, dv);
-                    if (dl2 > 0.45f * 0.45f) p = tgt + dv * (0.45f / std::sqrt(dl2));
+                    if (clothCarry <= 0.0f) {
+                        if (dl2 > 0.45f * 0.45f) p = tgt + dv * (0.45f / std::sqrt(dl2));
+                    } else p = withinReach(p, tgt, g.reach[i]);
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) p = tgt;
                     g.bodyClearance[i] = std::clamp(minSurfDist, 0.0f, 0.12f);
                 }
@@ -3032,7 +3189,7 @@ void BodySystem::stepCloth(double dt) {
                         const glm::vec3 np(pVec[i].x, pVec[i].y, pVec[i].z);
                         const float pushed = glm::length(np - p);
                         p = np;
-                        if (g.layer >= 2 && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
+                        if (outer && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
                             const float fy = std::clamp((p.y - envMinY) / (envMaxY - envMinY) * 31.0f, 0.0f, 30.999f);
                             const int y0 = int(fy), y1 = std::min(31, y0 + 1);
                             const float wy = fy - float(y0);
@@ -3074,7 +3231,7 @@ void BodySystem::stepCloth(double dt) {
                         const float sd = glm::dot(g.bodyN[i], p) - g.bodyD[i];
                         if (sd < 0.0f && sd > -0.14f) p -= g.bodyN[i] * sd;
                     }
-                    if (g.layer >= 2 && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
+                    if (outer && envMaxY > envMinY + 0.02f && p.y >= envMinY - 0.01f && p.y <= envMaxY + 0.01f) {
                         const float fy = std::clamp((p.y - envMinY) / (envMaxY - envMinY) * 31.0f, 0.0f, 30.999f);
                         const int y0 = int(fy), y1 = std::min(31, y0 + 1);
                         const float wy = fy - float(y0);
@@ -3235,6 +3392,7 @@ void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, cons
         glBindVertexArray(g.vao);
         glDrawElements(GL_TRIANGLES, GLsizei(g.idx.size()), GL_UNSIGNED_INT, nullptr);
         if (g.vaoHem && !g.hemEdges.empty()) {
+            glPolygonOffset(0.0f, 0.0f);   // a waistband's folded edge must not come through the shirt over it
             glBindVertexArray(g.vaoHem);
             glVertexAttrib1f(3, 0.0f);
             glDrawElements(GL_TRIANGLES, GLsizei(g.hemEdges.size() * 6), GL_UNSIGNED_INT, nullptr);
@@ -3312,6 +3470,7 @@ void BodySystem::resetClothDrape() {
         if (!g.visible || g.target.empty()) continue;
         g.simPos = g.target;
         g.simPrev = g.target;
+        g.carryPos.clear();
         g.simInit = clothDynamics && g.dynamic;
         uploadGarment(g, g.target);
     }
@@ -3327,7 +3486,7 @@ void BodySystem::setAllGarmentsDynamic(bool dyn) {
         if (g.procedural || g.name == "briefs" || g.engineKind == "briefs") continue;
         g.dynamic = dyn;
         if (g.visible && dyn && !g.simInit && !g.target.empty()) {
-            g.simPos = g.target; g.simPrev = g.target; g.simInit = true;
+            g.simPos = g.target; g.simPrev = g.target; g.carryPos.clear(); g.simInit = true;
         }
     }
     markGarmentsDirty();
@@ -4407,6 +4566,13 @@ void BodySystem::adoptEngineGarments(std::vector<std::shared_ptr<BodyGarment>>& 
         if (hasBound && !g.procedural) g.visible = false;
         garments_.push_back(std::move(g));
     }
+    // clo3d has cut, sewn and fitted the clothes; stepCloth moves them, exactly as it moves a fit loaded from the cache. Its
+    // own solver would cost 54 ms a step against 7 ms for jeans and tee, and the shirt hem broke up in a fast dance. A saree is
+    // only held by its folds and pins, so it stays with clo3d. FB_CLOTH_LIVE_CLO3D=1 keeps clo3d for everything.
+    static const bool allLive = std::getenv("FB_CLOTH_LIVE_CLO3D") != nullptr;
+    bool saree = false;
+    for (const BodyGarment& g : garments_) saree |= g.saree.enabled && !g.engineInstance.empty();
+    if (!saree && !allLive) { liveCollider.reset(); liveSim.reset(); }
     liveCollider_ = std::move(liveCollider);
     liveSim_ = std::move(liveSim);
     if (liveSim_ && liveCollider_) {

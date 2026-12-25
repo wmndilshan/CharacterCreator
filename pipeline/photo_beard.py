@@ -156,6 +156,22 @@ def shaven(out_dir):
     return share
 
 
+def coverage(out_dir):
+    """beard_coverage.png from the two skins: how much darker the photographed one is than the skin under it. The front
+    photo's own detector does not see the jaw, the sideburns or under the chin, and its map ended there in hard edges"""
+    d = Path(out_dir)
+    lum = []
+    for name in ("skin.png", "skin_shaven.png"):
+        im = cv2.resize(cv2.imread(str(d / name)), (W, W), interpolation=cv2.INTER_AREA)
+        lum.append(blur(to_linear(im[..., ::-1].astype(np.float32) / 255.0).astype(np.float32) @ LUM, 4.0))
+    c = 1 - lum[0] / np.maximum(lum[1], 1e-3)
+    zone, _, lips = region_masks(d / "head.obj", W)
+    c = np.clip((c - 0.22) / 0.42, 0, 1) * 0.65 * (zone > 0) * (1 - np.maximum(lips, opening(W)))     # stubble below that stays in the skin
+    c = blur(c.astype(np.float32), 3.0)
+    cv2.imwrite(str(d / "beard_coverage.png"), (c * 255).round().astype(np.uint8))
+    return float((c > 0.1).mean())
+
+
 def mend(out_dir):
     """continue the beard over the part under the chin that no photo shows; changes skin.png, returns the repaired share"""
     d = Path(out_dir)
@@ -191,6 +207,8 @@ def build(out_dir):
     try:
         mend(d)
         if shaven(d):
+            if (d / "beard_coverage.png").exists():        # written only for a beard dense enough for strands
+                coverage(d)
             return {"skin_shaven_png": str((d / "skin_shaven.png").resolve())}
     except (cv2.error, OSError, ValueError, KeyError) as e:
         print(f"Warning: no shaved skin ({type(e).__name__}: {e})", file=sys.stderr)

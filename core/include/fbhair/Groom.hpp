@@ -298,7 +298,9 @@ public:
         std::vector<ScalpPoint> fol;
         fol.reserve(roots.size());
         for (auto& r : roots) {
-            float keep = 0.25f + 0.75f * glm::smoothstep(0.0f, 0.007f, r.scalpDist);
+            // uneven over a few millimetres, as follicles are: a clean contour line reads as a wig
+            const float edge = r.scalpDist - 0.0030f * vnoise(r.p * 190.0f);
+            float keep = 0.40f + 0.60f * glm::smoothstep(0.0f, 0.008f, edge);
             if (ph()) keep *= photo_.at(r.p).density;
             if (u01(rng) < keep) fol.push_back(r);
         }
@@ -767,6 +769,7 @@ public:
             }
             float wmul = 0.75f + 0.5f * hash11(seedKey ^ 0x51u);
             if (it.vel) wmul *= 0.45f;
+            else if (grp[it.src] == 0) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), edgeShort());   // fine hair at the edge
             else if (grp[it.src] == 1) wmul *= 0.95f + 0.55f * (1.0f - S.bangsWispy);
             out.strandWidth.push_back(G.fiberWidthMm * 1e-3f * wmul * std::min(widthComp, 2.6f));
             // pigment: per-strand variation, highlights assigned per clump so streaks follow locks
@@ -1239,7 +1242,18 @@ private:
             const PhotoHair::Sample s = photo_.at(f.p);
             if (s.lengthK != 1.0f) return std::max(0.25f, L * s.lengthK) * 0.01f;
         }
-        return std::max(S.taper > 0.0f ? 0.5f : 0.8f, L) * 0.01f;
+        L = std::max(S.taper > 0.0f ? 0.5f : 0.8f, L);
+        // the last centimetre before the hairline carries finer, shorter hair: without it short cuts and coils ended in
+        // full-length strands lying on the bare forehead, temple and nape
+        L = glm::mix(L, glm::mix(std::min(0.32f * L, 0.7f), L, edgeIn(f)), edgeShort());
+        return L * 0.01f;
+    }
+    // 0 on the hairline (or at the ear) .. 1 well inside the hair; how much of the edge treatment a style takes
+    // (all of it for short cuts and afros, none for hair long enough to fall over the edge)
+    static float edgeIn(const ScalpPoint& f) { return glm::smoothstep(0.002f, 0.018f, f.scalpDist); }
+    float edgeShort() const {
+        if (S.flow == FlowMode::Radial) return 1.0f;
+        return 1.0f - glm::smoothstep(7.0f, 14.0f, std::max(S.lengthSideCm, 0.7f * S.lengthTopCm));
     }
     // Geometric curl model (Andre-style types). Waves are planar sines; curls are helices whose
     // pitch follows from radius and shrinkage: P = 2 pi r s / sqrt(1 - s^2), so the fibre length per
@@ -2465,6 +2479,8 @@ private:
         bool stray = !noStray && hash11(key ^ 0x32u) < ((tightRinglet ? 0.012f : 0.025f) + 0.12f * S.frizz * cm.helix);
         float cl = glm::clamp(S.clumping, 0.0f, 1.0f) * (0.62f + 0.45f * hash11(key ^ 0x31u));
         if (stray) cl *= 0.25f;
+        const float edgeW = grp == 0 ? edgeShort() * (1.0f - edgeIn(f)) : 0.0f;   // 1 at the hairline of a short style
+        cl *= 1.0f - 0.88f * edgeW;                                               // no comb-tooth tufts along the nape
         if (grp == 1) {
             // Side-swept pixie fringes gather into airy tapered wisps; full bangs feather into soft curtain micro-sections
             if (S.part == PartType::Side && L < 0.11f) cl = std::max(cl, 0.72f + 0.20f * hash11(clumpKey * 977u + 5u));
@@ -2496,12 +2512,15 @@ private:
         float wanderPh = 2.0f * kPi * hash11(ck + 8u);
         float uRadLock = std::sqrt(hash11(key ^ 0x36u));
         float maxRopeR = tightRinglet ? 0.0017f : 0.0028f;
+        ampC *= 1.0f - 0.94f * edgeW;                                             // fine waves instead of lone springs
+        wanderA *= 1.0f - 0.90f * edgeW;
+        subSpread *= 1.0f - 0.90f * edgeW;
         float ropeR = std::min(0.32f * ampC + 0.0007f, maxRopeR) * (0.5f + 0.5f * cm.helix) * (stray ? 1.50f : 1.0f);
         float rho = ropeR * uRadLock, th = 2.0f * kPi * hash11(key ^ 0x37u);
         bool frontRoot = (f.p.z > H.C.z + 0.03f && f.scalpDist < 0.02f);
         bool flyaway = !frontRoot && grp != 1 && hash11(key ^ 0x34u) < S.flyaways * 0.05f;
 
-        float frizzA = S.frizz * 0.0010f * (0.5f + hash11(key ^ 0x35u)) * (stray ? 2.0f : 1.0f);
+        float frizzA = S.frizz * 0.0010f * (0.5f + hash11(key ^ 0x35u)) * (stray ? 2.0f : 1.0f) * (1.0f - 0.85f * edgeW);
         out.resize(n);
         baseT.resize(n);
         shadeOut.resize(n, uint8_t(110));
@@ -2606,6 +2625,19 @@ private:
                         break;
                     }
                 }
+            }
+        }
+        // short and afro styles: a strand ends where it would lie on bare skin beyond the hairline or in front of the ear
+        if (grp == 0 && curly && edgeShort() > 0.5f) {
+            const float hl = S.hairlineOffsetMm * 1e-3f, np = S.napeOffsetMm * 1e-3f;
+            for (int k = 1; k < n; ++k) {
+                glm::vec3 gs;
+                const float sd = H.sdf(out[k], gs);
+                if (sd > 0.012f || H.scalpDist(out[k] - gs * sd, gs, hl, np, ph()) > -0.0012f - 0.35f * std::max(0.0f, sd)) continue;
+                if (k < 3) { out.clear(); baseT.clear(); shadeOut.clear(); return; }
+                out.resize(k); baseT.resize(k); shadeOut.resize(k);
+                n = k;
+                break;
             }
         }
         // Simplify first, then enforce exact outer-ear pinna clearance + exact multi-res SDF surface clearance
@@ -3007,7 +3039,7 @@ private:
             if (t.region != 0) continue;
             glm::vec3 c = toGlm(t.cent);
             glm::vec3 fn = toGlm(t.fnorm);
-            if (c.y < H.C.y - 0.155f) continue;
+            if (c.y < H.C.y - 0.200f) continue;   // below any nape line: the hairline distance decides, not a height
             if (glm::dot(fn, glm::normalize(c - H.C)) < 0.05f) continue;
             float sdC = H.scalpDist(c, fn, hl, np, ph());
             if (sdC < -0.026f) continue;
@@ -3037,7 +3069,7 @@ private:
         auto emitSub = [&](int a, int b, int c) {
             glm::vec3 pa = posOf(a), pb = posOf(b), pc = posOf(c);
             glm::vec3 cent = (pa + pb + pc) * (1.0f / 3.0f);
-            if (cent.y < H.C.y - 0.15f) return;
+            if (cent.y < H.C.y - 0.195f) return;
             glm::vec3 fn = safeNorm(glm::cross(pb - pa, pc - pa), glm::vec3(0, 1, 0));
             if (glm::dot(fn, glm::normalize(cent - H.C)) < 0.1f) return;
             if (H.scalpDist(cent, fn, hl, np, ph()) < -0.016f) return;

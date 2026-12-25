@@ -366,6 +366,26 @@ inline std::vector<StyleSpec> builtinPresets() {
         s.curlPattern = 3.2f; s.clumping = 0.8f; s.clumpSizeMm = 6.0f;
         p.push_back(s);
     }
+    {   // Curly fade: defined ringlets on top, faded sides and nape
+        StyleSpec s; s.name = "curly_fade";
+        s.density = 1.2f;
+        s.lengthTopCm = 9.0f; s.lengthSideCm = 1.6f; s.lengthBackCm = 1.8f; s.lengthJitter = 0.14f;
+        s.taper = 0.6f; s.taperHeightDeg = 14.0f; s.shortCurlDamping = 0.8f;
+        s.part = PartType::None; s.flow = FlowMode::Fall; s.rootLift = 0.7f; s.bulk = 0.3f;
+        s.curlPattern = 3.6f; s.curlRadiusScale = 0.95f; s.curlIrregularity = 0.35f;
+        s.clumping = 0.92f; s.clumpSizeMm = 7.0f; s.frizz = 0.06f; s.flyaways = 0.04f;
+        p.push_back(s);
+    }
+    {   // Afro taper: rounded coily top over tapered sides and nape
+        StyleSpec s; s.name = "afro_taper";
+        s.density = 1.35f;
+        s.lengthTopCm = 7.0f; s.lengthSideCm = 3.2f; s.lengthBackCm = 3.2f; s.lengthJitter = 0.12f;
+        s.taper = 0.8f; s.taperHeightDeg = 8.0f;
+        s.part = PartType::None; s.flow = FlowMode::Radial; s.rootLift = 0.95f; s.bulk = 0.8f; s.stiffnessCm = 22.0f;
+        s.curlPattern = 4.3f; s.curlIrregularity = 0.5f; s.clumping = 0.7f; s.clumpSizeMm = 4.5f;
+        s.frizz = 0.22f; s.flyaways = 0.06f;
+        p.push_back(s);
+    }
     {   // Mid-length flow: ear-to-collar length swept back, slight wave
         StyleSpec s; s.name = "medium_flow";
         s.lengthTopCm = 18.0f; s.lengthSideCm = 16.0f; s.lengthBackCm = 17.0f;

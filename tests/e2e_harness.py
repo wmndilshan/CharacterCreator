@@ -192,10 +192,10 @@ def wf_hair_catalog():
     # card titles = labels present in a category view but not in the base UI
     base = set()
     names = []
-    # the 22 card titles of kHairCatalog (CharacterCreatorUI.cpp); the test fails if any is not reachable through the browser
+    # the 24 card titles of kHairCatalog (CharacterCreatorUI.cpp); the test fails if any is not reachable through the browser
     known = ["French Bob", "Low Ponytail", "Wavy Lob", "Long Curls", "Layered Long", "Half-Up Waves", "High Ponytail", "Classic Chignon",
              "French Braid", "Twin Braids", "Twin Tails", "Tapered Pixie", "Natural Afro", "Buzz Cut", "Crew Cut", "Textured Crop",
-             "Side Part", "Slick Back", "Undercut", "Curly Top", "Mid-Length Flow", "Man Bun"]
+             "Side Part", "Slick Back", "Undercut", "Curly Top", "Mid-Length Flow", "Man Bun", "Curly Fade", "Tapered Afro"]
     for L in lists:
         for n in sorted(L):
             if n in known and n not in names:
@@ -213,7 +213,7 @@ def wf_hair_catalog():
     for i, n in enumerate(names):
         s += f"clickui {cat_of[n]}\nwait 4\nclickui {n}\nwait 170\ndump style_{i:02d}\nsnap style_{i:02d}\n"
     r = run("2b_hair_catalog", s, timeout=1800)
-    chk = {"styles_found": len(names), "all_22_reachable": len(names) == 22}
+    chk = {"styles_found": len(names), "all_24_reachable": len(names) == 24}
     seen = set()
     for i, n in enumerate(names):
         d = r["dumps"].get(f"style_{i:02d}")
@@ -222,7 +222,7 @@ def wf_hair_catalog():
         seen.add(d["hair"]["spec"].get("name") if d else None)
         chk[f"style_{n}"] = ok
     chk["distinct_specs"] = len(seen)
-    chk["all_22_distinct"] = len(seen) == 22
+    chk["all_24_distinct"] = len(seen) == 24
     r["catalog"] = names
     return r, chk
 

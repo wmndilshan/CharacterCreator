@@ -187,7 +187,11 @@ void main() {
     vec3 V = normalize(vToCam);
     vec3 geomN = normalize(vNrm);
     bool frontFace = dot(geomN, V) >= 0.0;
-    vec3 N = frontFace ? geomN : -geomN;
+    // The smooth normal and the triangle disagree along folds and outlines. Only cloth that clearly faces away shows its
+    // inside; the rest keeps its outer side, with the normal turned just far enough to face the camera (no black cracks).
+    float facing = dot(geomN, V);
+    frontFace = frontFace || facing > -0.25;
+    vec3 N = frontFace ? (facing < 0.05 ? normalize(geomN + V * (0.05 - facing)) : geomN) : -geomN;
 
     vec3 albedo = srgbToLinear(uColor);
     float zari = 0.0;
@@ -244,8 +248,7 @@ void main() {
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
     vec3 cols[3] = vec3[3](uKeyColor, uFillColor, uRimColor);
     vec3 Lo = vec3(0.0);
-    vec3 Ngc = normalize(vNrm);
-    if (!gl_FrontFacing) Ngc = -Ngc;
+    vec3 Ngc = frontFace ? geomN : -geomN;
     float keyVis = ccKeyShadow(vWorldPos, Ngc, dirs[0]);   // 1.0 exactly when shadows are off
     for (int i = 0; i < 3; ++i) {
         vec3 L = dirs[i];

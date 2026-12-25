@@ -232,6 +232,12 @@ vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thickness
 // Auricle mask in UV space (shared FLAME-derived layout: right ear u 0.084-0.189, left ear u 0.804-0.910,
 // v 0.371-0.554). The former world-space box (|x| > 5.4-6.6 cm) also covered the skin behind the ear and gave
 // the whole side of the head the ear's red translucency: a vertical orange strip in rear/nape views (P4 X40).
+// chroma (colour / luminance) of this person's own cheeks, from a small mip of the skin texture: the tone the ears are
+// harmonised to. A fixed pale pink made the ears of every tan or dark skinned head look like another person's.
+vec3 cheekChroma() {
+    vec3 c = textureLod(uAlbedoTex, vec2(0.36, 0.49), 6.0).rgb + textureLod(uAlbedoTex, vec2(0.64, 0.49), 6.0).rgb;
+    return c / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-3) * vec3(1.03, 0.99, 0.97);
+}
 float earMaskUV(vec2 uv) {
     const float f = 0.012;
     vec2 r = smoothstep(vec2(0.110, 0.345) - f, vec2(0.110, 0.345) + f, uv) * (1.0 - smoothstep(vec2(0.195, 0.620) - f, vec2(0.195, 0.620) + f, uv));
@@ -394,7 +400,7 @@ void main() {
                 float eM = (abs(vWorldPos.x - uHeadCenter.x) > 0.058) ? earMaskUV(vTexCoord) : 0.0;
                 if (eM > 0.02) {
                     float el = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-                    vec3 ne = mix(albedo, vec3(el) * vec3(1.16, 0.94, 0.84), clamp(uEarCtrl.x, 0.0, 1.0) * 0.55);
+                    vec3 ne = mix(albedo, vec3(el) * cheekChroma(), clamp(uEarCtrl.x * 2.0, 0.0, 1.0));
                     ne *= vec3(1.0 + 0.20 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
                     albedo = mix(albedo, ne, eM);
                 }
@@ -739,7 +745,7 @@ void main() {
     gSkinLut = false;
 
     if (thinTransMask > 1e-4) {
-        vec3 transTint = vec3(0.92, 0.28, 0.14) * albedo;
+        vec3 transTint = vec3(0.74, 0.31, 0.19) * albedo;
         Lo += evalThinTransmission(uKeyDir, uKeyColor, N, V, thinTransMask, transTint) * hairKeyShadow;
         Lo += evalThinTransmission(uRimDir, uRimColor, N, V, thinTransMask, transTint);
     }

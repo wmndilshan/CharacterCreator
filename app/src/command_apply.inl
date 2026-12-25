@@ -52,7 +52,7 @@ static const std::vector<std::pair<std::string, std::string>>& hairStyles() {
         {"chignon_bun", "Classic Chignon"}, {"french_braid", "French Braid"}, {"double_dutch_braids", "Twin Braids"},
         {"twin_pigtails", "Twin Tails"}, {"pixie_short", "Tapered Pixie"}, {"short_afro", "Natural Afro"},
         {"buzz_cut", "Buzz Cut"}, {"crew_cut", "Crew Cut"}, {"side_part", "Side Part"}, {"slick_back", "Slick Back"},
-        {"textured_crop", "Textured Crop"}, {"undercut", "Undercut"}, {"curly_top", "Curly Top"},
+        {"textured_crop", "Textured Crop"}, {"undercut", "Undercut"}, {"curly_top", "Curly Top"}, {"curly_fade", "Curly Fade"}, {"afro_taper", "Tapered Afro"},
         {"medium_flow", "Mid-Length Flow"}, {"man_bun", "Man Bun"}};
     return h;
 }
