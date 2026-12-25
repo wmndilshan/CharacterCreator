@@ -337,7 +337,8 @@ void main() {
     if (uViewPush > 0.0) { lobeKey = vec3(0.0); lobeRim = vec3(0.0); }
     else hairLobes2(Ts, V, uKeyDir, uRimDir, sigma, tilt, bR, glint, lobeKey, lobeRim);
     vec3 spec = (lobeKey * uKeyColor * sKey + lobeRim * uRimColor * sRim) * specAO;
-    vec3 diff = albedoMS * (uKeyColor * sinKey * sKey * 0.30 * microAO + uFillColor * sinFill * 0.20 * ao);
+    // dark fibres absorb what bounces between them: their lit side is not brighter in proportion, else black hair greys on top
+    vec3 diff = albedoMS * (uKeyColor * sinKey * sKey * (1.0 - 0.75 * sKey * (1.0 - albedoMS.r)) * 0.30 * microAO + uFillColor * sinFill * 0.20 * ao);
     vec3 amb = (albedoMS * 0.76 + vec3(0.005)) * uAmbient * ao * vec3(0.96, 0.95, 0.94);
     float rootOcc = mix(0.55, 1.0, smoothstep(0.0, 0.12, u));
     float strandVar = 0.91 + 0.18 * fract(seed * 3.31);
