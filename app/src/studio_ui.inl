@@ -237,6 +237,7 @@ static void drawWardrobeTab(CharacterCreatorContext& ctx, CharacterCreatorAction
         studioSlider("Wind speed (m/s)", &body.windStrength, 0.0f, 12.0f, 0.0f, "%.1f", flt, ctx.fontMono);
         studioSlider("Wind angle (deg)", &body.windAzimuthDeg, -180.0f, 180.0f, 25.0f, "%.0f", flt, ctx.fontMono);
         studioSlider("Damping", &body.clothDamping, 0.0f, 0.2f, 0.02f, "%.3f", flt, ctx.fontMono);
+        studioSlider("Swing in motion", &body.clothSwing, 0.0f, 1.0f, 0.35f, "%.2f", flt, ctx.fontMono);
         studioSlider("Stiffness", &body.clothStiffnessScale, 0.2f, 3.0f, 1.0f, "%.2f", flt, ctx.fontMono);
         studioSlider("Bending", &body.clothBendingScale, 0.1f, 4.0f, 1.0f, "%.2f", flt, ctx.fontMono);
         return;
@@ -558,6 +559,7 @@ static void drawWardrobeTab(CharacterCreatorContext& ctx, CharacterCreatorAction
         studioSlider("Bending scale", &body.clothBendingScale, 0.1f, 4.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
         studioSlider("Body friction", &body.clothFriction, 0.0f, 1.0f, 0.35f, "%.2f", nullptr, ctx.fontMono);
         studioSlider("Damping", &body.clothDamping, 0.0f, 0.2f, 0.02f, "%.3f", nullptr, ctx.fontMono);
+        studioSlider("Swing in motion", &body.clothSwing, 0.0f, 1.0f, 0.35f, "%.2f", nullptr, ctx.fontMono);
         float sub = float(body.clothSubsteps);
         if (studioSlider("Substeps", &sub, 1.0f, 6.0f, 2.0f, "%.0f", nullptr, ctx.fontMono)) body.clothSubsteps = int(sub);
         float it = float(body.clothIterations);

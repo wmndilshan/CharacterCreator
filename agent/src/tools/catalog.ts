@@ -650,9 +650,9 @@ const wardrobeTools: ToolDef[] = [
   }),
   defineTool({
     name: "wardrobe.set_dynamics", risk: "edit", scopes: ["Wardrobe"],
-    description: "Secondary cloth motion over the fitted garments (loose garments such as skirts) on/off, optional wind 0..12.",
-    schema: z.object({ on: z.boolean(), wind: z.number().min(0).max(12).optional() }),
-    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "cloth.dynamics", { on: a.on, ...(a.wind !== undefined ? { wind: a.wind } : {}) }); return ok(`dynamic cloth ${a.on ? "on" : "off"}`, ctx, "command"); }),
+    description: "Secondary cloth motion over the fitted garments (loose garments such as skirts) on/off, optional wind 0..12, and swing 0..1 (how much the cloth lags behind a moving body; default 0.35).",
+    schema: z.object({ on: z.boolean(), wind: z.number().min(0).max(12).optional(), swing: z.number().min(0).max(1).optional() }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "cloth.dynamics", { on: a.on, ...(a.wind !== undefined ? { wind: a.wind } : {}) }); if (a.swing !== undefined) await apply(ctx, "body.cloth.config", { swing: a.swing }); return ok(`dynamic cloth ${a.on ? "on" : "off"}`, ctx, "command"); }),
   }),
 ];
 

@@ -1569,6 +1569,8 @@
                             if (v.contains("stiffness")) b.clothStiffnessScale = float(std::clamp(num("stiffness", 1.0), 0.2, 3.0));
                             if (v.contains("bending")) b.clothBendingScale = float(std::clamp(num("bending", 1.0), 0.1, 4.0));
                             if (v.contains("friction")) b.clothFriction = float(std::clamp(num("friction", 0.35), 0.0, 1.0));
+                            if (v.contains("carry")) b.clothCarry = float(std::clamp(num("carry", 1.0), 0.0, 1.0));
+                            if (v.contains("swing")) b.clothSwing = float(std::clamp(num("swing", 0.35), 0.0, 1.0));
                             if (v.contains("damping")) b.clothDamping = float(std::clamp(num("damping", 0.02), 0.0, 0.2));
                             if (v.contains("substeps")) b.clothSubsteps = std::clamp(int(std::lround(num("substeps", 3.0))), 1, 6);
                             if (v.contains("fixed_step")) b.clothFixedStep = v.value("fixed_step", true);
@@ -1636,7 +1638,22 @@
                             res["dynamics"] = b.clothDynamics;
                             nlohmann::json gs = nlohmann::json::array();
                             for (const auto& g : b.garments()) {
-                                gs.push_back({{"name", g.name}, {"visible", g.visible}, {"dynamic", g.dynamic},
+                                // how far the cloth is from where the body carries it, and whether the furthest point sits on a seam
+                                // whose two sides the pose itself pulls apart (under a raised arm)
+                                nlohmann::json away;
+                                if (g.visible && !g.target.empty() && g.simPos.size() == g.target.size()) {
+                                    std::vector<float> dv(g.target.size());
+                                    for (size_t i = 0; i < dv.size(); ++i) dv[i] = glm::length(g.simPos[i] - g.target[i]) * 1000.0f;
+                                    const size_t w = size_t(std::max_element(dv.begin(), dv.end()) - dv.begin());
+                                    float apart = 0.0f;
+                                    for (const auto& c : g.clothSeams)
+                                        if (c.a == w || c.b == w) apart = std::max(apart, glm::length(g.target[c.a] - g.target[c.b]) * 1000.0f);
+                                    std::vector<float> o = dv;
+                                    std::sort(o.begin(), o.end());
+                                    away = {{"p95_mm", o[o.size() * 95 / 100]}, {"p99_mm", o[o.size() * 99 / 100]}, {"max_mm", dv[w]}, {"vertex", w},
+                                            {"seam_pulled_apart_mm", apart}, {"below_neck_mm", (b.jointWorld(12).y - g.target[w].y) * 1000.0f}};
+                                }
+                                gs.push_back({{"name", g.name}, {"away", away}, {"visible", g.visible}, {"dynamic", g.dynamic},
                                               {"verts", g.pos.size()}, {"from_engine", !g.engineInstance.empty()},
                                               {"seam_edges", g.seamEdges.size()}, {"detail_tris", g.detailIdx.size() / 3},
                                               {"pattern", g.clothPattern}});
