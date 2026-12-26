@@ -183,6 +183,11 @@ void main() {
     if (uDebugFlat == 1) { FragColor = vec4(0.5); return; }
 #endif
     vec3 N = normalize(vNormal);
+#ifdef FAST_SKIN_ONLY
+    if (!gl_FrontFacing) { FragColor = vec4(0.045, 0.018, 0.018, 1.0); return; }   // the inside of the head, seen past the teeth
+#else
+    if (!gl_FrontFacing && uMaterialId == 1) { FragColor = vec4(0.045, 0.018, 0.018, 1.0); return; }
+#endif
     if (!gl_FrontFacing) N = -N;
 #ifdef FAST_SKIN_ONLY
     if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, evalHeadDetailNormal(vTexCoord));

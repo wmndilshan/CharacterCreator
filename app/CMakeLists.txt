@@ -85,6 +85,7 @@ add_executable(character_creator
     src/app/AppConfig.cpp
     src/StbImageWrite.cpp
     src/GroomOps.cpp
+    src/DetailOps.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp
@@ -97,9 +98,11 @@ add_executable(character_creator
     src/FBHairRenderer.cpp
     src/FBHairStudio.cpp
     src/FBBrowRenderer.cpp
+    src/FBLashRenderer.cpp
     src/FBBeardRenderer.cpp
     src/CharacterCreatorUI.cpp
     src/BodySystem.cpp
+    src/HandFoot.cpp
     src/BodyMotion.cpp
     src/Timeline.cpp
     src/MotionLibrary.cpp
@@ -305,6 +308,18 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME photo_hair COMMAND photo_hair_test)
     set_tests_properties(photo_hair PROPERTIES LABELS "unit")
+
+    # finger / toe joints, hand and foot shape, nails on the body model (skips without the licensed asset)
+    add_executable(hand_foot_test "${CC_ROOT}/tests/native/hand_foot_test.cpp" src/HandFoot.cpp src/body/smpl_body.cpp)
+    target_include_directories(hand_foot_test PRIVATE include src "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_link_libraries(hand_foot_test PRIVATE cc::glm)
+    target_compile_options(hand_foot_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(hand_foot_test)
+    if(MINGW)
+        target_link_options(hand_foot_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME hand_foot COMMAND hand_foot_test "${CC_ROOT}/assets/body/smpl")
+    set_tests_properties(hand_foot PROPERTIES LABELS "unit")
 
     # groom expression language: grammar, functions, context variables, determinism, errors, limits
     add_executable(groom_expr_test "${CC_ROOT}/tests/native/groom_expr_test.cpp")

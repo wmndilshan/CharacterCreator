@@ -9,6 +9,7 @@
 #include "FaceMuscles.hpp"
 #include "Camera.hpp"
 #include "FBBrowRenderer.hpp"
+#include "FBLashRenderer.hpp"
 #include "FBBeardRenderer.hpp"
 #include "FBHairStudio.hpp"
 #include "StudioParams.hpp"
@@ -233,6 +234,20 @@ struct CharacterCreatorUIState {
     int mixerSlots[6] = {2, 1, 3, 5, 4, 6};
     bool mixerBlendSkin = true;
     bool lookAtViewer = false;  // the eyes stay on the viewer while the camera or the head turns (GazeTarget.hpp)
+    int eyeMotion = 0;         // 0 off, 1 idle, 2 follow the pointer (LivePose.hpp)
+    bool eyeBlinks = true;     // blinks while the eyes move by themselves
+    int mouthPreview = 0;      // 0 none, 1 inspect the teeth, 2 smile, 3 laugh: a look, never part of the pose
+    float inspectJawDeg = 15.0f;
+    bool showRuler = false;    // height in cm beside the body
+    int limb = 0;              // hands and feet panel: 0 hands, 1 feet
+    int limbSide = 2;          // 0 left, 1 right, 2 both
+    int limbTab = 0;           // 0 shape, 1 pose, 2 nails, 3 measure
+    int limbDigit = -1;        // digit picked in the drawing, -1 = all
+    bool showMarkers = false;  // named points of the face, moved by millimetres
+    int marker = -1;
+    float markerReachMm = 25.0f, markerSmooth = 0.3f;
+    bool markerHold = true, markerSymmetry = true;
+    std::string fabricGarment, fabricRegion;   // what the fabric panel edits
     int autoBlinkMode = 0;     // 0=Off, 1=Natural(4s), 2=Frequent(2.5s), 3=Slow(6s)
 
     // Headshot Refine Face (68-point manual landmark editor) & Direct 3D Sculpt Morph
@@ -318,6 +333,9 @@ struct CharacterCreatorContext {
     FBBeardParams* beard = nullptr;       // facial hair (FBBeardRenderer)
     const FBBeardParams* beardPhoto = nullptr;   // the photo head's own beard; null without one
     FBBrowRenderer* browRenderer = nullptr;
+    FBLashParams* lash = nullptr;         // eyelashes as single hairs
+    bool lashReady = false;               // this head has lash roots
+    SmileStyle* smile = nullptr;          // how this person smiles
     BodySystem* body = nullptr;
     GarmentEngine* garments = nullptr;   // in-app garment engine
     // Phase 20 Face Mesh editor (component selection + sculpt on the real head mesh)

@@ -18,7 +18,11 @@ out vec4 FragColor;
 
 uniform vec3 uColor;      // sRGB
 uniform vec4 uFabric;     // x roughness, y sheen, z weave strength, w weave repeat (mm)
-uniform int uWeave;       // 0 none, 1 knit, 2 3/1 denim twill, 3 plain
+uniform int uWeave;       // 0 none, 1 knit, 2 3/1 denim twill, 3 plain, 4 satin, 5 herringbone, 6 rib, 7 leather, 8 mesh
+uniform float uMetalFabric;   // metal thread or foil; keeps weave and print
+uniform float uOpacity;
+uniform float uRelief;        // height of the threads, 1 = as woven
+uniform float uGrainRad;      // threads turned against the pattern piece
 uniform float uMetallic;
 uniform float uFoldShading;
 uniform int uClothPattern;    // 0 solid, 1 stripes, 2 check, 3 heather
@@ -153,14 +157,18 @@ vec3 sareeSurface(vec2 uv, out float zari) {
     return mix(c, zc, zari);
 }
 
+// Size of a pixel on the cloth, from the distance and the smooth normal. The derivative of the pattern coordinates jumps from
+// triangle to triangle (each is stretched its own way), and the threads then faded in patches.
+float gPixelM = 0.001;
+
 // Returns height [0..1] for micro-normal bump & modulates albedo for authentic yarn/weave contrast
 vec3 evalWeaveAlbedo(vec3 albedo, vec2 uvM, out float hgt, out float detailMask) {
     hgt = 0.5;
     detailMask = 0.0;
     if (uWeave == 0 || uFabric.z <= 1e-4) return albedo;
     vec2 p = uvM * (1000.0 / max(uFabric.w, 0.2));
-    float fw = max(fwidth(p.x), fwidth(p.y));
-    detailMask = (1.0 - smoothstep(0.14, 0.38, fw)) * clamp(uFabric.z, 0.0, 1.0);
+    float fw = gPixelM * 1000.0 / max(uFabric.w, 0.2);   // repeats per pixel
+    detailMask = (1.0 - smoothstep(0.14, 0.42, fw)) * clamp(uFabric.z, 0.0, 1.0);
     float s = uFabric.z;
     if (uWeave == 1) { // Knit: interlocking vertical wales + subtle heather
         float wale = 0.5 + 0.5 * cos(2.0 * PI * p.x);
@@ -176,6 +184,37 @@ vec3 evalWeaveAlbedo(vec3 albedo, vec2 uvM, out float hgt, out float detailMask)
         vec3 a = mix(albedo, weftCol, 0.42 * weft);
         float slub = valueNoise(vec2(uvM.x * 140.0, uvM.y * 10.0)) * 0.65 + valueNoise(vec2(uvM.x * 380.0, uvM.y * 28.0)) * 0.35;
         return a * (1.0 + 0.38 * s * (slub - 0.5));
+#ifdef FABRIC_SPECIAL   // a program of its own: these cost plain cloth a quarter of the frame rate on small GPUs
+    } else if (uWeave == 4) { // Satin: long floats, a fine line across them, no visible crossing
+        float line = 0.5 + 0.5 * cos(2.0 * PI * p.x), tie = smoothstep(0.86, 1.0, 0.5 + 0.5 * cos(2.0 * PI * (p.y * 0.2 + floor(p.x) * 0.4)));
+        hgt = mix(0.5, 0.5 + 0.35 * line - 0.3 * tie, detailMask);
+        return albedo * (1.0 + s * 0.10 * (valueNoise(vec2(uvM.x * 420.0, uvM.y * 9.0)) - 0.5) - 0.18 * detailMask * tie);
+    } else if (uWeave == 5) { // Herringbone: twill that turns back every half repeat
+        float zz = abs(fract(p.x) - 0.5) * 2.0;
+        float r = 0.5 + 0.5 * cos(2.0 * PI * (p.y * 3.0 + zz * 1.5));
+        hgt = mix(0.5, r, detailMask);
+        return mix(albedo, albedo * 0.45 + vec3(0.03), 0.75 * detailMask * smoothstep(0.35, 0.75, r)) * (1.0 + 0.16 * s * (valueNoise(uvM * 260.0) - 0.5));
+    } else if (uWeave == 6) { // Rib / corduroy: rounded cords with a deep groove
+        float x = abs(fract(p.x) - 0.5) * 2.0, cord = sqrt(max(0.0, 1.0 - x * x));
+        hgt = mix(0.5, cord, detailMask);
+        return albedo * (1.0 - detailMask * 0.62 * (1.0 - cord)) * (1.0 + 0.10 * s * (valueNoise(vec2(uvM.x * 900.0, uvM.y * 220.0)) - 0.5));
+    } else if (uWeave == 7) { // Leather: irregular cells
+        vec2 g = floor(p), f = fract(p);
+        float d1 = 9.0, d2 = 9.0;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            vec2 o = vec2(x, y), c = o + vec2(hash21(g + o), hash21(g + o + 31.7)) - f;
+            float d = dot(c, c);
+            if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+        }
+        float edge = smoothstep(0.02, 0.30, sqrt(d2) - sqrt(d1));
+        hgt = mix(0.5, edge, detailMask);
+        return albedo * (1.0 - 0.45 * detailMask * (1.0 - edge)) * (1.0 + 0.22 * s * (valueNoise(uvM * 38.0) - 0.5));
+    } else if (uWeave == 8) { // Net: the holes are cut in main()
+        vec2 q = abs(fract(p) - 0.5) * 2.0;
+        float th = max(q.x, q.y);
+        hgt = mix(0.5, th, detailMask);
+        return albedo * (1.0 - 0.3 * detailMask * (1.0 - th));
+#endif
     } else { // Plain weave: crisp warp/weft over-under
         float c = cos(2.0 * PI * p.x) * cos(2.0 * PI * p.y);
         hgt = mix(0.5, 0.5 + 0.5 * c, detailMask);
@@ -218,12 +257,29 @@ void main() {
             float my = aaBand(fract(pr.y / period), 0.0, 0.30);
             vec3 pc = srgbToLinear(uPatternColor);
             albedo = mix(albedo, mix(albedo, pc, 0.58), max(mx, my));
+#ifdef FABRIC_SPECIAL
+        } else if (uClothPattern == 4 && uSareeMode == 0) { // dots, every second row shifted
+            vec2 g = pr / max(uPatternScaleM, 0.004);
+            g.x += 0.5 * mod(floor(g.y), 2.0);
+            albedo = mix(albedo, srgbToLinear(uPatternColor), 1.0 - aaStep(0.24, length(fract(g) - 0.5)));
+#endif
         } else if (uClothPattern == 3 && uSareeMode == 0) { // marled heather
             float h = valueNoise(vUv * (120.0 / max(uPatternScaleM * 40.0, 0.3)));
             albedo = mix(albedo, srgbToLinear(uPatternColor), 0.28 * h);
         }
         float wHgt = 0.5, dMask = 0.0;
-        albedo = evalWeaveAlbedo(albedo, vUv, wHgt, dMask);
+        gPixelM = max(length(dFdx(V)), length(dFdy(V))) * length(vToCam) / max(abs(dot(N, V)), 0.22);
+        float cg = cos(uGrainRad), sg = sin(uGrainRad);
+        vec2 wuv = vec2(cg * vUv.x - sg * vUv.y, sg * vUv.x + cg * vUv.y);
+        albedo = evalWeaveAlbedo(albedo, wuv, wHgt, dMask);
+#ifdef FABRIC_SPECIAL
+        if (uWeave == 8) {   // from far away the holes are too small to cut: the cloth gets sheer instead
+            vec2 np = wuv * (1000.0 / max(uFabric.w, 0.2)), q = abs(fract(np) - 0.5) * 2.0;
+            float hole = 1.0 - smoothstep(0.62, 0.72, max(q.x, q.y)), fine = 1.0 - smoothstep(0.25, 0.6, max(fwidth(np.x), fwidth(np.y)));
+            if (hole * fine > 0.5) discard;
+            if (fine <= 0.5 && fract(dot(floor(gl_FragCoord.xy), vec2(0.5, 0.25))) < 0.4) discard;
+        }
+#endif
         if (dMask > 0.02 && dot(N, V) > 0.12) {
             // Derivative tangent-free bump from weave height (guarded against grazing det singularities)
             vec3 dPdx = dFdx(vWorldPos), dPdy = dFdy(vWorldPos);
@@ -235,14 +291,14 @@ void main() {
                 float sgL = length(surfGrad);
                 if (sgL > 2.5) surfGrad *= (2.5 / sgL);
                 float nFade = smoothstep(0.12, 0.35, dot(N, V));
-                N = normalize(N - surfGrad * (0.0022 * dMask * nFade));
+                N = normalize(N - surfGrad * (0.0022 * uRelief * dMask * nFade));
             }
         }
     }
 
     float rough = clamp(uFabric.x, 0.28, 1.0);
     rough = mix(rough, min(rough, 0.36), zari);
-    float effMetal = clamp(max(uMetallic, zari * 0.72), 0.0, 1.0);
+    float effMetal = clamp(max(max(uMetallic, uMetalFabric), zari * 0.72), 0.0, 1.0);
     float a2 = rough * rough * rough * rough;
     float NdotV = max(dot(N, V), 1e-4);
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
@@ -280,5 +336,5 @@ void main() {
     vec3 ambient = mix(vec3(0.17, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * cav * mix(1.0, 2.2, effMetal);
     vec3 color = ccToneMap(ambient + Lo * cav);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
-    FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : s1 * (1.135 - 0.135 * s1), 1.0);
+    FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : s1 * (1.135 - 0.135 * s1), mix(min(1.0, uOpacity * 1.7), uOpacity, smoothstep(0.0, 0.7, NdotV)));   // sheer cloth is denser seen edge on
 }

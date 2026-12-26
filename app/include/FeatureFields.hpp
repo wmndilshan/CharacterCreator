@@ -40,6 +40,12 @@ inline const std::vector<FeatureField>& featureFields() {
         {"teeth.sizePct", "teeth", -20, 20, "Tooth size", "%"}, {"teeth.lengthPct", "teeth", -25, 30, "Tooth length", "%"},
         {"teeth.archWidthMm", "teeth", -4, 4, "Arch width", "mm"}, {"teeth.upperProtrusionMm", "teeth", -3, 4, "Upper overjet", "mm"},
         {"teeth.lowerProtrusionMm", "teeth", -3, 4, "Lower underbite", "mm"},
+        {"teeth.worn", "teeth", 0, 1, "Worn down", ""},
+        {"teeth.lowerShiftMm", "teeth", -3, 3, "Lower shift", "mm"},
+        {"teeth.gapMm", "teeth", 0, 3, "Front gap", "mm"},
+        {"teeth.crowding", "teeth", 0, 1, "Crowding", ""},
+        {"teeth.canineMm", "teeth", -1, 2, "Canine length", "mm"},
+        {"teeth.gumLineMm", "teeth", -1.5f, 2, "Gum line", "mm"},
         {"genderBlend", "identity", -1, 1, "Gender", ""}, {"ageFactor", "identity", -0.5f, 1, "Age", ""},
         {"weightFactor", "identity", -1, 1, "Facial weight", ""},
         {"nose.bridgeHeightMm", "nose", -6, 6, "Bridge height", "mm"}, {"nose.bridgeWidthMm", "nose", -5, 5, "Bridge width", "mm"},
@@ -76,7 +82,13 @@ inline float* featurePtr(HeadSculptParams& s, NoseParams& n, const std::string& 
         {"ageFactor", &HeadSculptParams::ageFactor}, {"weightFactor", &HeadSculptParams::weightFactor},
         {"teeth.sizePct", &HeadSculptParams::teethSizePct}, {"teeth.lengthPct", &HeadSculptParams::teethLengthPct},
         {"teeth.archWidthMm", &HeadSculptParams::teethArchWidthMm}, {"teeth.upperProtrusionMm", &HeadSculptParams::teethUpperProtrusionMm},
-        {"teeth.lowerProtrusionMm", &HeadSculptParams::teethLowerProtrusionMm}};
+        {"teeth.lowerProtrusionMm", &HeadSculptParams::teethLowerProtrusionMm},
+        {"teeth.worn", &HeadSculptParams::teethWorn},
+        {"teeth.lowerShiftMm", &HeadSculptParams::teethLowerShiftMm},
+        {"teeth.gapMm", &HeadSculptParams::teethGapMm},
+        {"teeth.crowding", &HeadSculptParams::teethCrowding},
+        {"teeth.canineMm", &HeadSculptParams::teethCanineMm},
+        {"teeth.gumLineMm", &HeadSculptParams::teethGumLineMm}};
     static const std::map<std::string, float NoseParams::*> N = {
         {"nose.bridgeHeightMm", &NoseParams::bridgeHeightMm}, {"nose.bridgeWidthMm", &NoseParams::bridgeWidthMm},
         {"nose.dorsumCurvatureMm", &NoseParams::dorsumCurvatureMm}, {"nose.tipProjectionMm", &NoseParams::tipProjectionMm},

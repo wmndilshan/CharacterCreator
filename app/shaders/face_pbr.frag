@@ -248,6 +248,10 @@ float earMaskUV(vec2 uv) {
 }
 
 void main() {
+    if (!gl_FrontFacing && uMaterialId == 1 && uRenderMode == 0) {   // the inside of the head, seen past the teeth
+        FragColor = vec4(0.045, 0.018, 0.018, 1.0);
+        return;
+    }
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) {
         N = -N;

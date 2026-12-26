@@ -697,7 +697,8 @@
                         for (const auto& fp : fb::kFeatureMorphPresets) mp.push_back({{"name", fp.name}, {"category", fp.category}});
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
-                    {"ops", {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                    {"ops", [] {
+                        std::vector<std::string> n = {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -709,13 +710,17 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"}},
+                             "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
+                        n.insert(n.end(), fb::detailOpNames().begin(), fb::detailOpNames().end());
+                        return n;
+                    }()},
+                    {"detail", fb::detailCatalog()},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
                                {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
                                {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
                                            "scalp_layer", "volume_layer", "lock_ribbons"}},
                                {"flows", {"down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"}},
-                               {"brushes", {"comb", "length", "cut", "smooth", "puff"}}, {"guide_patterns", {"scalp_grid", "brows", "lashes"}},
+                               {"brushes", {"comb", "length", "cut", "smooth", "puff", "grab", "part", "pinch", "scissors"}}, {"guide_patterns", {"scalp_grid", "brows", "lashes"}},
                                {"coordinates", "az_deg 0 = face (+z), 90 = subject's left (+x), 180 = back; el_deg up; head space in metres"}}}}, "read");
             } else if (m == "cmd.apply") {
                 if (useLegacyUiGlobal || istate.hideUi) { fail("UI_UNAVAILABLE", "the studio UI is not active"); return; }
@@ -733,7 +738,17 @@
                         bad("MANUAL_GROOM_ACTIVE", "the head carries a manual guide groom: edit it with groom.* ops, or groom.exit to return to style editing");
                         return;
                     }
-                    if (op == "hair.style") {
+                    if (fb::detailHandles(op)) {   // eyes, lashes, smile, markers, hands, feet, nails, fabric, ruler (DetailOps.cpp)
+                        const fb::DetailOpResult dr = fb::detailApply(ctx, act, ccUi, op, v);
+                        if (!dr.ok) { bad(dr.code, dr.message); return; }
+                        for (const auto& [dk, dv] : dr.data.items()) res[dk] = dv;
+                        if (dr.read) {
+                            res["path"] = "read";
+                            bridge.reply(pp.conn, pp.id, res);
+                            bridgePending.erase(r);
+                            return;
+                        }
+                    } else if (op == "hair.style") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
                         std::string id = v.value("style", std::string());
                         for (const auto& [hid, label] : apply19::hairStyles()) if (apply19::lc(label) == apply19::lc(id)) id = hid;

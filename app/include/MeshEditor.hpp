@@ -131,6 +131,23 @@ public:
     // selection transform with soft falloff (head-local metres / scale about the selection centroid)
     int transformSelection(const std::vector<glm::vec3>& pos, const glm::vec3& translate, float scale, float softRadiusMm);
 
+    // named points of the face that can be moved by exact millimetres. A marker is one skin vertex; where it is comes from the
+    // sculpt layer, so undo, save and the brushes all agree with it.
+    struct Marker { std::string id, name; int v = -1; bool pinned = false; bool custom = false; };
+    std::vector<Marker> markers;
+    void buildMarkers(const std::vector<glm::vec3>& restPos);          // the standard set, from the landmarks
+    int markerIndex(const std::string& id) const;
+    int addMarker(int vertex, const std::string& name);                // returns the index
+    glm::vec3 markerOffsetMm(int i) const { return layer[size_t(markers[size_t(i)].v)] * 1000.0f; }
+    struct MarkerMove {
+        float reachMm = 25.0f;        // how far the surface follows
+        float smoothing = 0.3f;       // [0, 1] evens out the change
+        bool stabilise = true;        // the other markers hold their place
+        bool symmetry = true;
+    };
+    // the marker ends exactly at this offset from the unsculpted face; pinned markers stay put. Returns vertices moved
+    int moveMarker(const std::vector<glm::vec3>& pos, int i, const glm::vec3& offsetMm, const MarkerMove& o);
+
     // validation of the sculpted mesh against the same mesh without the layer
     MeshValidation validate(const std::vector<glm::vec3>& sculpted, const std::vector<glm::vec3>& unsculpted) const;
 
@@ -178,6 +195,7 @@ private:
     std::vector<int> grabMirror_;
     std::vector<glm::vec3> strokeN0_;              // per-triangle normals at stroke start (fold guard)
     std::vector<glm::vec3> restN_;                 // per-triangle normals of the unsculpted rest mesh (fold guard across strokes)
+    std::vector<float> surfaceDistance(const std::vector<glm::vec3>& pos, int from, float maxM) const;   // over the mesh, > maxM = unreached
     bool editable(uint32_t v) const;
     void addOffset(uint32_t v, const glm::vec3& d);
     void foldGuard(const std::vector<glm::vec3>& pos, const std::vector<uint32_t>& moved, const std::vector<glm::vec3>& before);

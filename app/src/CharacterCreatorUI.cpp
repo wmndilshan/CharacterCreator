@@ -14,6 +14,7 @@
 #include "cc/app/PipelineRunner.hpp"
 #include "cc/assets/AssetResolver.hpp"
 #include "cc/platform/Platform.hpp"
+#include "DetailOps.hpp"
 #include "cc/platform/ProjectPaths.hpp"
 #include "cc/rendering/RenderFeatures.hpp"
 
@@ -279,6 +280,8 @@ struct StudioSnapshot {
     EyeGradingParams eye;
     LipDentalParams lip;
     FBBrowParams brow;
+    FBLashParams lash;
+    SmileStyle smile;
     int lightPreset = 0;
     float keyAz = 0.0f, keyEl = 0.0f, keyI = 1.0f, fillI = 0.4f, rimI = 0.3f, amb = 0.1f, rigYaw = 0.0f;
     glm::vec3 keyTint{1.0f}, fillTint{1.0f};
@@ -342,6 +345,15 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
     }
     if (!feq(sa.teethSizePct, sb.teethSizePct) || !feq(sa.teethLengthPct, sb.teethLengthPct) || !feq(sa.teethArchWidthMm, sb.teethArchWidthMm) ||
         !feq(sa.teethUpperProtrusionMm, sb.teethUpperProtrusionMm) || !feq(sa.teethLowerProtrusionMm, sb.teethLowerProtrusionMm)) return false;
+    if (!feq(sa.teethWorn, sb.teethWorn) ||
+        !feq(sa.teethLowerShiftMm, sb.teethLowerShiftMm) ||
+        !feq(sa.teethGapMm, sb.teethGapMm) ||
+        !feq(sa.teethCrowding, sb.teethCrowding) ||
+        !feq(sa.teethCanineMm, sb.teethCanineMm) ||
+        !feq(sa.teethGumLineMm, sb.teethGumLineMm)) return false;
+    for (const auto& f : kSmileFields) if (!feq(a.smile.*(f.ptr), b.smile.*(f.ptr))) return false;
+    if (a.lash.enabled != b.lash.enabled || a.lash.style != b.lash.style || !veq(a.lash.dyeColor, b.lash.dyeColor)) return false;
+    for (const auto& f : kLashFields) if (!feq(a.lash.*(f.ptr), b.lash.*(f.ptr))) return false;
     // Phase 20 mesh sculpt layer: exact (a stroke is one undo step)
     if (sa.meshIdx != sb.meshIdx || sa.meshDelta.size() != sb.meshDelta.size() ||
         (!sa.meshDelta.empty() && std::memcmp(sa.meshDelta.data(), sb.meshDelta.data(), sa.meshDelta.size() * sizeof(glm::vec3)) != 0)) return false;
@@ -425,6 +437,8 @@ static StudioSnapshot captureSnapshot(const CharacterCreatorContext& ctx) {
     if (ctx.eye)  s.eye  = *ctx.eye;
     if (ctx.lipDental) s.lip = *ctx.lipDental;
     if (ctx.brow) s.brow = *ctx.brow;
+    if (ctx.lash) s.lash = *ctx.lash;
+    if (ctx.smile) s.smile = *ctx.smile;
     if (ctx.lightPresetIdx) s.lightPreset = *ctx.lightPresetIdx;
     if (ctx.keyAzDeg) s.keyAz = *ctx.keyAzDeg;
     if (ctx.keyElDeg) s.keyEl = *ctx.keyElDeg;
@@ -473,6 +487,8 @@ static void applySnapshot(const StudioSnapshot& s, CharacterCreatorContext& ctx,
     if (ctx.eye)  *ctx.eye  = s.eye;
     if (ctx.lipDental) *ctx.lipDental = s.lip;
     if (ctx.brow) *ctx.brow = s.brow;
+    if (ctx.lash) *ctx.lash = s.lash;
+    if (ctx.smile) *ctx.smile = s.smile;
     if (ctx.lightPresetIdx && *ctx.lightPresetIdx != s.lightPreset && act.applyLightingPreset) {
         act.applyLightingPreset(s.lightPreset);
     }
@@ -2205,6 +2221,9 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
 // ---------------------------------------------------------------------------
 // Zone 4: Right Modify Inspector (Sculpt, Skin, Eyes, Generalized Hair Designer, Pose)
 // ---------------------------------------------------------------------------
+namespace detail21 {   // detail_ui.inl
+static void drawLimbs(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, bool& anyCommit);
+}
 #include "body_creator_ui.inl"
 #include "tools_ui.inl"
 #include "pictograms.inl"
@@ -2216,6 +2235,7 @@ namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, Char
 #include "photo_workspace_ui.inl"
 #include "mesh_editor_ui.inl"
 #include "groom_ui.inl"
+#include "detail_ui.inl"
 #include "beard_ui.inl"
 #include "feature_editor_ui.inl"
 #include "navigation_ui.inl"
@@ -2752,9 +2772,13 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                     trackSlider("Limbal Ring", &eg.limbusDarkness, 0.0f, 2.0f, 1.22f, "%.2f", dummy);
                     trackSlider("Cornea Wetness", &eg.corneaWetness, 0.2f, 2.0f, 0.95f, "%.2f", dummy);
                     trackSlider("Sclera Brightness", &eg.scleraBrightness, 0.7f, 1.3f, 0.94f, "%.2f", dummy);
-                    trackSlider("Eyelash Darkness", &eg.lashDarkness, 0.3f, 1.5f, 1.0f, "%.2f", dummy);
+                    if (!ctx.lashReady) trackSlider("Eyelash Darkness", &eg.lashDarkness, 0.3f, 1.5f, 1.0f, "%.2f", dummy);
                 }
-                if (!searching) drawEyeGenControls(ctx, act, ui, anyCommit);
+                if (!searching) {
+                    detail21::drawEyeMotion(ctx, act, ui, anyCommit);
+                    detail21::drawLashes(ctx, act, ui, anyCommit);
+                    drawEyeGenControls(ctx, act, ui, anyCommit);
+                }
                 if (ctx.brow) {
                     auto& br = *ctx.brow;
                     studioSectionHeader("Eyebrow Groom", ctx.fontBold);
@@ -4744,6 +4768,8 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     if (!ui.meshEdit) drawClothToolsViewport(ctx, vm);
     drawViewportNav(ctx, act, ui, vm);
     if (ui.rightTab == 0 || ui.rightTab == 1) drawFeatureHandles(ctx, ui, vm);
+    detail21::drawMarkers(ctx, ui, vm);
+    detail21::drawRuler(ctx, ui, vm);
     drawPanelSplitters(ctx, ui, vm);
     drawWorkspaceStrip(ctx, act, ui, vm);
     drawAnimationDock(ctx, act, ui, vm);

@@ -180,6 +180,74 @@ void evalStudioApparel(vec3 rp, out float mask, out vec3 clothColor, out float c
     }
 }
 
+// ---- hands and feet: worked out per pixel from the finger bones in the rest pose, so it stays sharp on the coarse mesh ----
+uniform vec4 uDigit[80];        // 4 limbs x 5 digits x (knuckle, middle joint, end joint, tip); w = how tight the cord is
+uniform vec4 uLimbLook[4];      // joint creases, joint colour, cords, veins
+uniform vec4 uLimbSheen;
+uniform vec2 uLimbGate;         // hands lie beyond this |x|, feet below this y (rest pose)
+
+float lhash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float lnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(lhash(i), lhash(i + vec2(1, 0)), f.x), mix(lhash(i + vec2(0, 1)), lhash(i + vec2(1, 1)), f.x), f.y);
+}
+void limbDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float rough) {
+    bool hand = abs(p.x) > uLimbGate.x, foot = p.y < uLimbGate.y;
+    if (!hand && !foot) return;
+    int l = (foot ? 2 : 0) + (p.x < 0.0 ? 1 : 0);
+    vec4 look = l == 0 ? uLimbLook[0] : l == 1 ? uLimbLook[1] : l == 2 ? uLimbLook[2] : uLimbLook[3];
+    float sheen = l == 0 ? uLimbSheen.x : l == 1 ? uLimbSheen.y : 0.0;
+    float size = foot ? 0.62 : 1.0, best = 1e9, second = 1e9;
+    int b = 0;
+    for (int d = 0; d < 5; ++d) {   // the digit whose line is nearest
+        vec3 a = uDigit[(l * 5 + d) * 4].xyz, e = uDigit[(l * 5 + d) * 4 + 3].xyz, ax = normalize(e - a), r = p - a;
+        r -= ax * clamp(dot(r, ax), -0.075, 0.13);
+        float q = length(r.xz) + 0.25 * abs(r.y);
+        if (q < best) { second = best; best = q; b = d; } else second = min(second, q);
+    }
+    int o = (l * 5 + b) * 4;
+    vec3 q0 = uDigit[o].xyz, q1 = uDigit[o + 1].xyz, q2 = uDigit[o + 2].xyz, q3 = uDigit[o + 3].xyz;
+    float back = smoothstep(0.05, 0.6, Nr.y), t0 = dot(p - q0, normalize(q1 - q0)), len = length(q1 - q0);
+    bool onDigit = t0 > (foot ? 0.004 : 0.012);
+    vec3 ax = normalize(q3 - q0), side = normalize(cross(ax, vec3(0, 1, 0)));
+    float lat = dot(p - q0, side);
+    // creases and colour over the two finger joints
+    for (int j = 0; j < 2; ++j) {
+        vec3 q = j == 0 ? q1 : q2, dir = normalize(j == 0 ? q2 - q0 : q3 - q1);
+        float s = dot(p - q, dir) / size, w = dot(p - q, side) / size;
+        if (!onDigit || abs(s) > 0.014) continue;
+        float amp = j == 0 ? 1.0 : 0.65, wob = 0.0007 * (lnoise(vec2(w * 700.0, float(b * 7 + j))) - 0.5);
+        float c = 0.0, dc = 0.0;
+        for (int k = -1; k <= 1; ++k) {      // three short folds, bowed around the joint
+            float x = (s + wob - float(k) * 0.0021 - float(k) * 22.0 * w * w) / 0.00055, g = exp(-x * x) * (k == 0 ? 1.0 : 0.65);
+            c += g; dc += -2.0 * x * g;
+        }
+        float fold = amp * look.x * back * exp(-w * w / 0.000030);
+        float under = look.x * (1.0 - back) * exp(-(s * s) / 0.0000004) * 0.8;
+        albedo *= 1.0 - clamp(0.20 * fold * c + 0.16 * under, 0.0, 0.5);
+        bump -= dir * (0.16 * fold * dc);
+        float k2 = exp(-(s * s) / 0.000046) * back * amp;
+        albedo *= mix(vec3(1.0), vec3(0.90, 0.72, 0.70), look.y * k2);
+        rough *= 1.0 - 0.35 * sheen * k2;
+    }
+    if (!foot && b > 0) {                    // knuckles at the back of the hand
+        float k0 = exp(-(t0 * t0 + lat * lat) / 0.000075) * back;
+        albedo *= mix(vec3(1.0), vec3(0.91, 0.76, 0.74), look.y * k0);
+        rough *= 1.0 - 0.3 * sheen * k0;
+    }
+    if (back > 0.01 && t0 < 0.010) {         // cords and veins between wrist and knuckles
+        float reach = foot ? 0.085 : 0.070, fade = smoothstep(0.010, -0.004, t0) * smoothstep(-reach, -0.45 * reach, t0) * back;
+        float wd = foot ? 0.0022 : 0.0019, x = lat / wd, g = exp(-x * x) * uDigit[o].w * fade * (b == 0 ? 0.6 : 1.0) * smoothstep(0.0, 0.0022, second - best);   // fades where the next cord begins
+        bump -= side * (-2.0 * x * g) * 0.17;
+        albedo *= 1.0 + 0.05 * g;
+        vec2 vq = vec2(dot(p, ax), dot(p, side)) * (foot ? 62.0 : 72.0);
+        float n = lnoise(vq * vec2(0.55, 1.0) + 3.0 * lnoise(vq * 0.5 + 9.0) + float(l) * 17.0) - 0.5;
+        float vein = (1.0 - smoothstep(0.0, 0.055, abs(n))) * look.w * fade * smoothstep(0.0008, 0.003, second - best + 0.002);
+        albedo = mix(albedo, albedo * vec3(0.74, 0.86, 0.93), clamp(0.55 * vein, 0.0, 0.7));
+    }
+}
+
 void main() {
     vec3 N = normalize(vNrm);
     if (!gl_FrontFacing) N = -N;
@@ -290,6 +358,13 @@ void main() {
     float veinAmt = clamp(pg.b * uSkinCtrlC.w * veinDistal, 0.0, 0.55);
     albedo = mix(albedo, albedo * vec3(0.68, 0.80, 0.89), veinAmt);
 
+    float limbRough = 1.0;
+    {
+        vec3 bump = vec3(0.0);
+        limbDetail(vRestPos, Nr, bump, albedo, limbRough);
+        if (dot(bump, bump) > 1e-8) Nd = normalize(Nd + vec3(dot(vR0, bump), dot(vR1, bump), dot(vR2, bump)));
+    }
+
     // Melanocytic nevi (scattered discrete moles)
     float moleAmt = clamp((pf.a - 0.35) * 1.55 * uSkinCtrlC.z, 0.0, 0.85);
     albedo = mix(albedo, albedo * vec3(0.28, 0.19, 0.15), moleAmt);
@@ -357,7 +432,7 @@ void main() {
     // 5+6. Lighting: the face's studio model (face_pbr_fast evalLightStudio + fill/rim wrap + sheen + hemispheric ambient),
     // term for term, so equal albedo and normal shade identically on both sides of the neck seam.
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
-    float rScale = clamp(uSkinCtrlB.z * roughMod, 0.4, 1.8);
+    float rScale = clamp(uSkinCtrlB.z * roughMod * limbRough, 0.4, 1.8);
     float roughness = mix(clamp(0.60 * rScale, 0.25, 0.92), clothRough, clothMask);
     float ra = roughness * roughness;
     float a2 = ra * ra + leadrVar * (1.0 - clothMask);

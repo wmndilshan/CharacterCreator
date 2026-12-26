@@ -54,4 +54,26 @@ struct LipDentalParams {
     float gumPinkness = 1.0f;        // [0.5, 1.5]
 };
 
+// How this person smiles. Used by the smile and laugh previews and by "Use as expression"; saved with the character.
+struct SmileStyle {
+    float gumExposure = 0.0f;   // [-0.3, 1] upper lip lift: teeth, then gums
+    float width = 0.0f;         // [-0.5, 1]
+    float cornerLift = 0.0f;    // [-1, 1]
+    float lowerTeeth = 0.0f;    // [-0.2, 1] lower lip down
+    float asymmetry = 0.0f;     // [-1, 1] + = the character's left corner leads
+    float lipThinning = 0.0f;   // [0, 1] stretched lips get thinner
+    float cheekLift = 0.0f;     // [-0.5, 1]
+    float jawOpen = 0.0f;       // [-1, 1] less or more jaw than usual
+};
+struct SmileField { const char* id; const char* label; float lo, hi; float SmileStyle::*ptr; const char* help; };
+inline constexpr SmileField kSmileFields[] = {
+    {"gum_exposure", "Gum exposure", -0.3f, 1.0f, &SmileStyle::gumExposure, "How far the upper lip lifts: teeth first, then gums"},
+    {"width", "Smile width", -0.5f, 1.0f, &SmileStyle::width, "How far the corners go apart"},
+    {"corner_lift", "Corner lift", -1.0f, 1.0f, &SmileStyle::cornerLift, "How far the corners go up"},
+    {"lower_teeth", "Lower teeth", -0.2f, 1.0f, &SmileStyle::lowerTeeth, "How much of the lower teeth shows"},
+    {"asymmetry", "Asymmetry", -1.0f, 1.0f, &SmileStyle::asymmetry, "One corner leads: + the character's left"},
+    {"lip_thinning", "Lip thinning", 0.0f, 1.0f, &SmileStyle::lipThinning, "Lips get thinner as they stretch"},
+    {"cheek_lift", "Cheek lift", -0.5f, 1.0f, &SmileStyle::cheekLift, "How much the cheeks push up under the eyes"},
+    {"jaw_open", "Jaw", -1.0f, 1.0f, &SmileStyle::jawOpen, "Less or more open than usual"}};
+
 } // namespace fb

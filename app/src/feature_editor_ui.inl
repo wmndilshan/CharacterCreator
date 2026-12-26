@@ -29,7 +29,8 @@ static const std::vector<Feature>& features() {
 // viewport handle: a surface point (landmarks, or a special anchor) and up to three parameters along head-local X / Y / Z
 struct Handle {
     const char* label;
-    std::vector<int> lms;      // iBUG-68 landmarks averaged; -1 = top of the skull, -2 = ear region centroid
+    std::vector<int> lms;      // iBUG-68 landmarks averaged; -1 = top of the skull, -2 = ear region centroid,
+                               // -3 / -4 = edge of the upper / lower front teeth, -5 = tip of the upper canine
     int side;                  // 0 centre, +1 subject's left (+X), -1 right: X drags are mirrored so "outward" = +
     const char* fx; float gx;  // field driven by the X drag, gain (field units per mm)
     const char* fy; float gy;
@@ -68,7 +69,10 @@ static std::vector<Handle> handlesFor(const std::string& id) {
                               {"Temple", {0}, -1, "templeWidthMm", 1.0f, nullptr, 0, nullptr, 0}};
     if (id == "ears") return {{"Ear", {-2}, +1, "earProtrusionDeg", 3.0f, "earVerticalMm", 1.0f, "earTiltDeg", 2.5f},
                               {"Ear", {-2}, -1, "earProtrusionDeg", 3.0f, "earVerticalMm", 1.0f, "earTiltDeg", 2.5f}};
-    if (id == "teeth") return {{"Incisors", {62, 66}, 0, "teeth.archWidthMm", 1.0f, "teeth.lengthPct", -5.0f, "teeth.upperProtrusionMm", 1.0f}};
+    if (id == "teeth") return {{"Upper teeth", {-3}, 0, "teeth.archWidthMm", 1.0f, "teeth.lengthPct", -5.0f, "teeth.upperProtrusionMm", 1.0f},
+                               {"Lower teeth", {-4}, 0, "teeth.lowerShiftMm", 1.0f, "teeth.worn", -0.3f, "teeth.lowerProtrusionMm", 1.0f},
+                               {"Canine", {-5}, +1, nullptr, 0, "teeth.canineMm", -1.0f, nullptr, 0},
+                               {"Canine", {-5}, -1, nullptr, 0, "teeth.canineMm", -1.0f, nullptr, 0}};
     return {};
 }
 
@@ -109,6 +113,25 @@ static bool anchorPoint(CharacterCreatorContext& ctx, const Handle& h, glm::vec3
             if (me->regionName(me->regionOf(int(i))) == "Ear" && (ctx.meshData->restPositions[i].x > 0.0f) == (h.side > 0)) { c += P[i]; ++n; }
         if (!n) return false;
         out = c / float(n);
+        return true;
+    }
+    if (h.lms.size() == 1 && h.lms[0] <= -3) {   // the enamel is 32 equal shells: upper row first, from the character's right
+        const auto& ids = ctx.meshData->vertexSubunitIds;
+        if (ids.size() != P.size()) return false;
+        static std::vector<uint32_t> teeth;
+        static const void* owner = nullptr;
+        static size_t count = 0;
+        if (owner != ctx.meshData || count != P.size()) {
+            owner = ctx.meshData; count = P.size(); teeth.clear();
+            for (size_t i = 0; i < count; ++i) if (int(ids[i] + 0.5f) == 8) teeth.push_back(uint32_t(i));
+        }
+        if (teeth.empty() || teeth.size() % 32) return false;
+        const size_t per = teeth.size() / 32;
+        const bool up = h.lms[0] != -4;
+        const std::vector<size_t> which = h.lms[0] == -5 ? std::vector<size_t>{h.side > 0 ? size_t(10) : size_t(5)} : up ? std::vector<size_t>{7, 8} : std::vector<size_t>{23, 24};
+        glm::vec3 lo(1e9f), hi(-1e9f);
+        for (size_t t : which) for (size_t j = 0; j < per; ++j) { lo = glm::min(lo, P[teeth[t * per + j]]); hi = glm::max(hi, P[teeth[t * per + j]]); }
+        out = glm::vec3(0.5f * (lo.x + hi.x), up ? lo.y : hi.y, hi.z);
         return true;
     }
     glm::vec3 c(0.0f);
@@ -317,6 +340,7 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
         const float fw = std::floor((ImGui::GetContentRegionAvail().x - 6.0f) / 3.0f);
         ui20::segmented("##mFilt", &ui.morphFilterMode, kMFilt, 3, ui20::kDense, fw);
     }
+    if (id != "hair" && id != "teeth" && id != "brows") detail21::drawMarkerPanel(ctx, act, ui, anyCommit);
     // presets of this feature (rendered on this character)
     if (f.presetCat) {
         const float av = ImGui::GetContentRegionAvail().x, cw = std::floor((av - 5.0f) / 2.0f);
@@ -338,6 +362,7 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             }
         }
     }
+    if (id == "teeth") { detail21::previewButtons(ctx, ui); detail21::drawTeethChart(ctx, ui, anyCommit); }
     // manual shape parameters (shared table)
     gFilterMorphSliders = true;
     if (id != "hair" && id != "brows") {
@@ -367,7 +392,8 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
         }
         if (ui20::melaninPicker("Brow colour", &ctx.brow->eumelanin, &ctx.brow->pheomelanin, 12.0f, 6.0f)) ctx.dirtyBrows = true;
     }
-        if (id == "eyes" && ctx.eye) {
+    if (id == "eyes") { detail21::drawEyeMotion(ctx, act, ui, anyCommit); detail21::drawLashes(ctx, act, ui, anyCommit); }
+    if (id == "eyes" && ctx.eye) {
         ImGui::TextColored(kColTextDisabled, "Iris & sclera");
         EyeGradingParams& eg = *ctx.eye;
         ui20::colorProperty("Iris tint", &eg.irisTint.r);
@@ -393,9 +419,10 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             studioSlider("Whiteness", &ld.teethWhiteness, 0.6f, 1.5f, 1.02f, "%.2f", nullptr, ctx.fontMono);
             studioSlider("Enamel gloss", &ld.teethGloss, 0.3f, 2.0f, 1.05f, "%.2f", nullptr, ctx.fontMono);
             studioSlider("Gum colour", &ld.gumPinkness, 0.5f, 1.5f, 1.0f, "%.2f", nullptr, ctx.fontMono);
-            ImGui::TextColored(kColTextDisabled, "Tip: open the mouth (Facial > jaw) to see the teeth while editing.");
         }
     }
+    if (id == "mouth") detail21::previewButtons(ctx, ui);
+    if (id == "mouth" || id == "teeth") detail21::drawSmile(ctx, act, ui, anyCommit);
     if (id == "hair" && ctx.studio) { drawHairBuilder(ctx, anyCommit); drawFacialHair(ctx, anyCommit); }   // as in the Hair tab
     gFilterMorphSliders = false;
     ImGui::Spacing();
