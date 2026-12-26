@@ -47,6 +47,46 @@ clo3d::SkeletonPose relaxedPose() {
     return to;
 }
 
+// The part of a tucked top that a waistband covers: pressed to 3 mm from the body. covered (optional) marks the vertices
+// far enough under the band that no edge of the band can show them.
+void tuckUnder(std::vector<clo3d::Vec3>& P, const clo3d::outfit::InstancePart& top, const clo3d::outfit::InstancePart& band,
+               const clo3d::GarmentMesh& body, std::vector<uint8_t>* covered = nullptr) {
+    using V = clo3d::Vec3;
+    clo3d::GarmentMesh b = body;
+    b.computeNormals();
+    // upper edge of the band by direction round the body's axis
+    V c(0.0f);
+    float bandTop = -1e9f;
+    for (size_t v = band.vertexBegin; v < band.vertexEnd; ++v) bandTop = std::max(bandTop, P[v].y);
+    int n = 0;
+    for (size_t v = band.vertexBegin; v < band.vertexEnd; ++v) if (P[v].y > bandTop - 0.06f) { c += P[v]; ++n; }
+    c /= float(std::max(n, 1));
+    constexpr int N = 36;
+    float edge[N];
+    std::fill(edge, edge + N, -1e9f);
+    const auto sector = [&](const V& q) { return std::clamp(int((std::atan2(q.z - c.z, q.x - c.x) / 6.2831853f + 0.5f) * N), 0, N - 1); };
+    for (size_t v = band.vertexBegin; v < band.vertexEnd; ++v) if (P[v].y > bandTop - 0.06f) edge[sector(P[v])] = std::max(edge[sector(P[v])], P[v].y);
+    for (float& e : edge) if (e < -1e8f) e = bandTop - 0.01f;
+    for (size_t v = top.vertexBegin; v < top.vertexEnd; ++v) {
+        if (std::abs(P[v].x - c.x) > 0.28f) continue;                       // a sleeve beside the hip
+        const float under = edge[sector(P[v])] - P[v].y;
+        if (under < -0.035f) continue;                                      // from a little above the edge: no fold crosses it
+        size_t best = 0;
+        float d2 = 1e9f;
+        for (size_t k = 0; k < b.vertices.size(); ++k) {
+            const V d = P[v] - b.vertices[k];
+            const float q = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (q < d2) { d2 = q; best = k; }
+        }
+        const V& bn = b.normals[best];
+        const V d = P[v] - b.vertices[best];
+        const float off = d.x * bn.x + d.y * bn.y + d.z * bn.z;
+        const float w = std::clamp((under + 0.035f) / 0.028f, 0.0f, 1.0f);
+        if (off > 0.003f && d2 < 0.0036f) P[v] -= bn * ((off - 0.003f) * w);
+        if (covered && under > 0.012f) (*covered)[v] = 1;
+    }
+}
+
 bool isLoose(const std::string& kind) { return kind != "briefs" && kind != "boxer_briefs"; }
 
 void populatePartDetailsAndStrain(EngineGarmentPart& gp, const clo3d::SewnGarment& ps,
@@ -190,7 +230,7 @@ struct BinR {
     }
 };
 constexpr uint32_t kFitCacheMagic = 0x43464746;   // 'FGFC'
-constexpr uint32_t kFitCacheVersion = 4;
+constexpr uint32_t kFitCacheVersion = 8;      // raise it when a garment is cut or fitted differently: the key holds only its parameters
 
 std::string cacheKey(const std::string& buildKey, const float* betas, const float* regionMm, const std::string& quality) {
     std::string k = buildKey + "|" + quality + "|";
@@ -1098,6 +1138,15 @@ bool GarmentEngine::requestFit(const std::string& reason, const std::string& qua
             for (size_t v = 0; v < posed.vertices.size(); ++v) { res.body[v * 3] = posed.vertices[v].x; res.body[v * 3 + 1] = posed.vertices[v].y; res.body[v * 3 + 2] = posed.vertices[v].z; }
             res.fitBody.resize(fitBody.vertices.size() * 3);
             for (size_t v = 0; v < fitBody.vertices.size(); ++v) { res.fitBody[v * 3] = fitBody.vertices[v].x; res.fitBody[v * 3 + 1] = fitBody.vertices[v].y; res.fitBody[v * 3 + 2] = fitBody.vertices[v].z; }
+            // a tucked hem lies flat against the body wherever a waistband covers it
+            std::vector<clo3d::Vec3> shown = P, shownFit = fitPos;
+            std::vector<uint8_t> covered(P.size(), 0);
+            for (const auto& tee : built.parts)
+                for (const auto& band : built.parts)
+                    if (tee.tucked && band.waistband) {
+                        tuckUnder(shown, tee, band, posed, &covered);
+                        tuckUnder(shownFit, tee, band, fitBody);
+                    }
             json garmentsJ = json::array();
             for (const auto& part : built.parts) {
                 const doc::GarmentInstance* inst = doc::findInstance(docCopy, part.instanceId);
@@ -1145,18 +1194,21 @@ bool GarmentEngine::requestFit(const std::string& reason, const std::string& qua
                     } else {
                         gp.name = part.name;
                         gp.layer = part.layer;
+                        // worn inside the bottoms, whatever its place in the list: the display keeps higher layers outside lower ones
+                        if (part.tucked) for (const auto& q : built.parts) if (q.waistband) gp.layer = std::min(gp.layer, q.layer - 1);
                     }
                     gp.simVertexBegin = v0;
                     gp.simVertexEnd = v1;
                     gp.pos.reserve((v1 - v0) * 3);
                     for (size_t v = v0; v < v1; ++v) {
-                        gp.pos.insert(gp.pos.end(), {P[v].x, P[v].y, P[v].z});
-                        gp.fitPos.insert(gp.fitPos.end(), {fitPos[v].x, fitPos[v].y, fitPos[v].z});
+                        gp.pos.insert(gp.pos.end(), {shown[v].x, shown[v].y, shown[v].z});
+                        gp.fitPos.insert(gp.fitPos.end(), {shownFit[v].x, shownFit[v].y, shownFit[v].z});
                         gp.uv.insert(gp.uv.end(), {sewn.flatMesh.vertices[v].x, sewn.flatMesh.vertices[v].y});
                         gp.panel.push_back(v < sewn.vertexPanel.size() ? int(sewn.vertexPanel[v]) - int(part.panelBegin) : 0);
                     }
                     for (size_t t = part.triangleBegin; t < part.triangleEnd; ++t) {
                         const uint32_t ia = sewn.flatMesh.indices[t * 3], ib = sewn.flatMesh.indices[t * 3 + 1], ic = sewn.flatMesh.indices[t * 3 + 2];
+                        if (covered[ia] && covered[ib] && covered[ic]) continue;   // never seen, and the moving cloth would show through the band
                         if (ia >= v0 && ia < v1 && ib >= v0 && ib < v1 && ic >= v0 && ic < v1) {
                             gp.idx.push_back(ia - uint32_t(v0));
                             gp.idx.push_back(ib - uint32_t(v0));

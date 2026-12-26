@@ -1,6 +1,7 @@
 #pragma once
 // Garments sized and arranged for a measured avatar. Each factory returns a SewnGarment ready for
 // GarmentSimulation::setupSewn plus the fitting settings it needs (e.g. the skirt's elastic waistband).
+#include <functional>
 #include "../avatar/BodyLandmarks.h"
 #include "../avatar/MotionController.h"
 #include "GarmentDetails.h"
@@ -90,10 +91,12 @@ public:
     // torso; each sleeve panel is wrapped on a cylinder around its upper arm (cap top over the shoulder, underarm seam
     // under the arm), radius max(armRadius + 2.5 cm, sleeve width / 2 pi).
     static AvatarGarment setInSleeveTee(const BodyLandmarks& L, const std::array<Vec3, kSmplJointCount>& poseJoints,
-                                        float spacing = 0.025f, float chestEase = 0.12f) {
+                                        float spacing = 0.025f, float chestEase = 0.12f,
+                                        const std::function<void(SetInSleeveTeeParameters&)>& style = {}) {
         AvatarGarment g;
-        const SetInSleeveTeeParameters p = SetInSleeveTeeParameters::fromBody(
+        SetInSleeveTeeParameters p = SetInSleeveTeeParameters::fromBody(
             L.neckBaseY, L.leftShoulder.x, L.leftShoulder.y, L.upperArmRadius, L.chestCircumference, L.hipHalfWidth, L.leftHip.y, chestEase);
+        if (style) style(p);
         g.pattern = SetInSleeveTeePatternGenerator::generate(p);
         float capHeight = 0.0f;
         for (const auto& e : g.pattern.panels[2].semanticEdges)

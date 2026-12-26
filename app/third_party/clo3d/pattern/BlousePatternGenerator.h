@@ -83,6 +83,37 @@ public:
         return g;
     }
 
+    enum CollarIds : uint64_t { kCollarBack = 9, kCollarFrontLeft, kCollarFrontRight, kCollarNeck = 611, kCollarTop, kCollarEndA, kCollarEndB };
+    static std::shared_ptr<Curve2D> edgeCurve(const Garment& g, size_t panel, uint64_t edge) {
+        for (const auto& e : g.panels[panel].semanticEdges) if (e.id.value == edge) return e.curve;
+        return nullptr;
+    }
+    // Collar band in three pieces on the neckline, open at centre front (CharacterCreator; the school frock's construction).
+    // Pattern x runs along the neckline, y up from the seam; the front corners slope outwards into points.
+    static void addCollar(Garment& g, const BlouseParameters& p, float h) {
+        auto line = [](Vec2 a, Vec2 c) { return std::make_shared<LineSegment2D>(a, c); };
+        const float lf = neckHalf(p, 1.0f).length(), lb = edgeCurve(g, 2, kNeck)->length(), tip = 0.35f * h;
+        auto band = [&](uint64_t id, const char* name, float x0, float x1, float t0, float t1) {
+            Panel c; c.id = PanelId{id}; c.name = name;
+            c.semanticEdges = {Edge{EdgeId{kCollarNeck}, "Collar Neck", EdgeType::NECKLINE, line(Vec2(x0, 0.0f), Vec2(x1, 0.0f))},
+                               Edge{EdgeId{kCollarEndB}, "Collar End", EdgeType::GENERIC, line(Vec2(x1, 0.0f), Vec2(t1, h))},
+                               Edge{EdgeId{kCollarTop}, "Collar Edge", EdgeType::HEM, line(Vec2(t1, h), Vec2(t0, h))},
+                               Edge{EdgeId{kCollarEndA}, "Collar End", EdgeType::GENERIC, line(Vec2(t0, h), Vec2(x0, 0.0f))}};
+            c.updateBoundaryFromEdges();
+            g.panels.push_back(c);
+        };
+        band(kCollarBack, "Collar Back", -0.5f * lb, 0.5f * lb, -0.5f * lb, 0.5f * lb);
+        band(kCollarFrontLeft, "Collar Front Left", 0.0f, lf, -tip, lf);
+        band(kCollarFrontRight, "Collar Front Right", -lf, 0.0f, -lf, tip);
+        uint64_t id = g.seams.size() + 1;
+        auto seam = [&](uint64_t pa, uint64_t ea, uint64_t pb, uint64_t eb) { g.seams.push_back(Seam{SeamId{id++}, PanelId{pa}, EdgeId{ea}, PanelId{pb}, EdgeId{eb}}); };
+        seam(kBack, kNeck, kCollarBack, kCollarNeck);
+        seam(kFrontLeft, kFrontNeck, kCollarFrontLeft, kCollarNeck);
+        seam(kFrontRight, kFrontNeck, kCollarFrontRight, kCollarNeck);
+        seam(kCollarBack, kCollarEndB, kCollarFrontLeft, kCollarEndB);
+        seam(kCollarBack, kCollarEndA, kCollarFrontRight, kCollarEndA);
+    }
+
     static constexpr size_t kFrontOpeningSeam = 10;   // index of the front-opening seam in Garment::seams
 
     // Front neckline half from the neck point (side * neckHalfWidth, neckBaseY) to centre front: the first half of the

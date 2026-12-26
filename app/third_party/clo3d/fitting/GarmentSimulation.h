@@ -321,6 +321,8 @@ public:
         if (fs.bindBandAtStart) { bindBand(fitBand_); fitBand_.clear(); }
         buildTethers();
         fitGravity_ = solver_.gravity;
+        addBasting();
+        hang(true);
         fitStep_ = 0;
         fitMilliseconds_ = 0.0;
         fitting_ = true;
@@ -347,6 +349,8 @@ public:
             solver_.gravity = fitGravity_ * gravityRamp;
             for (size_t k = 0; k < solver_.sewingConstraints.size(); ++k)
                 solver_.sewingConstraints[k].restDistance = seamInitialGap_[k] * (1.0f - progress);
+            for (size_t k = bastingBegin_; k < solver_.sewingConstraints.size(); ++k)
+                solver_.sewingConstraints[k].restDistance = std::max(solver_.sewingConstraints[k].restDistance, garment_.bastingGap);
             bandTargets_ = fitBand_;
             bandPull_ = fs.bandStrength * progress;
             lastDt_ = fs.dt;
@@ -358,6 +362,7 @@ public:
             // Seams closed, gravity still off: bind band edges (elastic waistbands) to the body where they lie, so
             // the garment cannot slide down when gravity is applied.
             if (fitStep_ == std::max(fs.seamClosingSteps, 1)) { bindBand(fitBand_); bandTargets_.clear(); fitBand_.clear(); }
+            if (fitStep_ == fs.seamClosingSteps + fs.gravityRampSteps) { cutBasting(); hang(false); }
             if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps) {
                 for (auto& v : solver_.velocities) v *= 0.96f;
             }
@@ -376,7 +381,9 @@ public:
                 p98Speed = spds[k98];
             }
             r.maxSpeed = speed;
-            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps &&
+            // a front that was just cut free needs time to hang before the fit may count as settled
+            const int hangSteps = garment_.basting.empty() ? 0 : 90;
+            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps + hangSteps &&
                 maxSeamGap() < fs.convergedSeamGap && p98Speed < fs.convergedSpeed) {
                 r.converged = true;
                 more = false;
@@ -392,6 +399,8 @@ public:
         FitReport r = fitReport_;
         if (!collider_) return r;
         fitting_ = false;
+        cutBasting();   // only if fitting stopped early
+        hang(false);
         solver_.gravity = fitGravity_;
         bandTargets_.clear();
         bindBand(fitBand_);   // only if fitting stopped before the seams closed
@@ -529,6 +538,7 @@ private:
         clothFollow_.clear();
         collision_ = ClothTriangleCollision();
         seamInitialGap_.clear();
+        bastingBegin_ = SIZE_MAX;
         bandTargets_.clear();
         garment_ = SewnGarment();
         projectionCache_ = {};
@@ -1090,6 +1100,35 @@ private:
         return resolved;
     }
 
+    // Tacking thread (SewnGarment::basting): temporary sewing constraints behind the real ones, so cutting is a resize.
+    // Garments already fitted in an earlier stage are left alone.
+    void addBasting() {
+        cutBasting();
+        if (!sewn_ || garment_.basting.empty()) return;
+        bastingBegin_ = solver_.sewingConstraints.size();
+        for (const SewingPair& p : garment_.basting) {
+            if (p.a < garment_.settled.size() && garment_.settled[p.a]) continue;
+            solver_.addSewingConstraint(p.a, p.b);
+            seamInitialGap_.push_back(solver_.sewingConstraints.back().restDistance);
+        }
+    }
+    // Holds SewnGarment::hangers exactly where they lie. Vertices already held are skipped.
+    void hang(bool settledOnly) {
+        std::vector<uint32_t> v;
+        for (uint32_t h : garment_.hangers) if (!settledOnly || (h < garment_.settled.size() && garment_.settled[h])) v.push_back(h);
+        const bool framed = framedBand_;
+        framedBand_ = true;
+        if (!v.empty()) bindBand(v);
+        framedBand_ = framed;
+    }
+    void cutBasting() {
+        if (bastingBegin_ == SIZE_MAX) return;
+        solver_.sewingConstraints.resize(bastingBegin_);
+        seamInitialGap_.resize(bastingBegin_);
+        solver_.resetWarmStart();
+        bastingBegin_ = SIZE_MAX;
+    }
+
     void seamGapStats(float& mx, float& mean) const {
         mx = 0.0f; mean = 0.0f;
         for (const auto& c : solver_.sewingConstraints) {
@@ -1125,6 +1164,7 @@ private:
     GarmentMesh renderMesh_;
     std::vector<Attachment> attachments_;
     std::vector<float> seamInitialGap_;
+    size_t bastingBegin_ = SIZE_MAX;
     std::vector<uint32_t> bandTargets_;
     float bandPull_ = 0.0f;
     float bandMaxOffset_ = 0.03f;

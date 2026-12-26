@@ -222,6 +222,17 @@ vec3 evalWeaveAlbedo(vec3 albedo, vec2 uvM, out float hgt, out float detailMask)
     }
 }
 
+#ifdef FABRIC_SPECIAL
+// one thread system of a flannel plaid: broad band of the cloth colour, broad band of the second one, thin lines in both
+vec3 plaidThread(float t, vec3 a, vec3 b) {
+    float f = fract(t);
+    vec3 c = mix(b, a, aaBand(f, 0.0, 0.40));
+    c = mix(c, b, 0.85 * (aaBand(f, 0.07, 0.10) + aaBand(f, 0.30, 0.33)));
+    c = mix(c, a, 0.85 * (aaBand(f, 0.53, 0.56) + aaBand(f, 0.84, 0.87)));
+    return mix(c, vec3(0.62, 0.58, 0.60), 0.75 * aaBand(f, 0.192, 0.208) + 0.55 * aaBand(f, 0.692, 0.708));
+}
+#endif
+
 void main() {
     vec3 V = normalize(vToCam);
     vec3 geomN = normalize(vNrm);
@@ -262,6 +273,11 @@ void main() {
             vec2 g = pr / max(uPatternScaleM, 0.004);
             g.x += 0.5 * mod(floor(g.y), 2.0);
             albedo = mix(albedo, srgbToLinear(uPatternColor), 1.0 - aaStep(0.24, length(fract(g) - 0.5)));
+        } else if (uClothPattern == 5 && uSareeMode == 0) { // plaid: dyed threads both ways, crossing in a 2/2 twill
+            vec2 g = pr / max(uPatternScaleM, 0.004);
+            vec3 other = srgbToLinear(uPatternColor), warp = plaidThread(g.x, albedo, other), weft = plaidThread(g.y, albedo, other);
+            float tw = (pr.x + pr.y) / 0.0016, near = 1.0 - smoothstep(0.25, 0.7, fwidth(tw));
+            albedo = mix(warp, weft, mix(0.5, smoothstep(0.35, 0.65, abs(fract(tw) * 2.0 - 1.0)), near));
 #endif
         } else if (uClothPattern == 3 && uSareeMode == 0) { // marled heather
             float h = valueNoise(vUv * (120.0 / max(uPatternScaleM * 40.0, 0.3)));
