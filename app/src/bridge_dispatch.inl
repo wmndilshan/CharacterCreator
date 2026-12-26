@@ -212,6 +212,7 @@
         why = nlohmann::json::array();
         if (replayPc < replay.size() || !replayDrag.empty() || !replayTyping.empty() || replayReleasePending) why.push_back("ui_events_pending");
         if (gFBH && gFBH->busy()) why.push_back("hair_generating");
+        if (gFBH && istate.showHair && gFBH->hairSettling()) why.push_back("hair_settling");   // at most 6 s after the last move
         if (dirtyGeometry) why.push_back("geometry_evaluation_pending");
         if (!bridgeCtxQueue.empty()) why.push_back("commands_pending");
         return why.empty();
@@ -698,7 +699,7 @@
                         return mp; }()}, {"mesh_brushes", {"grab", "draw", "inflate", "smooth", "flatten", "pinch"}},
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
                     {"ops", [] {
-                        std::vector<std::string> n = {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
+                        std::vector<std::string> n = {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "hair.physics", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
                              "body.preset", "body.shape", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
@@ -830,9 +831,26 @@
                         res["before"] = {{"bald", before}}; res["after"] = {{"bald", !istate.showHair}};
                     } else if (op == "hair.wind") {
                         if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
-                        ctx.studio->physicsOn = v.value("on", true);
-                        ctx.studio->simParams.windSpeed = float(std::clamp(num("speed", ctx.studio->physicsOn ? 3.0 : 0.0), 0.0, 8.0));
+                        // the wind only: with it off the hair still moves with the head (hair.physics {on} switches that)
+                        const bool on = v.value("on", true);
+                        ctx.studio->simParams.windSpeed = on ? float(std::clamp(num("speed", 3.0), 0.0, 8.0)) : 0.0f;
+                        if (v.contains("direction_deg")) fb::hairphys::setWindAngle(*ctx.studio, float(num("direction_deg", 90.0)));
+                        if (on) ctx.studio->physicsOn = true;
+                        ctx.studio->wakeHair();
                         res["physics"] = ctx.studio->physicsOn; res["wind_speed"] = ctx.studio->simParams.windSpeed;
+                    } else if (op == "hair.physics") {
+                        // {on, preset, hold, swing, weight, bend, together, friction, air, wind:{speed, direction_deg, gusts,
+                        // turbulence}, push:[x,y,z] m/s}; with no arguments it only reads
+                        if (!ctx.studio) { bad("UNAVAILABLE", "hair studio not active"); return; }
+                        glm::vec3 push(0.0f);
+                        if (v.contains("push")) {
+                            const auto& q = v["push"];
+                            if (!q.is_array() || q.size() != 3 || !q[0].is_number() || !q[1].is_number() || !q[2].is_number()) { bad("INVALID_PARAMS", "push is [x, y, z] in m/s"); return; }
+                            for (int k = 0; k < 3; ++k) push[k] = std::clamp(q[size_t(k)].get<float>(), -5.0f, 5.0f);
+                        }
+                        if (const std::string e = fb::hairphys::applyJson(*ctx.studio, v); !e.empty()) { bad("OUT_OF_RANGE", e); return; }
+                        if (glm::length(push) > 0.0f) ctx.studio->pushHair(push);
+                        res["after"] = fb::hairphys::toJson(*ctx.studio);
                     } else if (op == "face.expression") {
                         const std::string name = v.value("name", std::string());
                         int idx = -1;

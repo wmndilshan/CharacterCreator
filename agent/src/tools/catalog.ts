@@ -626,7 +626,29 @@ const hairTools: ToolDef[] = [
     name: "hair.set_wind", risk: "edit", scopes: ["Hair"],
     description: "Live wind on the hair simulation (speed 0..8 m/s).",
     schema: z.object({ on: z.boolean(), strength: z.number().min(0).max(8).optional() }),
-    run: (a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "hair.wind", { on: a.on, speed: a.strength }); return ok(`wind ${r.physics ? `on ${r.wind_speed} m/s` : "off"}`, ctx, "command"); }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "hair.wind", { on: a.on, speed: a.strength }); return ok(`wind ${r.wind_speed > 0 ? `on ${r.wind_speed} m/s` : "off"}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "hair.set_physics", risk: "edit", scopes: ["Hair"],
+    description: "How the hair moves with the head and body. preset natural | silky | bouncy | wet | gel sets everything; single values change one thing: " +
+      "hold 0..3 (back to the combed shape; gel high), swing 0.2..2.5 (how far and long it moves), weight 0..2.5 (1 as combed, more = heavy or wet), " +
+      "bend 0..1.5 (keep curls), together 0..1 (locks move as one), friction 0..0.8 (grip on skin), air 0..6 (air drag). on false = rigid hair. " +
+      "wind {speed 0..12 m/s, direction_deg: 90 to the character's left, -90 right, 0 from behind, 180 into the face, gusts 0..1, turbulence 0..1}. " +
+      "push [x,y,z] m/s gives the hair one shove to show the motion. Verified by the values read back.",
+    schema: z.object({
+      on: z.boolean().optional(),
+      preset: z.enum(["natural", "silky", "bouncy", "wet", "gel"]).optional(),
+      hold: z.number().min(0).max(3).optional(), swing: z.number().min(0.2).max(2.5).optional(),
+      weight: z.number().min(0).max(2.5).optional(), bend: z.number().min(0).max(1.5).optional(),
+      together: z.number().min(0).max(1).optional(), friction: z.number().min(0).max(0.8).optional(), air: z.number().min(0).max(6).optional(),
+      wind: z.object({ speed: z.number().min(0).max(12).optional(), direction_deg: z.number().min(-180).max(180).optional(),
+                       gusts: z.number().min(0).max(1).optional(), turbulence: z.number().min(0).max(1).optional() }).optional(),
+      push: z.array(z.number().min(-5).max(5)).length(3).optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "hair.physics", a as Record<string, unknown>);
+      return ok(`hair physics ${r.after.on ? r.after.preset : "off"}, wind ${r.after.wind.speed} m/s`, ctx, "command", { data: r.after });
+    }),
   }),
   defineTool({
     name: "hair.inspect", risk: "read", scopes: ["Hair"],

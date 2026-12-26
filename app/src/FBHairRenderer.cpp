@@ -146,7 +146,7 @@ void FBHairRenderer::cacheUniformLocations() {
         dst.uHeadCtrW = L(sp, "uHeadCtrW"); dst.uVolOutward = L(sp, "uVolOutward");
         dst.uVolScale = L(sp, "uVolScale"); dst.uVolOff = L(sp, "uVolOff");
         dst.uSdfSpan = L(sp, "uSdfSpan"); dst.uSdfBias = L(sp, "uSdfBias");
-        dst.uBodyTopY = L(sp, "uBodyTopY"); dst.uBodyCapCount = L(sp, "uBodyCapCount"); dst.uClampCounts = L(sp, "uClampCounts");
+        dst.uBodyTopY = L(sp, "uBodyTopY"); dst.uBodyCapCount = L(sp, "uBodyCapCount"); dst.uSpineTop = L(sp, "uSpineTop"); dst.uSpineUp = L(sp, "uSpineUp"); dst.uClampCounts = L(sp, "uClampCounts");
         dst.uBodyCapA = L(sp, "uBodyCapA"); dst.uBodyCapB = L(sp, "uBodyCapB");
         dst.uWidthScale = L(sp, "uWidthScale"); dst.uRawWidthScale = L(sp, "uRawWidthScale"); dst.uMinPx = L(sp, "uMinPx");
         dst.uGuides = L(sp, "uGuides"); dst.uHeadSdfVol = L(sp, "uHeadSdfVol");
@@ -256,19 +256,26 @@ bool FBHairRenderer::init(const std::string& shaderDir, std::string& err) {
     return true;
 }
 
+void FBHairRenderer::setBody(const std::vector<fbh::Capsule>& body) {
+    bodyCapCount_ = std::min<int>(int(body.size()), 5);
+    float top = -1e9f;
+    for (int i = 0; i < bodyCapCount_; ++i) {
+        glm::vec3 ab = body[i].b - body[i].a;
+        float invAb2 = 1.0f / std::max(1e-8f, glm::dot(ab, ab));
+        bodyCapA_[i] = glm::vec4(body[i].a, body[i].r);
+        bodyCapB_[i] = glm::vec4(body[i].b, invAb2);
+        if (i > 0) top = std::max(top, std::max(body[i].a.y, body[i].b.y) + body[i].r + 0.012f);   // a shoulder that came up
+    }
+    bodyTopY_ = std::max(restBodyTopY_, top);
+}
+
 void FBHairRenderer::uploadHeadSDF(const fbh::HeadModel& head) {
     if (!headSdfTex_ || head.unionVolRgba8.empty()) return;
     headUnionMin_ = head.unionMin;
     headUnionMax_ = head.unionMax;
     headUnionInvExt_ = 1.0f / glm::max(headUnionMax_ - headUnionMin_, glm::vec3(1e-4f));
-    bodyTopY_ = head.meshBottomY + 0.055f;
-    bodyCapCount_ = std::min<int>(int(head.body.size()), 5);
-    for (int i = 0; i < bodyCapCount_; ++i) {
-        glm::vec3 ab = head.body[i].b - head.body[i].a;
-        float invAb2 = 1.0f / std::max(1e-8f, glm::dot(ab, ab));
-        bodyCapA_[i] = glm::vec4(head.body[i].a, head.body[i].r);
-        bodyCapB_[i] = glm::vec4(head.body[i].b, invAb2);
-    }
+    restBodyTopY_ = head.meshBottomY + 0.055f;
+    setBody(head.body);
     const int N = fbh::HeadModel::kUnionVolN;
     glBindTexture(GL_TEXTURE_3D, headSdfTex_);
     glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, N, N, N, 0, GL_RGBA, GL_UNSIGNED_BYTE, head.unionVolRgba8.data());
@@ -1484,6 +1491,8 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     glUniform1f(sL.uSdfBias, fbh::HeadModel::kSdfTexBias);
     glUniform1f(sL.uBodyTopY, bodyTopY_);
     glUniform1i(sL.uBodyCapCount, bodyCapCount_);
+    if (sL.uSpineTop >= 0) glUniform4fv(sL.uSpineTop, 1, &spineTop_[0]);
+    if (sL.uSpineUp >= 0) glUniform3fv(sL.uSpineUp, 1, &spineUp_[0]);
     if (sL.uClampCounts >= 0) glUniform4i(sL.uClampCounts, 2, 3, 4, 5);
     if (bodyCapCount_ > 0) {
         if (sL.uBodyCapA >= 0) glUniform4fv(sL.uBodyCapA, bodyCapCount_, &bodyCapA_[0].x);

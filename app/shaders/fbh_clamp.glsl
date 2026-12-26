@@ -25,6 +25,22 @@ float fbhCapsMin(vec3 q) {
     return best;
 }
 
+uniform vec4 uSpineTop;   // head space; w = 1: the guides lie on the real posed body and its clothes (TorsoSurface.hpp)
+uniform vec3 uSpineUp;
+// The strands around a guide spread over the surface it lies on and not into it: nodeClr is how far the guide is above it.
+bool fbhOnSurface(inout vec3 qh, vec3 Pg, float nodeClr) {
+    if (uSpineTop.w < 0.5) return false;
+    vec3 gh = (uHeadInvModel * vec4(Pg, 1.0)).xyz, a = gh - uSpineTop.xyz;
+    float y = dot(a, uSpineUp);
+    if (y > 0.0) return false;
+    vec3 n = a - uSpineUp * y;
+    n /= max(length(n), 1e-5);
+    float over = dot(qh - gh, n) + max(nodeClr, 0.0) - 0.0018;
+    if (over >= 0.0) return false;
+    qh -= n * over;
+    return true;
+}
+
 bool fbhUnionClamp(inout vec3 qh, vec3 Pg) {
     const float margin = 0.0018;
     bool moved = false;

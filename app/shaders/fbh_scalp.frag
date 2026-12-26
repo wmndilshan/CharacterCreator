@@ -50,8 +50,9 @@ void main() {
 
     // irregular hairline (single-octave fast value noise + fine hash). P10 X87: interior skips noise completely.
     float dens = edgeAux, sd = vHl.x;
-    if (vHl.x - 1.16 * uHlJitter <= uHlInner) {
-        sd = vHl.x + uHlJitter * ((vnoise(vObj * 125.0) - 0.5) * 1.65 + (h31(floor(vObj * 340.0)) - 0.5) * 0.45);
+    if (vHl.x <= uHlInner) {
+        // the irregularity fades out toward the full base: it met it in a step, a hard scalloped edge behind the first hairs
+        sd = vHl.x + uHlJitter * (1.0 - smoothstep(0.5 * (uHlOuter + uHlInner), uHlInner, vHl.x)) * ((vnoise(vObj * 125.0) - 0.5) * 1.65 + (h31(floor(vObj * 340.0)) - 0.5) * 0.45);
         dens = min(edgeAux, smoothstep(uHlOuter, uHlInner, sd));
         if (dens <= 1e-5) { FragColor = vec4(0.0); return; }
         dens = dens * sqrt(dens);
@@ -90,7 +91,7 @@ void main() {
             if (trans < 0.02) break;
         }
         a = (1.0 - trans) * smoothstep(uHlOuter - 0.0030, uHlOuter + 0.0010, sd);
-        a = max(a, mix(0.18, 0.72, dens) * dens * dens);
+        a = max(a, mix(0.18, 1.0, dens) * dens * dens);
     }
     a *= edgeAux;
     if (a < 0.004) { FragColor = vec4(0.0); return; }

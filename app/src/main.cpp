@@ -18,6 +18,7 @@
 #include "FBBeardRenderer.hpp"
 #include "HairRenderer.hpp"
 #include "FBHairStudio.hpp"
+#include "HairPhysics.hpp"
 #include "StillView.hpp"
 #include "GazeTarget.hpp"
 #include "LivePose.hpp"
@@ -4301,6 +4302,12 @@ int main(int argc, char** argv) {
             if (gFBH) {
                 gFBH->anim.externalDriven = true;
                 gFBH->anim.external = gBody->headWorld();
+                const glm::mat4 torso = gBody->torsoWorld();
+                gFBH->setTorso(&torso);
+                if (changed && gFBH->wantsTorsoSurface()) {
+                    CC_PERF_SCOPE("body.sync.hair_surface");
+                    gBody->torsoSurface(gFBH->torsoSkin(), gFBH->torsoCloth());
+                }
             } else {
                 gResearch.headModel = gBody->headWorld();
             }
@@ -4308,7 +4315,7 @@ int main(int argc, char** argv) {
             gBody->restoreNeckBase(meshData);
             meshData.recomputeNormalsAndSyncGPUVertices();
             gpuMesh.updateDynamicVertices(meshData);
-            if (gFBH) gFBH->anim.externalDriven = false;
+            if (gFBH) { gFBH->anim.externalDriven = false; gFBH->setTorso(nullptr); }
             else gResearch.headModel = glm::mat4(1.0f);
         }
         if (changed || on != bodyWasOn) ++gSceneSerial;

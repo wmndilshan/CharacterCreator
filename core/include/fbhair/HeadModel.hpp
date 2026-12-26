@@ -410,7 +410,9 @@ public:
     }
 
     // Fast O(1) trilinear union SDF (built from exact multi-res head+ear SDF + body capsules, ~3.5ms for 1400 guides!)
-    float sdf(const glm::vec3& p, glm::vec3& grad) const {
+    // posed (optional): the shoulders and torso where they are now, in head space. A nodding head leaves the torso where
+    // it is; without this the hair lay on a torso that tilted with the head.
+    float sdf(const glm::vec3& p, glm::vec3& grad, const std::vector<Capsule>* posed = nullptr, float posedTop = 1e9f) const {
         if (!unionVol.empty()) {
             glm::vec3 ext = unionMax - unionMin;
             glm::vec3 f = (p - unionMin) / ext * float(kUnionVolN - 1);
@@ -429,6 +431,8 @@ public:
                 glm::vec4 v = glm::mix(glm::mix(c00, c10, t.y), glm::mix(c01, c11, t.y), t.z);
                 float gl = glm::length(glm::vec3(v));
                 grad = gl > 1e-6f ? glm::vec3(v) / gl : glm::vec3(0, 1, 0);
+                // (nothing of the body reaches higher than posedTop: most hair is nowhere near it)
+                if (posed && p.y - posedTop < v.w) for (const auto& c : *posed) { glm::vec3 n; float d = c.dist(p, n); if (d < v.w) { v.w = d; grad = n; } }
                 return v.w;
             }
         }
@@ -436,7 +440,7 @@ public:
         // Evaluate ONLY the 5 analytic body capsules in O(1) (~20 flops) instead of expensive BVH queries!
         float best = 1e9f;
         glm::vec3 bestG(0.0f, 1.0f, 0.0f);
-        for (const auto& c : body) {
+        for (const auto& c : posed ? *posed : body) {
             glm::vec3 n;
             float d = c.dist(p, n);
             if (d < best) { best = d; bestG = n; }

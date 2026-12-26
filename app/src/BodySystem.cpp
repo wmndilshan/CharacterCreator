@@ -653,6 +653,30 @@ static std::vector<float> skinUnderCloth(const std::vector<BodyGarment>& garment
     return m;
 }
 
+void BodySystem::torsoSurface(std::vector<glm::vec3>& skin, std::vector<glm::vec3>& cloth) const {
+    skin.clear();
+    cloth.clear();
+    if (!ready_ || posed_.pos.size() != size_t(kV) * 3) return;
+    auto at = [&](uint32_t v) { return glm::vec3(posed_.pos[size_t(v) * 3], posed_.pos[size_t(v) * 3 + 1], posed_.pos[size_t(v) * 3 + 2]) - headAlign_; };
+    auto trunk = [&](uint32_t v) {   // spine, collar bones, neck: the arms (from joint 16) and the head stay out
+        const float* w = &smpl_.weights[size_t(v) * kJ];
+        return w[3] + w[6] + w[9] + w[12] + w[13] + w[14] > 0.6f;
+    };
+    for (size_t t = 0; t + 2 < smpl_.faces.size(); t += 3) {
+        const uint32_t a = smpl_.faces[t], b = smpl_.faces[t + 1], c = smpl_.faces[t + 2];
+        if (!trunk(a) || !trunk(b) || !trunk(c)) continue;
+        const glm::vec3 A = at(a), B = at(b), C = at(c);
+        for (const glm::vec3& p : {A, B, C, 0.5f * (A + B), 0.5f * (B + C), 0.5f * (C + A), (A + B + C) / 3.0f}) skin.push_back(p);
+    }
+    for (const BodyGarment& g : garments_) {
+        if (!g.visible || g.procedural) continue;
+        cloth.insert(cloth.end(), g.pos.begin(), g.pos.end());
+        for (size_t t = 0; t + 2 < g.idx.size(); t += 3)
+            if (g.idx[t] < g.pos.size() && g.idx[t + 1] < g.pos.size() && g.idx[t + 2] < g.pos.size())
+                cloth.push_back((g.pos[g.idx[t]] + g.pos[g.idx[t + 1]] + g.pos[g.idx[t + 2]]) / 3.0f);
+    }
+}
+
 void BodySystem::rebuildBodyCollider() {
     clo3d::GarmentMesh mesh;
     mesh.vertices.resize(size_t(kV));
@@ -1003,6 +1027,9 @@ void BodySystem::poseNow() {
     glm::mat4 A15(posed_.G[15]);
     A15[3] = glm::vec4(tj[15] + rootOffset_, 1.0f);
     headWorld_ = glm::translate(glm::mat4(1.0f), -headAlign_) * A15 * glm::translate(glm::mat4(1.0f), headAlign_);
+    glm::mat4 A9(posed_.G[9]);   // upper chest
+    A9[3] = glm::vec4(tj[9] + rootOffset_, 1.0f);
+    torsoWorld_ = glm::translate(glm::mat4(1.0f), -headAlign_) * A9 * glm::translate(glm::mat4(1.0f), headAlign_);
     if (bodyCollider_ && bodyCollider_->valid()) {
         std::vector<clo3d::Vec3> wv(size_t(kV), clo3d::Vec3(0.0f));
         for (int v = 0; v < kV; ++v) {
