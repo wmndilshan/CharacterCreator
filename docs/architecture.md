@@ -39,7 +39,8 @@ The editor finds the repository root by walking up from its own binary (any buil
 `FB_ASSET_ROOT`, `--assets`; see [windows/ASSETS.md](windows/ASSETS.md)). It writes to `artifacts/` (outputs) and
 `cache/` (previews, SDFs), and both are git-ignored. OS-specific code lives only in `cc::platform`
 (`app/src/platform/{windows,posix}`); see [architecture/overview.md](architecture/overview.md) and
-[architecture/module_boundaries.md](architecture/module_boundaries.md).
+[architecture/module_boundaries.md](architecture/module_boundaries.md). The panels for eyes, lashes, teeth, hands, feet and
+fabric: [architecture/detail_tools.md](architecture/detail_tools.md).
 
 ## Automation bridge
 

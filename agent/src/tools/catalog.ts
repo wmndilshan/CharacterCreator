@@ -92,12 +92,12 @@ const studioTools: ToolDef[] = [
   defineTool({
     name: "studio.catalog", risk: "read", scopes: ["*"],
     description: "Everything the editor can apply, with valid names and ranges: hair styles and hair fields, face morphs (sculpt + nose), expressions, visemes, body presets/poses/motions/measurements, accessories, lighting, quality tiers.",
-    schema: z.object({ section: z.enum(["all", "hair", "face", "body", "render"]).default("all") }),
+    schema: z.object({ section: z.enum(["all", "hair", "face", "body", "render", "detail"]).default("all").describe("detail: eyelashes, smile, hands, feet, nails and fabric: ids, ranges, presets") }),
     run: (a, ctx) => guard(ctx, async () => {
       const c = await ctx.studio.call("cmd.catalog");
       const pick: Record<string, any> = {
         hair: { hair_styles: c.hair_styles, hair_fields: c.hair_fields }, face: { morphs: c.morphs, expressions: c.expressions, visemes: c.visemes },
-        body: c.body, render: { lighting: c.lighting, quality: c.quality }
+        body: c.body, render: { lighting: c.lighting, quality: c.quality }, detail: c.detail
       };
       return ok("catalog read", ctx, "read", { data: a.section === "all" ? { ...pick, ops: c.ops } : pick[a.section] });
     }),
@@ -1469,6 +1469,7 @@ const groomPos = z.object({
   point: z.array(z.number()).optional().describe("[x, y, z] head space, metres"),
   screen: z.array(z.number()).optional().describe("[u, v] viewport 0..1, top-left origin"),
 });
+const rgb = z.array(z.number().min(0).max(1)).min(3).max(3).describe("[r, g, b], 0 to 1");
 const groomDesc = z.string().min(1).max(64).optional().describe("description name (default: the active one)");
 async function groomCall(ctx: ToolContext, op: string, args: Record<string, unknown>) {
   const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
@@ -1529,9 +1530,9 @@ export const groomTools: ToolDef[] = [
   }),
   defineTool({
     name: "groom.guides", risk: "edit", scopes: ["Hair"],
-    description: "Edit guide curves of a description. auto (pattern scalp_grid | brows | lashes from face landmarks; replaces by default), add (one guide at a position), add_row (count guides between from and to), delete, set_length (length_cm or scale), normalize, rebuild (cv_count), mirror (from left|right), sculpt (brush comb|length|cut|smooth|puff at center; comb uses direction + distance_cm), move_cv (id, cv, to [x,y,z] | delta_cm [dx,dy,dz]), list. Flows: down, back, forward, left, right, up, out, radial, lateral.",
+    description: "Edit guide curves of a description. auto (pattern scalp_grid | brows | lashes from face landmarks; replaces by default), add (one guide at a position), add_row (count guides between from and to), delete, set_length (length_cm or scale), normalize, rebuild (cv_count), mirror (from left|right), sculpt (brush comb|length|cut|smooth|puff|grab|part|pinch|scissors at center; comb and grab use direction + distance_cm; part opens a parting, pinch gathers a lock, scissors cut where the brush touches), pin (ids | center + radius_cm | all, on true/false: brushes leave pinned guides alone), move_cv (id, cv, to [x,y,z] | delta_cm [dx,dy,dz]), list. Flows: down, back, forward, left, right, up, out, radial, lateral.",
     schema: z.object({
-      action: z.enum(["auto", "add", "add_row", "delete", "set_length", "normalize", "rebuild", "mirror", "sculpt", "move_cv", "list"]),
+      action: z.enum(["auto", "add", "add_row", "delete", "set_length", "normalize", "rebuild", "mirror", "sculpt", "pin", "move_cv", "list"]),
       description: groomDesc,
       pattern: z.enum(["scalp_grid", "brows", "lashes"]).optional(),
       replace: z.boolean().optional(),
@@ -1552,7 +1553,9 @@ export const groomTools: ToolDef[] = [
       id: z.number().int().optional(),
       cv: z.number().int().optional(),
       delta_cm: z.array(z.number()).optional(),
-      brush: z.enum(["comb", "length", "cut", "smooth", "puff"]).optional(),
+      brush: z.enum(["comb", "length", "cut", "smooth", "puff", "grab", "part", "pinch", "scissors"]).optional(),
+      on: z.boolean().optional().describe("pin: true pins, false frees"),
+      all: z.boolean().optional().describe("pin: every guide"),
       radius_cm: z.number().min(0.2).max(30).optional(),
       strength: z.number().min(0).max(1).optional(),
       direction: z.enum(["down", "back", "forward", "left", "right", "up", "out", "radial", "lateral"]).optional(),
@@ -1605,6 +1608,20 @@ export const groomTools: ToolDef[] = [
       const { map, action, ...rest } = a as any;
       const r = await groomCall(ctx, `groom.${map}.${action}`, rest);
       return ok(`${map} ${action}${r.vertices !== undefined ? ` (${r.vertices} vertices)` : ""}`, ctx, "command", { data: { ...r, ...(await groomSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "groom.tint", risk: "edit", scopes: ["Hair"],
+    description: "Dye part of the groom (streaks, tips of a fringe, an accent colour): paint a colour on the scalp at center with radius_cm; every hair rooted there takes it. erase takes the dye off there, clear takes all of it off. The natural colour outside is unchanged.",
+    schema: z.object({
+      action: z.enum(["paint", "clear"]), description: groomDesc,
+      center: groomPos.optional(), color: rgb.optional(), amount: z.number().min(0).max(1).optional(), radius_cm: z.number().min(0.1).max(30).optional(),
+      strength: z.number().min(0).max(1).optional(), erase: z.boolean().optional(), symmetry: z.boolean().optional(),
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const { action, ...rest } = a as any;
+      const r = await groomCall(ctx, `groom.tint.${action}`, action === "clear" ? { description: a.description } : rest);
+      return ok(`hair tint ${action}${r.vertices !== undefined ? ` (${r.vertices} vertices)` : ""}`, ctx, "command", { data: r });
     }),
   }),
   defineTool({
@@ -1895,5 +1912,103 @@ const appearanceTools: ToolDef[] = [
   }),
 ];
 
-export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...appearanceTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...groomTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
+// Detail tools (app/src/DetailOps.cpp): the same typed commands as the Eyes, Feature, Pose, Wardrobe and marker panels.
+const nums = z.record(z.string(), z.number());
+const limbSide = z.enum(["left", "right", "both"]).default("both").describe("the character's own left / right");
+const digit = z.object({ curl: z.number().min(-0.25).max(1).optional(), spread: z.number().min(-15).max(25).optional().describe("degrees"),
+  bend: z.array(z.number().min(-60).max(90)).min(3).max(3).optional().describe("extra degrees at [knuckle, middle joint, end joint]") });
+const detail = (ctx: ToolContext, op: string, a: object) => apply(ctx, op, Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)));
+const limbArgs = {
+  side: limbSide, pose: z.string().max(40).optional(), amount: z.number().min(0).max(1).optional().describe("how far towards the pose, default 1"),
+  shape: nums.optional(), reset: z.enum(["shape", "pose", "all"]).optional(), copy_from: z.enum(["left", "right"]).optional().describe("copy shape and pose of this side to the other"),
+  save_pose: z.string().max(40).optional().describe("keep the resulting pose under this name"), delete_pose: z.string().max(40).optional(),
+};
+export const detailTools: ToolDef[] = [
+  defineTool({
+    name: "face.eye_motion", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Live eyes: off, idle (small jumps, short looks away, blinks) or pointer (follow the mouse). A live view, not part of the saved pose; for a fixed gaze use face.control (eye.look.side, eye.look.up).",
+    schema: z.object({ mode: z.enum(["off", "idle", "pointer"]), blinks: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(`eye motion ${a.mode}`, ctx, "command", { data: await detail(ctx, "face.eye_motion", a) })),
+  }),
+  defineTool({
+    name: "face.eyelashes", risk: "edit", scopes: ["Character"],
+    description: "Eyelashes as single hairs. style: none, natural, short_fine, sparse, ... (studio.catalog section=detail). values: upper_length_mm 2..16, lower_length_mm 0..10, thickness 0.4..2.5, curl, sweep, flare, clumping, melanin, redness, dye 0..1, density 0.3..2, roughness 0.1..1. dye_color colours them.",
+    schema: z.object({ style: z.string().max(40).optional(), values: nums.optional(), dye_color: rgb.optional(), enabled: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok("eyelashes set", ctx, "command", { data: await detail(ctx, "face.lashes", a) })),
+  }),
+  defineTool({
+    name: "face.smile_style", risk: "edit", scopes: ["Character", "Animation"],
+    description: "How this person smiles, and mouth previews. values (studio.catalog section=detail: smile_fields) set the style. preview inspect | smile | laugh only shows it (inspect parts the lips so the teeth can be seen; none ends it); apply smile | laugh puts it into the saved pose. Tooth shape itself: character.set_morph teeth.* (lengthPct, worn, gapMm, crowding, canineMm, gumLineMm, lowerShiftMm, archWidthMm ...).",
+    schema: z.object({ values: nums.optional(), preview: z.enum(["none", "inspect", "smile", "laugh"]).optional(), inspect_jaw_deg: z.number().min(4).max(24).optional(),
+      apply: z.enum(["smile", "laugh"]).optional(), amount: z.number().min(0).max(1.2).optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(a.apply ? `${a.apply} applied to the pose` : a.preview ? `mouth preview: ${a.preview}` : "smile style set", ctx, "command", { data: await detail(ctx, "face.smile", a) })),
+  }),
+  defineTool({
+    name: "face.list_markers", risk: "read", scopes: ["Character"],
+    description: "Named points on the face (nose tip, cheekbones, chin, lips, ...) with their offset in millimetres and whether they are pinned.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { const r = await detail(ctx, "face.markers", { action: "list" }); return ok(`${r.markers?.length ?? 0} markers`, ctx, "read", { data: r }); }),
+  }),
+  defineTool({
+    name: "face.edit_marker", risk: "edit", scopes: ["Character"],
+    description: "Local face sculpting in exact millimetres. move a marker to offset_mm (from the original face) or by_mm (from now); [x, y, z]: x to the character's left, y up, z out of the face. reach_mm is how far the change spreads, stabilise keeps the neighbouring markers in place, symmetric does both sides. pin / unpin, restore one or restore_all (also removes brush sculpting), add at a mesh vertex, remove.",
+    schema: z.object({ action: z.enum(["move", "restore", "restore_all", "pin", "unpin", "add", "remove"]), marker: z.string().max(64).optional().describe("marker id from face.list_markers"),
+      offset_mm: z.array(z.number().min(-30).max(30)).min(3).max(3).optional(), by_mm: z.array(z.number().min(-30).max(30)).min(3).max(3).optional(),
+      reach_mm: z.number().min(4).max(80).optional(), smoothing: z.number().min(0).max(1).optional(), stabilise: z.boolean().optional(), symmetric: z.boolean().optional(),
+      vertex: z.number().int().min(0).optional(), name: z.string().max(40).optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(`marker ${a.action} ${a.marker ?? a.name ?? ""}`.trim(), ctx, "command", { data: await detail(ctx, "face.markers", a) })),
+  }),
+  defineTool({
+    name: "body.hands", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Hands: pose (flat, relaxed, open, fist, point, thumbs_up, peace, ok, pinch, grip, claw, rock, or a saved one), single fingers, and shape values (size_pct, palm_width_pct, finger_length_pct, finger_width_pct, tip_taper, knuckle_mm, joint_mm, knuckle_crease, tendons, veins, ...; ranges in studio.catalog section=detail).",
+    schema: z.object({ ...limbArgs, fingers: z.object({ all: digit.optional(), thumb: digit.optional(), index: digit.optional(), middle: digit.optional(), ring: digit.optional(), little: digit.optional() }).optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(`hands (${a.side}) ${a.pose ?? "edited"}`, ctx, "command", { data: await detail(ctx, "body.hand", a) })),
+  }),
+  defineTool({
+    name: "body.feet", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Feet: pose (flat, relaxed, curled, lifted, spread, forefoot, or a saved one), single toes, and shape values (size_pct, width_pct, toe_length_pct, big_toe_pct, arch_mm, instep_mm, heel_mm, ankle_mm, tendons, veins, ...; ranges in studio.catalog section=detail). Shoes hide them and hold the toes flat: take them off first (wardrobe.wear).",
+    schema: z.object({ ...limbArgs, toes: z.object({ all: digit.optional(), big: digit.optional(), second: digit.optional(), third: digit.optional(), fourth: digit.optional(), little: digit.optional() }).optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(`feet (${a.side}) ${a.pose ?? "edited"}`, ctx, "command", { data: await detail(ctx, "body.foot", a) })),
+  }),
+  defineTool({
+    name: "body.nails", risk: "edit", scopes: ["Character"],
+    description: "Finger and toe nails: shape, values (length_mm 0..25, width_pct, curve, polish, gloss, tip_white 0..1), polish color.",
+    schema: z.object({ which: z.enum(["fingers", "toes", "both"]).default("fingers"), shape: z.string().max(24).optional(), values: nums.optional(), color: rgb.optional(), enabled: z.boolean().optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(`nails (${a.which}) set`, ctx, "command", { data: await detail(ctx, "body.nails", a) })),
+  }),
+  defineTool({
+    name: "render.focus_limb", risk: "read", scopes: ["*"],
+    description: "Move the camera close to a hand or a foot, for example before a capture.",
+    schema: z.object({ part: z.enum(["left_hand", "right_hand", "left_foot", "right_foot"]) }),
+    run: (a, ctx) => guard(ctx, async () => { await detail(ctx, "body.limb_focus", a); return ok(`camera on the ${a.part.replace("_", " ")}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "garment.fabric_state", risk: "read", scopes: ["Wardrobe"],
+    description: "Fabric of the worn garments: names, regions (whole and pattern pieces), and the look of each.",
+    schema: z.object({ garment: z.string().max(80).optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok("fabrics read", ctx, "read", { data: await detail(ctx, "fabric.state", a) })),
+  }),
+  defineTool({
+    name: "garment.set_fabric_look", risk: "edit", scopes: ["Wardrobe"],
+    description: "Look of a worn garment's cloth, for the whole garment or one region (pattern piece). preset: cotton, denim, jersey, wool, satin, silk, chiffon, velvet, corduroy, leather, net, lame. values: opacity, roughness, metalness, sheen, grain_deg, thread_mm, contrast, relief, pattern_scale_cm, pattern_angle_deg. weave and print by name (studio.catalog section=detail). color is the dye. Changes the look only; how the cloth hangs is garment physics.",
+    schema: z.object({ garment: z.string().max(80).optional().describe("garment name; may be left out when only one is worn"), region: z.string().max(80).optional().describe("whole (default) or a region from garment.fabric_state"),
+      preset: z.string().max(24).optional(), values: nums.optional(), weave: z.string().max(24).optional(), print: z.string().max(24).optional(), color: rgb.optional(), print_color: rgb.optional(),
+      reset: z.boolean().optional(), reset_all: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await detail(ctx, "fabric.set", a); return ok(`${r.garment} (${r.region}): fabric set`, ctx, "command", { data: r }); }),
+  }),
+  defineTool({
+    name: "render.height_ruler", risk: "read", scopes: ["*"],
+    description: "Show or hide the height ruler (centimetres) beside the body; returns the body height.",
+    schema: z.object({ on: z.boolean() }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await detail(ctx, "view.ruler", a); return ok(`ruler ${a.on ? "on" : "off"}, height ${Number(r.height_cm ?? 0).toFixed(1)} cm`, ctx, "command", { data: r }); }),
+  }),
+  defineTool({
+    name: "studio.detail_state", risk: "read", scopes: ["*"],
+    description: "Current eyelashes, smile style, eye motion, hands, feet, nails and their measures in centimetres.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => ok("detail state read", ctx, "read", { data: await detail(ctx, "detail.state", {}) })),
+  }),
+];
+
+export const ALL_TOOLS: ToolDef[] = [...studioTools, ...photoTools, ...appearanceTools, ...characterTools, ...bodyTools, ...motionTools, ...hairTools, ...groomTools, ...detailTools, ...wardrobeTools, ...garmentTools, ...partTools, ...animationTools, ...renderTools, ...projectTools, ...visionTools];
 export const toolByName = (n: string) => ALL_TOOLS.find((t) => t.name === n);

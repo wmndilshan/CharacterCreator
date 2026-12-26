@@ -87,11 +87,11 @@ export function toolsForScope(all: ToolDef[], scope: string): ToolDef[] {
 // the meta-tools tools.list_groups / tools.load_groups (handled by the graph, so they never touch the editor).
 export const TOOL_GROUPS: Record<string, string> = {
   core: "editor state and catalog of valid names/ranges, undo/redo, wait, capture, camera view, save",
-  character: "head/face morphs, facial expression presets, FACS action units, gaze, visemes, face close-up",
-  body: "body shape presets and sliders, pose presets, ZD-ECN motion library, generalized Motion Graph state machine, transitions, parameters, upper-body layers, live motion adjustments, joint rotation, IK hand/foot drag",
+  character: "head/face morphs, facial expression presets, FACS action units, gaze, live eye motion, eyelashes, teeth and smile style, face markers in millimetres, visemes, face close-up",
+  body: "body shape presets and sliders, pose presets, ZD-ECN motion library, generalized Motion Graph state machine, transitions, parameters, upper-body layers, live motion adjustments, joint rotation, IK hand/foot drag, hand and finger poses, feet and toes, nails",
   hair: "hairstyle selection, hair colour/pigment, groom shape (length, curl, hairline), wind",
-  groom: "manual XGen-style guide grooming: descriptions (head hair, eyebrows, eyelashes), guide curves (place, auto, sculpt, length, mirror), clump/noise/cut/curl/frizz modifiers, root volume, hairline softness, density mask and region (parting) painting, width ramp, start from built-in hairstyles, strand shading (specular, roughness, self-shadow), point budget, per-strand expressions (rand, lerp, noise, smoothstep, root_u/root_v, region_id; checked with groom.expression), total strand count, clumps from guides, generate, save/load",
-  garment: "clothing design with the clo3d garment engine: add garments (parametric styles or 2D patterns), style parameters, fabrics and colours, layers, pattern edits, sew/fit/simulate, fit report",
+  groom: "manual XGen-style guide grooming: descriptions (head hair, eyebrows, eyelashes), guide curves (place, auto, sculpt, length, mirror), clump/noise/cut/curl/frizz modifiers, root volume, hairline softness, density mask and region (parting) painting, colour tint, pinned guides, width ramp, start from built-in hairstyles, strand shading (specular, roughness, self-shadow), point budget, per-strand expressions (rand, lerp, noise, smoothstep, root_u/root_v, region_id; checked with groom.expression), total strand count, clumps from guides, generate, save/load",
+  garment: "clothing design with the clo3d garment engine: add garments (parametric styles or 2D patterns), style parameters, fabrics (weave, print, dye, per region) and colours, layers, pattern edits, sew/fit/simulate, fit report",
   wardrobe: "procedural accessories (glasses, earrings, belt, necklace, shoes), secondary cloth motion",
   animation: "timeline range, keyframes, interpolation, playback, sampling, NLA clips, motion graph baking",
   render: "camera orbit, lighting presets, render quality, turntable",
@@ -120,11 +120,11 @@ export function routeGroups(text: string): string[] {
   const g = new Set<string>();
   const has = (...w: string[]) => w.some((x) => t.includes(x));
   if (has("hair", "curl", "groom", "ponytail", "braid", "bob", "fringe", "hairline")) g.add("hair");
-  if (has("groom", "guide", "xgen", "eyelash", "lash", "eyebrow", "brows", "clump", "parting", "strand", "density mask", "modifier", "frizz", "realistic hair", "hair render", "shading", "point budget", "rand(", "groom expression", "strand expression", "randomi", "per strand", "per-strand")) g.add("groom");
-  if (has("smile", "face", "expression", "eyelid", "lid", "brow", "gaze", "look", "jaw", "nose", "lip", "mouth", "eye", "facs", "viseme", "realistic", "character")) g.add("character");
+  if (has("groom", "guide", "xgen", "eyelash", "lash", "eyebrow", "brows", "clump", "parting", "strand", "density mask", "modifier", "frizz", "realistic hair", "hair render", "shading", "point budget", "rand(", "groom expression", "strand expression", "randomi", "tint", "streak", "accent colour", "accent color", "per strand", "per-strand")) g.add("groom");
+  if (has("smile", "face", "expression", "eyelid", "lid", "brow", "gaze", "look", "jaw", "nose", "lip", "mouth", "eye", "facs", "viseme", "realistic", "character", "lash", "teeth", "tooth", "gum", "laugh", "blink", "cheek", "chin", "marker", "millimet")) g.add("character");
   if (has("body", "shoulder", "waist", "hip", "height", "pose", "hand", "arm", "leg", "walk", "squat", "turn", "head",
-    "motion", "dance", "graph", "state", "transition", "blend", "speed", "faster", "slower", "mirror", "energy", "stabilize", "moonwalk", "mandiya", "spin", "jump", "wave", "choreograph", "sequence")) g.add("body");
-  if (has("blouse", "jeans", "skirt", "shirt", "outfit", "garment", "cloth", "wear", "dress", "fabric", "fit", "trouser", "pants", "tee", "sleeve", "hem", "pattern", "sew", "seam")) g.add("garment");
+    "motion", "dance", "graph", "state", "transition", "blend", "speed", "faster", "slower", "mirror", "energy", "stabilize", "moonwalk", "mandiya", "spin", "jump", "wave", "choreograph", "sequence", "finger", "thumb", "fist", "foot", "feet", "toe", "nail", "knuckle", "tendon", "vein")) g.add("body");
+  if (has("blouse", "jeans", "skirt", "shirt", "outfit", "garment", "cloth", "wear", "dress", "fabric", "fit", "trouser", "pants", "tee", "sleeve", "hem", "pattern", "sew", "seam", "denim", "satin", "velvet", "weave", "dye")) g.add("garment");
   if (has("glasses", "earring", "belt", "necklace", "shoe", "accessor", "wind")) g.add("wardrobe");
   if (has("animat", "keyframe", "second", "timeline", "clip", "frame")) { g.add("animation"); g.add("body"); }
   if (has("render", "portrait", "view", "camera", "light", "turntable", "front", "three-quarter", "3/4")) g.add("render");
