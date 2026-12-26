@@ -769,7 +769,7 @@ public:
             }
             float wmul = 0.75f + 0.5f * hash11(seedKey ^ 0x51u);
             if (it.vel) wmul *= 0.45f;
-            else if (grp[it.src] == 0) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), edgeShort());   // fine hair at the edge
+            else if (grp[it.src] == 0) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), std::max(edgeShort(), sweptEdge()));   // fine hair at the edge
             else if (grp[it.src] == 1) wmul *= 0.95f + 0.55f * (1.0f - S.bangsWispy);
             out.strandWidth.push_back(G.fiberWidthMm * 1e-3f * wmul * std::min(widthComp, 2.6f));
             // pigment: per-strand variation, highlights assigned per clump so streaks follow locks
@@ -1255,6 +1255,8 @@ private:
         if (S.flow == FlowMode::Radial) return 1.0f;
         return 1.0f - glm::smoothstep(7.0f, 14.0f, std::max(S.lengthSideCm, 0.7f * S.lengthTopCm));
     }
+    // hair combed back shows its whole front edge at any length: fine hairs, not all parallel (a comb's teeth otherwise)
+    float sweptEdge() const { return S.flow == FlowMode::SweptBack ? 0.85f : 0.0f; }
     // Geometric curl model (Andre-style types). Waves are planar sines; curls are helices whose
     // pitch follows from radius and shrinkage: P = 2 pi r s / sqrt(1 - s^2), so the fibre length per
     // unit of hanging length is exactly 1/s (no hidden extra length, no chord "bristles").
@@ -1305,7 +1307,11 @@ private:
             glm::vec3 haloC = H.C + glm::vec3(0.0f, -0.018f, -0.022f);
             v = safeNorm(n * 0.65f + safeNorm(p - haloC) * 0.55f);
         } else if (S.flow == FlowMode::SweptBack) {
-            v = back + down * (0.32f + 0.55f * (1.0f - top));
+            // combed back: over the forehead edge straight up and back (the downward pull there cancelled the backward one
+            // on the steep skin and left the strands running sideways along the hairline), then down past the crown
+            const float front = glm::smoothstep(H.C.z - 0.010f, H.C.z + 0.055f, p.z) * glm::smoothstep(H.C.y - 0.005f, H.C.y + 0.045f, p.y);
+            const float rear = glm::smoothstep(H.C.z + 0.010f, H.C.z - 0.060f, p.z);
+            v = back + down * (0.32f + 0.55f * (1.0f - top) + 0.75f * rear) * (1.0f - front) + glm::vec3(0, 0.55f, 0) * front;
         } else if (S.part == PartType::None) {
             glm::vec3 crown = H.C + glm::vec3(0.0f, 0.075f, -0.055f);
             v = safeNorm(p - crown) * (0.35f + 1.15f * top) + down;
@@ -1332,6 +1338,12 @@ private:
               + fromCrown * (1.0f - partZone) * (0.28f + 0.85f * top) * (1.0f - 0.55f * rearCenterFill)
               + back * (0.35f * top * partZone + 0.95f * templeLat)
               + glm::vec3(sx * 0.55f, 0.42f, -1.15f) * frontEdge;
+            // hair worn over the ears falls down past the temple: swept back there it ran above the ear and hung behind it
+            // as a wide wing with the bare ear in front
+            if (!coversEarsOff_) {
+                const float lat = glm::smoothstep(rx * 0.35f, rx * 0.75f, std::abs(p.x - H.C.x)) * partZone;
+                v = glm::mix(v, down + back * 0.22f + glm::vec3(sx * 0.35f * top, 0, 0), lat);
+            }
         }
         glm::vec3 t = safeNorm(projT(v, n), safeNorm(projT(down, n), glm::vec3(0, 0, -1)));
         if (grp < 2 && ph()) {
@@ -1393,6 +1405,13 @@ private:
         glm::vec3 dir;
         if (S.flow == FlowMode::Radial && grp == 0) dir = safeNorm(f.n + vnoise3(f.p * 60.0f) * 0.6f);
         else dir = safeNorm(flowDir(f.p, f.n, grp) * (1.0f - 0.55f * lift) + f.n * (0.12f + 0.55f * lift));
+        if (S.flow == FlowMode::SweptBack && grp == 0) {
+            const float e = 1.0f - glm::smoothstep(0.002f, 0.026f, f.scalpDist);
+            if (e > 0.0f) {
+                const float turn = e * ((hash11(key ^ 0x91u) + hash11(key ^ 0x92u) - 1.0f) * 0.75f + (vnoise(f.p * 160.0f) - 0.5f) * 1.1f);
+                dir = safeNorm(dir * std::cos(turn) + glm::cross(f.n, dir) * std::sin(turn));
+            }
+        }
         float bend = S.stiffnessCm * 0.01f * (1.0f + 0.4f * (hash11(key ^ 0x3u) - 0.5f));
         float ds = (L > 0.12f) ? 0.004f : 0.0025f;
         if (L < 0.04f) ds = 0.0015f;
@@ -1414,7 +1433,6 @@ private:
             ampK = glm::mix(1.0f, glm::clamp(L / std::max(1e-4f, 1.5f * cm.period), 0.15f, 1.0f), glm::clamp(S.shortCurlDamping, 0.0f, 1.0f));
         }
         float yCut = H.chinY + S.cutHeightCm * 0.01f + (hash11(key ^ 0x4u) - 0.5f) * 0.006f;
-        float hairlineY = H.C.y + 0.06f;
         float phBare = 0.0f;                             // how far it ran across skin the photos show bare
         float phLand = -1.0f;                            // and how far out it came to rest on the shoulder
         float phEntry = -1.0f;                           // photographed long hair: azimuth at which the strand passes below the ears
@@ -1490,7 +1508,7 @@ private:
             }
             // over the forehead, swept (non-fringe) hair lies on the hairline and turns back along the temple
             // Smooth tangential brow & cheek deflection (replaces hard q.x teleport that created horizontal forehead-corner wings!)
-            if (grp == 0 && p.z > H.C.z + 0.008f && p.y < frontHairlineY_ + 0.030f && p.y > H.chinY - 0.05f) {
+            if (grp == 0 && S.flow != FlowMode::SweptBack && p.z > H.C.z + 0.008f && p.y < frontHairlineY_ + 0.030f && p.y > H.chinY - 0.05f) {
                 const float rx = std::max(0.045f, float(H.anat.rx));
                 float sx = (S.part == PartType::None)
                          ? glm::clamp((p.x - H.C.x) / (rx * 0.35f), -1.0f, 1.0f)
@@ -1583,7 +1601,7 @@ private:
                     q += slide * (0.003f - fsd);
                 }
             }
-            if (grp == 0 && (S.tuckBehindEars || S.flow == FlowMode::SweptBack || S.flow == FlowMode::Radial))
+            if (grp == 0 && (S.tuckBehindEars || (S.flow == FlowMode::SweptBack && coversEarsOff_) || S.flow == FlowMode::Radial))
                 tuckEar(q, f.p, S.flow == FlowMode::Radial);
             // Hair that covers the ears drapes over them as one sheet: inside the ear's side silhouette (blended over
             // 15 mm around it) a strand stays a shell outside the ear's outermost point. Left to the SDF alone, hair
@@ -1591,10 +1609,11 @@ private:
             if (grp == 0 && !coversEarsOff_) {
                 float em = H.earMaskDist(q, true);
                 float axq = std::abs(q.x - H.C.x);
-                if (em < 0.015f && axq > 0.04f) {
+                const float reach = 0.015f;
+                if (em < reach && axq > 0.04f) {
                     const auto& m = H.earMask_[q.x >= H.C.x ? 0 : 1];
-                    float target = m.maxLat + 0.003f + 0.5f * shell;
-                    float w = glm::smoothstep(0.015f, 0.0f, em);
+                    float target = m.maxLat + 0.002f + 0.35f * std::min(shell, 0.010f);
+                    float w = glm::smoothstep(reach, 0.0f, em);
                     if (axq < target) q.x = H.C.x + ((q.x >= H.C.x) ? 1.0f : -1.0f) * glm::mix(axq, target, w);
                 }
             }
@@ -1623,8 +1642,28 @@ private:
                 if (p.y < yCut - S.cutFrontDropCm * 0.01f * front && s > 0.02f) break;
             }
         }
+        if (grp == 0 && !coversEarsOff_) drapeOverEar(pts);
         if (bareRun) *bareRun = phBare;
         return pts;
+    }
+
+    // Hair worn over the ear leaves the head well above it and comes back below it: the sideways distance the ear forces
+    // on the strand is spread along it at a gentle slope (a sudden step at the ear's edge made a round bump on each side).
+    void drapeOverEar(std::vector<glm::vec3>& p) const {
+        const int n = int(p.size());
+        std::vector<float> lat(static_cast<size_t>(n), 0.0f);
+        bool any = false;
+        for (int i = 0; i < n; ++i)
+            if (std::abs(p[i].x - H.C.x) > 0.04f && H.earMaskDist(p[i], true) < 0.004f) { lat[i] = std::abs(p[i].x - H.C.x); any = true; }
+        if (!any) return;
+        for (int i = n - 2; i >= 0; --i) lat[i] = std::max(lat[i], lat[i + 1] - 0.42f * glm::length(p[i + 1] - p[i]));   // toward the root
+        for (int i = 1; i < n; ++i) lat[i] = std::max(lat[i], lat[i - 1] - 0.30f * glm::length(p[i] - p[i - 1]));          // toward the tip
+        float s = 0.0f;
+        for (int i = 1; i < n; ++i) {
+            s += glm::length(p[i] - p[i - 1]);
+            const float ax = std::abs(p[i].x - H.C.x), w = glm::smoothstep(0.0f, 0.03f, s);
+            if (ax > 0.02f && lat[i] > ax) p[i].x += (p[i].x >= H.C.x ? 1.0f : -1.0f) * (lat[i] - ax) * w;
+        }
     }
 
     void tuckEar(glm::vec3& q, const glm::vec3& root, bool radialMode = false) const {

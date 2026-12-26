@@ -235,6 +235,7 @@ inline std::vector<StyleSpec> builtinPresets() {
         s.lengthTopCm = 40; s.lengthSideCm = 42; s.lengthBackCm = 46;
         s.part = PartType::Side; s.partOffset = 0.45f; s.layering = 0.45f;
         s.rootLift = 0.22f; s.bulk = 0.22f; s.stiffnessCm = 4.2f; s.clumping = 0.45f; s.frizz = 0.09f;
+        s.tuckBehindEars = true;
         p.push_back(s);
     }
     {   // Textured pixie (test/face5/style-6.jpg): side-swept piecey fringe, lifted tousled top, tapered sides & nape
@@ -312,6 +313,7 @@ inline std::vector<StyleSpec> builtinPresets() {
         s.lengthTopCm = 32; s.lengthSideCm = 30; s.lengthBackCm = 32;
         s.part = PartType::Side; s.partOffset = -0.4f; s.rootLift = 0.4f; s.bulk = 0.45f;
         s.curlPattern = 2.4f; s.clumping = 0.6f; s.frizz = 0.18f;
+        s.tuckBehindEars = true;
         p.push_back(s);
     }
     // ---- short and mid-length cuts (men's and unisex barbering). Tuned on the neutral studio head in the editor
@@ -390,6 +392,7 @@ inline std::vector<StyleSpec> builtinPresets() {
         StyleSpec s; s.name = "medium_flow";
         s.lengthTopCm = 18.0f; s.lengthSideCm = 16.0f; s.lengthBackCm = 17.0f;
         s.part = PartType::None; s.flow = FlowMode::SweptBack; s.rootLift = 0.3f; s.bulk = 0.3f;
+        s.tuckBehindEars = true;   // combed back behind the ears, not shelved on top of them
         s.curlPattern = 1.8f; s.clumping = 0.6f;
         p.push_back(s);
     }
