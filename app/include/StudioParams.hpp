@@ -28,6 +28,8 @@ struct SkinGradingParams {
     float earRedness = 0.10f;        // [-0.5, 1.0]
     float earTranslucency = 1.05f;   // [0.0, 2.0]
     float earCavityAO = 1.24f;       // [0.2, 1.8]
+    float photoMarks = 1.0f;         // [0.0, 2.0] moles, pimples and freckles found on the photo (heads with a generated skin)
+    float photoSkin = 0.0f;          // >= 0.5: the photograph projected on the head instead of the generated skin
 };
 
 struct EyeGradingParams {

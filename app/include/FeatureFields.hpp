@@ -4,6 +4,7 @@
 // here only, so a GUI edit and an agent edit of the same field are the same state change.
 #include "AnatomyController.hpp"
 #include "FBBrowRenderer.hpp"
+#include "StudioParams.hpp"
 
 #include <map>
 #include <string>
@@ -117,8 +118,35 @@ inline const std::vector<BrowField>& browFields() {
         {"brow.taper", 0.2f, 1.0f, "Taper", "", &FBBrowParams::taper},
         {"brow.clumping", 0.0f, 1.0f, "Clumping", "", &FBBrowParams::clumping},
         {"brow.messiness", 0.0f, 1.0f, "Messiness", "", &FBBrowParams::messiness},
+        {"brow.photoShape", 0.0f, 1.0f, "Photo shape", "", &FBBrowParams::photoShape},
+        {"brow.curve", 0.0f, 1.0f, "Hair curve", "", &FBBrowParams::curve},
+        {"brow.lift", 0.0f, 1.0f, "Hair lift", "", &FBBrowParams::lift},
+        {"brow.strays", 0.0f, 1.0f, "Stray hairs", "", &FBBrowParams::strays},
         {"brow.eumelanin", 0.5f, 12.0f, "Eumelanin (dark)", "", &FBBrowParams::eumelanin},
         {"brow.pheomelanin", 0.0f, 6.0f, "Pheomelanin (red)", "", &FBBrowParams::pheomelanin}};
+    return f;
+}
+
+struct SkinField {
+    const char* name;
+    float lo, hi;
+    const char* label;
+    float SkinGradingParams::*ptr;
+};
+// how the skin looks: the sliders of the Skin tab and the command skin.look
+inline const std::vector<SkinField>& skinFields() {
+    using S = SkinGradingParams;
+    static const std::vector<SkinField> f = {
+        {"photo_marks", 0.0f, 2.0f, "Moles and marks from the photo", &S::photoMarks}, {"photo_skin", 0.0f, 1.0f, "1: the photograph as skin", &S::photoSkin},
+        {"melanin", -0.5f, 0.5f, "Melanin tone shift", &S::melaninShift}, {"warmth", -0.5f, 0.5f, "Hemoglobin warmth", &S::hemoglobinWarmth},
+        {"undertone", -0.5f, 0.5f, "Undertone, olive to gold", &S::undertoneShift}, {"brightness", 0.7f, 1.4f, "Brightness", &S::brightness},
+        {"contrast", 0.7f, 1.4f, "Contrast", &S::contrast}, {"shadow_lift", 0.0f, 1.0f, "Shadow lift", &S::shadowLift},
+        {"pores", 0.0f, 1.5f, "Pore relief", &S::poreStrength}, {"pore_scale", 6.0f, 28.0f, "Pore pattern repeats", &S::poreScale},
+        {"roughness", 0.6f, 1.5f, "Surface roughness", &S::roughnessScale}, {"specular", 0.2f, 1.6f, "Specular balance", &S::specScale},
+        {"oiliness", 0.0f, 1.0f, "T-zone oil", &S::oiliness}, {"scatter", 0.0f, 2.0f, "Subsurface scatter", &S::sssStrength},
+        {"under_eye", 0.0f, 1.0f, "Under-eye concealer", &S::underEyeConcealer}, {"blush", 0.0f, 1.0f, "Cheek blush", &S::blushStrength},
+        {"nose_redness", -0.5f, 1.0f, "Nose redness", &S::noseRedness}, {"ear_tone", 0.0f, 1.0f, "Ear tone match", &S::earToneMatch},
+        {"ear_translucency", 0.0f, 2.0f, "Ear translucency", &S::earTranslucency}};
     return f;
 }
 

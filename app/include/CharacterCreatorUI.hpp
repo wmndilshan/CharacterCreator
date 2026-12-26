@@ -369,6 +369,7 @@ struct CharacterCreatorContext {
     bool* studioHD = nullptr;
     bool* enablePoreNormal = nullptr;
     bool* enableSSS = nullptr;
+    bool generatedSkin = false;   // a photo head whose skin was generated: marks slider, photograph switch
     bool* showHead = nullptr;
     bool* showOral = nullptr;
     bool* showEyes = nullptr;

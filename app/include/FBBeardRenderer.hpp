@@ -144,6 +144,7 @@ public:
     // photo pipeline writes beard_coverage.png). Apparent coverage c becomes follicle density through Beer-Lambert
     // (n ~ -ln(1 - c)). Empty pixels clear the map. Takes effect at the next sync (the map is part of the signature).
     void setCoverageMap(std::vector<uint8_t> px, int w, int h);
+    bool cleanSkin = false;   // the skin under the beard has no beard painted in: the undercoat draws more of the shade
     bool hasCoverageMap() const { return covW_ > 0; }
     float coverageMean() const { return covMean_; }
 

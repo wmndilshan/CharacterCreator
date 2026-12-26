@@ -1522,10 +1522,12 @@
                 ccCtx.lashReady = lashRenderer.ready();
                 ccCtx.smile = &gResearch.smile;
                 syncShavenSkin(meshData);
+                syncGeneratedSkin(textures);
                 ccCtx.beard = &gResearch.beardParams;
                 ccCtx.beardPhoto = gResearch.hasBeardPhoto ? &gResearch.beardPhoto : nullptr;
                 ccCtx.browRenderer = &browRenderer;
                 ccCtx.skinBuilder = &skinBuilder;
+                ccCtx.generatedSkin = !gGenSkin.skin.empty();
                 ccCtx.eyeBuilder = &eyeBuilder;
                 ccCtx.partLibrary = &partLibrary;
                 ccCtx.lightPresetIdx = &light.presetIdx;
@@ -1674,7 +1676,8 @@
                             {"blushColor", {sg.blushColor.r, sg.blushColor.g, sg.blushColor.b}},
                             {"noseRedness", sg.noseRedness}, {"bakedBrowShadow", sg.bakedBrowShadow},
                             {"earToneMatch", sg.earToneMatch}, {"earRedness", sg.earRedness},
-                            {"earTranslucency", sg.earTranslucency}, {"earCavityAO", sg.earCavityAO}
+                            {"earTranslucency", sg.earTranslucency}, {"earCavityAO", sg.earCavityAO},
+                            {"photoMarks", sg.photoMarks}, {"photoSkin", sg.photoSkin}
                         }},
                         {"eye", {
                             {"irisTint", {eg.irisTint.r, eg.irisTint.g, eg.irisTint.b}},
@@ -1699,7 +1702,7 @@
                             {"messiness", br.messiness}, {"verticalOffsetMm", br.verticalOffsetMm},
                             {"eumelanin", br.eumelanin}, {"pheomelanin", br.pheomelanin},
                             {"tintColor", {br.tintColor.r, br.tintColor.g, br.tintColor.b}},
-                            {"tintMix", br.tintMix}
+                            {"tintMix", br.tintMix}, {"photoShape", br.photoShape}, {"curve", br.curve}, {"lift", br.lift}, {"strays", br.strays}
                         }},
                         {"lashes", [&] {
                             const auto& lp = gResearch.lashParams;
@@ -1892,6 +1895,8 @@
                         sg.earRedness = s.value("earRedness", sg.earRedness);
                         sg.earTranslucency = s.value("earTranslucency", sg.earTranslucency);
                         sg.earCavityAO = s.value("earCavityAO", sg.earCavityAO);
+                        sg.photoMarks = s.value("photoMarks", sg.photoMarks);
+                        sg.photoSkin = s.value("photoSkin", sg.photoSkin);
                     }
                     if (app.contains("eye")) {
                         const auto& ej = app["eye"];
@@ -1943,6 +1948,10 @@
                         if (bj.contains("tintColor") && bj["tintColor"].size() == 3)
                             br.tintColor = glm::vec3(bj["tintColor"][0], bj["tintColor"][1], bj["tintColor"][2]);
                         br.tintMix = bj.value("tintMix", br.tintMix);
+                        br.photoShape = bj.value("photoShape", br.photoShape);
+                        br.curve = bj.value("curve", br.curve);
+                        br.lift = bj.value("lift", br.lift);
+                        br.strays = bj.value("strays", br.strays);
                     }
                     {   // facial hair; a project without one is clean shaven
                         auto& bp = gResearch.beardParams;
@@ -2226,6 +2235,7 @@
                     std::string lerr;
                     if (!fb::MeshLoader::loadOBJ(objPath, newMesh, lerr)) return false;
                     if (!gFBH->loadSubjectHead(objPath, lerr, true)) return false;
+                    clearGeneratedSkin();
                     fb::AnatomyController newCtrl;
                     for (const auto& kv : newMesh.materials) {
                         const std::string& tp = kv.second.diffuseTexPath;

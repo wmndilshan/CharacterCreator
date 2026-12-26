@@ -1350,6 +1350,32 @@ const partTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "skin.look", risk: "edit", scopes: ["Face", "Body"],
+    description: "Tone and surface of the face skin. values {field: number}; read names, ranges and current values with action=list. On a head built from photos photo_marks sets the strength of the moles, pimples and freckles found on the photo (0 none, 1 as seen, 2 double) and photo_skin=1 shows the projected photograph instead of the clean generated skin.",
+    schema: z.object({ action: z.enum(["list", "set"]).default("set"), values: z.record(z.string(), z.number()).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.action === "list" || !a.values) {
+        const c = await ctx.studio.call("cmd.catalog");
+        return ok(`${c.skin_fields.length} skin fields`, ctx, "read", { data: c.skin_fields });
+      }
+      const r = await apply(ctx, "skin.look", { values: a.values });
+      return ok(`skin: ${Object.keys(a.values).join(", ")}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
+    name: "face.brow", risk: "edit", scopes: ["Face", "Hair"],
+    description: "Eyebrow strands: shape, density, hair length, thickness, colour, curve, lift and stray hairs. values {\"brow.<field>\": number}; read names and ranges with action=list. brow.photoShape=1 places and combs the hairs as the photo shows them, 0 uses the generic arch.",
+    schema: z.object({ action: z.enum(["list", "set"]).default("set"), values: z.record(z.string(), z.number()).optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.action === "list" || !a.values) {
+        const c = await ctx.studio.call("cmd.catalog");
+        return ok(`${c.brow_fields.length} brow fields`, ctx, "read", { data: c.brow_fields });
+      }
+      const r = await apply(ctx, "face.brow", { values: a.values });
+      return ok(`brows: ${Object.keys(a.values).join(", ")}`, ctx, "command", { data: r });
+    }),
+  }),
+  defineTool({
     name: "skin.layer", risk: "edit", scopes: ["Face", "Body"],
     description: "Edit SkinGen procedural layered skin from scratch: add/update/remove/reset_scratch layers (pores, freckles, moles, blush, under_eye, lip_vermilion, age_lines, blemish, body_hair), set base_tone RGB, and sync to SMPL body.",
     schema: z.object({

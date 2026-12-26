@@ -16,6 +16,27 @@ static void applyPhotoHairAndBrows(const nlohmann::json& jm) {
     // The brow toggle in the editor turns the strands back on.
     const bool photoSkin = jm.value("brows_in_skin", false);
     gResearch.browParams.enabled = !photoSkin;
+    // A generated skin (pipeline/skin_generate.py) has no hair in it: the brows are strands, placed and combed by the map that
+    // was measured on the photo. The map carries their thickness, so that slider starts at its neutral value.
+    std::vector<uint8_t> px;
+    int w = 0, h = 0;
+    if (jm.contains("skin_generated")) {
+        gResearch.browParams.enabled = true;
+        const std::string f = jm.value("brow_map_png", std::string());
+        if (!f.empty() && std::filesystem::exists(f)) {
+            int n = 0;
+            stbi_set_flip_vertically_on_load(0);         // sampled in image rows, like the beard coverage
+            if (unsigned char* d = stbi_load(f.c_str(), &w, &h, &n, 4)) { px.assign(d, d + size_t(w) * size_t(h) * 4); stbi_image_free(d); }
+            stbi_set_flip_vertically_on_load(1);
+        }
+        if (!px.empty()) {
+            const fb::FBBrowParams def{};
+            gResearch.browParams.thickness = def.thickness;
+            gResearch.browParams.density = def.density;
+            gResearch.browParams.photoShape = 1.0f;
+        }
+    }
+    if (gResearch.browRenderer) gResearch.browRenderer->setMap(std::move(px), w, h);
     if (!gFBH) return;
     // Hairstyle from the photo measurements (pipeline/hair_analysis.py hair_init): length class from the side views,
     // a base parameter set chosen by class and curl, then every measured region field. The side-silhouette style
