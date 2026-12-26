@@ -1,0 +1,98 @@
+"""The generated skin of a photo head (pipeline/skin_generate.py): the photo is measured, never wrapped."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
+import skin_generate as g    # noqa: E402
+
+W = g.W
+
+
+def skin(tone=(0.45, 0.24, 0.14)):
+    rng = np.random.default_rng(0)
+    im = np.ones((W, W, 3), np.float32) * np.float32(tone)
+    return im * (1 + 0.01 * g.blur(rng.standard_normal((W, W)).astype(np.float32), 1.0))[..., None]
+
+
+def test_marks_are_round_spots_only():
+    im = skin()
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    spots = [(300, 300, 3.0), (700, 420, 2.0), (520, 640, 4.0)]
+    for cx, cy, s in spots:
+        im *= np.exp(-0.5 * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * s * s)))[..., None]
+    im *= np.exp(-0.5 * np.exp(-((y - 500 - 0.2 * (x - 512)) / 2.5) ** 2) * (np.abs(x - 512) < 150))[..., None]       # a crease
+    im *= np.exp(-0.6 * np.exp(-((x - 200) ** 2 + (y - 800) ** 2) / (2 * 40.0 ** 2)))[..., None]                         # a shadow
+    got = g.find_marks(im, np.ones((W, W), np.float32))
+    for cx, cy, _ in spots:
+        assert any(np.hypot(m[0] - cx, m[1] - cy) < 3 for m in got)
+    crease = [m for m in got if abs(m[1] - 500 - 0.2 * (m[0] - 512)) < 6 and abs(m[0] - 512) < 140]
+    shadow = [m for m in got if np.hypot(m[0] - 200, m[1] - 800) < 60]
+    assert not crease and not shadow and len(got) <= len(spots) + 2
+
+
+def test_marks_outside_the_allowed_skin_are_ignored():
+    im = skin()
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    im *= np.exp(-0.5 * np.exp(-((x - 300) ** 2 + (y - 300) ** 2) / 18))[..., None]
+    ok = np.ones((W, W), np.float32)
+    ok[250:350, 250:350] = 0                              # as under a beard, a brow or where no photo saw the skin
+    assert not [m for m in g.find_marks(im, ok) if np.hypot(m[0] - 300, m[1] - 300) < 20]
+
+
+def test_a_mark_changes_only_its_own_patch():
+    im = skin()
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    im *= np.exp(-0.5 * np.exp(-((x - 300) ** 2 + (y - 300) ** 2) / 18))[..., None]
+    layer = g.marks_layer(im, [(300, 300, 3.0, 0.3)])
+    k = g.SIZE // W
+    assert layer[300 * k, 300 * k].mean() < -0.3
+    assert not layer[:, 330 * k:].any() and not layer[330 * k:].any()
+
+
+@pytest.mark.parametrize("light", [(1.0, 1.0, 1.0), (1.5, 1.0, 0.6), (0.8, 1.0, 1.3)])
+def test_tone_stays_human_under_coloured_light(light):
+    im = skin() * np.float32(light)
+    t = g.person_tone(im, np.ones((W, W), np.float32), np.ones((W, W), np.float32))
+    assert g.RG[0] - 1e-3 <= t[0] / t[1] <= g.RG[1] + 1e-3 and g.BG[0] - 1e-3 <= t[2] / t[1] <= g.BG[1] + 1e-3
+    assert abs(float(t @ g.LUM) - float(np.median(im @ g.LUM))) < 0.02
+
+
+def test_generated_skin_keeps_the_tone_and_has_detail():
+    tone = np.float32([0.45, 0.24, 0.14])
+    s = g.generate(tone, tone * np.float32([0.8, 0.55, 0.65]))
+    assert s.shape == (g.SIZE, g.SIZE, 3) and np.isfinite(s).all() and s.min() > 0
+    assert np.abs(np.median(s, (0, 1)) / tone - 1).max() < 0.12
+    q = s[500:700, 900:1100] @ g.LUM                      # forehead: pores and pigment, no flat paint, no strong blotches
+    assert 0.008 < q.std() / q.mean() < 0.08
+    k = g.SIZE
+    lip = s[int(0.644 * k), int(g.MOUTH[0] * k)]
+    assert lip[0] / lip[1] > 1.15 * tone[0] / tone[1]     # lips are redder than the skin
+
+
+def test_masked_channels_do_not_broadcast():
+    """a one-channel image once turned into a 4 GB array and could have frozen a small machine"""
+    im = skin()
+    cov, bmap, rep = g.brows(im, np.ones((W, W), np.float32))
+    assert cov.shape == (W, W) and bmap.shape == (W, W, 4)
+    assert rep == {"right": 0.0, "left": 0.0}             # bare skin has no brows
+
+
+def test_brows_are_followed_with_their_direction():
+    im = skin()
+    for side in (-1, 1):
+        t, a, inside = g.brow_zone(W, side)
+        y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+        hair = 0.5 + 0.5 * np.cos((x * side + 1.2 * y) * 1.1)     # strokes that rise towards the temple
+        k = inside * (np.abs(a) < 0.45) * (t > 0.05) * (t < 0.85)
+        im *= np.exp(-k.astype(np.float32) * (0.8 + 0.7 * hair))[..., None]
+    cov, bmap, rep = g.brows(im, np.ones((W, W), np.float32))
+    assert min(rep.values()) > 0.6
+    for side in (-1, 1):
+        t, a, inside = g.brow_zone(W, side)
+        core = inside & (np.abs(a) < 0.25) & (t > 0.2) & (t < 0.7)
+        assert cov[core].mean() > 0.5 and cov[inside & (np.abs(a) > 0.95)].mean() < 0.1
+        ang = 0.5 * np.arctan2(np.median(bmap[core][:, 2]) * 2 - 1, np.median(bmap[core][:, 1]) * 2 - 1)
+        assert abs(np.degrees(ang) - side * np.degrees(np.arctan(1 / 1.2))) < 12

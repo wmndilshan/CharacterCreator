@@ -57,13 +57,33 @@ The result is used only if all of these hold; otherwise the build continues with
 
 `CC_PHOTO_STEREO=off` disables the stage. It adds about 35–55 s.
 
+## Generated skin
+
+The projected photograph (next section) is only measured, it is not worn. `pipeline/skin_generate.py` makes the skin that the
+head gets:
+
+| Part | Source |
+|---|---|
+| Tone | median of the plain skin in the photos, held inside the range of human skin |
+| Redness of cheeks and nose, lip colour | strength measured, shape from anatomy |
+| Pigment, pores, lip creases | generated, 2048 px, the same detail everywhere |
+| Moles, pimples, freckles, spots | found one by one on skin a photo really saw, copied as an offset. Creases, hairs and shade are not round and stay out |
+| Beard | not in the skin; `beard_coverage.png` grows strands, stubble too |
+| Brows | not in the skin; `brow_map.png` (r coverage, g/b direction as cos and sin of twice the angle, a confidence) places and combs strands |
+
+Marks under a beard, a brow or on the lids are not found, and light scars are not copied. Files: `skin.png`, `skin_base.png`
+(without marks), `skin_photo.png` (the projected photograph). In the Skin tab, "Photo Marks" sets the strength of the marks and
+"Use the photograph as skin" goes back to the projection; the command is `skin.look {photo_marks, photo_skin}`.
+`CC_SKIN_SOURCE=photo` builds with the projection as before. An older build gets the generated skin with
+`python pipeline/skin_generate.py <build folder>` (about 0.7 GB, 10 s).
+
 ## Full-face skin
 
-`pipeline/photo_skin.py` builds `skin.png` from every photo with a trusted camera: visibility test, a small landmark
+`pipeline/photo_skin.py` builds the projected photograph from every photo with a trusted camera: visibility test, a small landmark
 warp for eyelids and lips, a face parse that leaves out hair, clothes, eyeballs and teeth, removal of the broad shading,
 colour matching to the front photo, and blending per detail size. Skin no photo saw continues the person's own tone.
-Brows, make-up and short stubble are part of this map, so the editor starts with its brow strands hidden and draws
-beard strands only above 35 % coverage. Both can be switched on by hand. The model's ears are not the person's, so ears take the photographed tone only.
+When this map is worn (`CC_SKIN_SOURCE=photo`), brows, make-up and short stubble are part of it, so the editor starts with its
+brow strands hidden and draws beard strands only above 35 % coverage. Both can be switched on by hand. The model's ears are not the person's, so ears take the photographed tone only.
 
 A colour cast is removed only when it is certain: no human skin reflects less red than 1.35 times green or more blue than
 0.82 times green, so a skin tone outside that range gets the smallest channel gain that reaches it

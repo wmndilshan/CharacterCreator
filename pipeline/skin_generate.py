@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Generate a head's skin. The photograph is measured, not wrapped over the head.
+
+photo_skin.py projects the photos on the head. That picture carries the light of the room, the beard, the brows, the lashes
+and the misfit of every fold; as a colour map it makes the head look like a mask. Here it is only the thing to measure:
+  tone     one colour for the person (robust median of the plain skin, kept inside the range of human skin)
+  regions  blood and melanin by anatomy: cheeks, nose, ears, lids, under the eyes, lips; the strength of the redness of cheeks
+           and nose and the lip colour are measured, their shape is not taken from the photo
+  detail   pigment at several scales, pores by region, lip creases: generated at full resolution, the same everywhere
+  marks    moles, pimples, freckles and spots: small round differences from the skin around them, found on plain skin that a
+           photo really saw, and copied one by one as an offset. Lines, folds, hairs and shadows are not round and stay out
+Hair is never in the skin: the beard has beard_coverage.png, the brows get brow_map.png (r coverage, g/b hair direction as
+cos/sin of the doubled angle, a confidence), and both grow as strands.
+
+writes skin.png (with marks), skin_base.png (without), brow_map.png; the photographed atlas is kept as skin_photo.png and
+every run starts from it.
+
+    python pipeline/skin_generate.py <build folder>        # a build made before this existed"""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from photo_beard import LUM, MOUTH, W, beard_mask, blur, membrane, opening, region_masks    # noqa: E402
+from photo_skin import to_linear, to_srgb    # noqa: E402
+
+MODE = os.environ.get("CC_SKIN_SOURCE", "generated").strip().lower()       # generated | photo (the projected atlas, as before)
+SIZE = 2048
+BLOOD, MELANIN = np.float32([0.10, -1.0, -0.72]), np.float32([-0.55, -1.0, -1.45])     # log colour change per unit
+RG, BG = (1.45, 2.00), (0.52, 0.80)                  # red/green and blue/green of human skin in daylight (linear sRGB)
+# middle of a brow in the shared UV layout, from the nose outwards (distance from the centre line, image row), and the
+# distance searched above and below it: the inner corner of the eye socket is as dark as a brow and close to it
+SPINE = np.float32([(0.028, 0.305), (0.050, 0.300), (0.085, 0.296), (0.120, 0.302), (0.160, 0.319), (0.195, 0.345), (0.222, 0.366), (0.255, 0.392)])
+REACH = np.float32([0.026, 0.026, 0.028, 0.028, 0.027, 0.026, 0.026, 0.024])
+CENTRE = 0.4985
+EYES = ((0.392, 0.402), (0.606, 0.402))              # middles of the lid openings; no skin there
+
+
+def smooth(a, b, x):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def brow_zone(size, side):
+    """(along 0..1, across -1..1, inside) of every texel of one brow's search band; side -1: image left"""
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+    d = ((x + 0.5) / size - CENTRE) * side
+    v = (y + 0.5) / size
+    mid, r = np.interp(d, SPINE[:, 0], SPINE[:, 1]), np.interp(d, SPINE[:, 0], REACH)
+    t = (d - SPINE[0, 0]) / (SPINE[-1, 0] - SPINE[0, 0])
+    a = (v - mid) / r
+    return t, a, (t >= 0) & (t <= 1) & (np.abs(a) <= 1)
+
+
+def trace_brow(lum, side, bins=36):
+    """follow the dark ridge along the band: rows of (t, centre, half thickness, contrast) in band units, or None. A row
+    counts only between lighter skin on both sides, and only with neighbours that agree, so a shadow is not a brow"""
+    t, a, inside = brow_zone(lum.shape[0], side)
+    grid = np.linspace(-1, 1, 49)
+    prof = np.full((bins, len(grid)), np.nan)
+    row, col = np.clip((t[inside] * bins).astype(int), 0, bins - 1), np.clip(np.round((a[inside] + 1) * 24).astype(int), 0, 48)
+    s, n = np.zeros_like(prof), np.zeros_like(prof)
+    np.add.at(s, (row, col), lum[inside]); np.add.at(n, (row, col), 1)
+    prof = np.where(n > 0, s / np.maximum(n, 1), np.nan)
+    out, prev = [], None
+    for i in range(bins):
+        p = prof[i]
+        if np.isnan(p).mean() > 0.3:
+            continue
+        p = np.interp(np.arange(49), np.nonzero(~np.isnan(p))[0], p[~np.isnan(p)])
+        p = np.convolve(np.pad(p, 2, mode="edge"), np.ones(5) / 5, "valid")
+        cost = p / p.max() + 0.10 * np.abs(grid - (prev if prev is not None else 0.0))
+        k = 6 + int(np.argmin(cost[6:43]))
+        top, low = p[:k].max(), p[k + 1:].max()
+        level = min(top, low)
+        c = 1 - p[k] / level
+        if c < 0.10:
+            continue
+        edge = p[k] + 0.55 * (level - p[k])
+        lo = k - int(np.argmax(p[:k + 1][::-1] > edge)); hi = k + int(np.argmax(p[k:] > edge))
+        out.append(((i + 0.5) / bins, (grid[lo] + grid[hi]) / 2, max((grid[hi] - grid[lo]) / 2, 0.08), c))
+        prev = out[-1][1]
+    if len(out) < bins // 3:
+        return None
+    o = np.array(out)
+    ok = np.array([(np.abs(o[:, 0] - q[0]) < 3.2 / bins).sum() >= 4 and
+                   np.abs(q[1] - np.median(o[np.abs(o[:, 0] - q[0]) < 3.2 / bins, 1])) < 0.25 for q in o])
+    o = o[ok]
+    return o if len(o) >= bins // 3 else None
+
+
+def direction(lin, w):
+    """hair direction from the image gradients: (cos 2a, sin 2a, confidence), a from the image's x axis, y up"""
+    g = blur(np.log(np.maximum(lin @ LUM, 2e-3)), 0.8)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), -cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    # the outline of the brow is the strongest edge, and says nothing about its hairs: use what varies inside it
+    n = np.hypot(gx, gy)
+    k = w / np.maximum(n, 0.05)
+    a, b, c = blur(gx * gx * k, 4.0), blur(gy * gy * k, 4.0), blur(gx * gy * k, 4.0)
+    s = np.maximum(a + b, 1e-5)
+    return (b - a) / s, -2 * c / s, np.clip(np.hypot(a - b, 2 * c) / s * 1.6 - 0.25, 0, 1) * smooth(0.004, 0.03, s)
+
+
+def brows(lin, skin_ok):
+    """(coverage, map rgba, report): what is hair in the brow bands"""
+    lum = blur(lin @ LUM, 1.2)
+    cov = np.zeros_like(lum)
+    report = {}
+    for side, name in ((-1, "right"), (1, "left")):                   # the person's right is on the image's left
+        t, a, inside = brow_zone(lum.shape[0], side)
+        o = trace_brow(blur(lin @ LUM, 2.5), side)
+        if o is None:
+            report[name] = 0.0
+            continue
+        mid, half = np.interp(t, o[:, 0], o[:, 1]), np.interp(t, o[:, 0], np.convolve(np.pad(o[:, 2], 2, mode="edge"), np.ones(5) / 5, "valid"))
+        q = np.abs(a - mid) / half
+        shape = inside * (1 - smooth(1.15, 2.1, q)) * smooth(o[0, 0] - 0.09, o[0, 0], t) * (1 - smooth(o[-1, 0] + 0.05, o[-1, 0] + 0.24, t))
+        # the skin the hairs stand on: continued across the brow from both sides
+        clear = (inside | (np.abs(a) < 1.5) & (t > -0.2) & (t < 1.2)) * (q > 1.7) * skin_ok
+        above = clear * (a < mid)                                     # below the brow the socket's shade begins
+        ref = np.maximum(membrane(np.repeat(lum[..., None], 3, 2), np.maximum(above, 0.5 * clear).astype(np.float32))[..., 0], 1e-3)
+        c = np.clip((1 - lum / ref - 0.10) / 0.55, 0, 1) * shape
+        cov = np.maximum(cov, c)
+        report[name] = round(float(o[-1, 0] - o[0, 0]), 3)
+    cs, sn, conf = direction(lin, (cov > 0.05).astype(np.float32))
+    img = np.stack([cov, 0.5 + 0.5 * np.clip(cs, -1, 1), 0.5 + 0.5 * np.clip(sn, -1, 1), conf * smooth(0.05, 0.2, blur(cov, 1.5))], -1)
+    return cov, img, report
+
+
+def value_noise(size, cell, seed):
+    rng = np.random.default_rng(seed)
+    n = max(4, int(size / cell))
+    a = cv2.resize(rng.standard_normal((n, n)).astype(np.float32), (size, size), interpolation=cv2.INTER_CUBIC)
+    return a / a.std()
+
+
+
+def ellipse(x, y, cx, cy, rx, ry, soft=0.45):
+    d = np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)
+    return 1 - smooth(1 - soft, 1 + soft, d)
+
+
+def person_tone(lin, plain, face):
+    """the colour of this person's skin: median of the plain face skin, red and blue held inside the range of human skin"""
+    px = lin[(plain * face) > 0.5]
+    lum = px @ LUM
+    lo, hi = np.percentile(lum, (35, 80))                # neither shade nor glare
+    r, g, b = np.median(px[(lum > lo) & (lum < hi)], 0)
+    y = float(np.dot((r, g, b), LUM))
+    t = np.float32([np.clip(r / g, *RG), 1.0, np.clip(b / g, *BG)])
+    return t * y / float(t @ LUM)
+
+
+def redness(lin, plain, tone, cx, cy, rx, ry):
+    """how much redder than the person's tone a region is (blood units)"""
+    y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
+    m = (plain > 0.5) & (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 < 1)
+    if m.sum() < 200:
+        return None
+    px = lin[m]
+    return float(np.log(np.median(px[:, 0] / np.maximum(px[:, 1], 1e-3)) / (tone[0] / tone[1])))
+
+
+def find_marks(lin, ok, limit=160):
+    """[(x, y, sigma, strength)] in texels of the working size: round spots darker or redder than the skin around them"""
+    g = np.log(np.maximum(lin, 2e-3))
+    # how a spot shows: darker, or redder (green and blue lose more than red)
+    sig = np.stack([-(g @ LUM), 0.8 * (g[..., 0] - g[..., 1])], -1)
+    rough = np.sqrt(blur((sig[..., 0] - blur(sig[..., 0], 3.0)) ** 2, 14.0))
+    found = []
+    for s in (1.4, 2.0, 2.9, 4.2):
+        safe = cv2.erode(ok, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(4 * s) | 1,) * 2))
+        for c in (0, 1):
+            d = blur(sig[..., c], s) - blur(sig[..., c], 1.6 * s)
+            peak = (d == cv2.dilate(d, np.ones((3, 3), np.uint8))) & (safe > 0.5)
+            need = np.maximum((0.020 if c == 0 else 0.026) * max(1.0, s / 2.2) ** 2, 1.1 * rough)     # a large faint spot is shade
+            dxx, dyy = cv2.Sobel(d, cv2.CV_32F, 2, 0, ksize=3), cv2.Sobel(d, cv2.CV_32F, 0, 2, ksize=3)
+            dxy = cv2.Sobel(d, cv2.CV_32F, 1, 1, ksize=3)
+            tr, det = dxx + dyy, dxx * dyy - dxy * dxy
+            round_ = (det > 0) & (tr * tr < 5.2 * np.maximum(det, 1e-12))           # 4 is a circle; a line goes to infinity
+            for y, x in zip(*np.nonzero(peak & round_ & (d > need))):
+                found.append((float(d[y, x]), int(x), int(y), s))
+    # a large faint spot with a twin on the other side of the face is the fold or the hollow beside the eye, not a mark
+    n = lin.shape[1]
+    big = [q for q in found if q[3] >= 2.0]
+    folds = [q for q in found if q[3] >= 2.9 and q[0] < 0.16 and
+             any(abs(q[1] + o[1] - 2 * CENTRE * n) < 0.040 * n and abs(q[2] - o[2]) < 0.025 * n and abs(q[1] - o[1]) > 0.06 * n for o in big)]
+    found = [q for q in found if all((q[1] - o[1]) ** 2 + (q[2] - o[2]) ** 2 > (3.0 * o[3]) ** 2 for o in folds)]
+    found.sort(reverse=True)
+    out = []
+    for v, x, y, s in found:
+        if all((x - q[0]) ** 2 + (y - q[1]) ** 2 > (2.2 * max(s, q[2])) ** 2 for q in out):
+            out.append((x, y, s, v))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def marks_layer(lin, marks):
+    """log offset of the marks at full size: each spot's difference from the ring around it, inside a soft round patch"""
+    g = np.log(np.maximum(lin, 2e-3)).astype(np.float32)
+    out = np.zeros((SIZE, SIZE, 3), np.float32)
+    k = SIZE / W
+    for x, y, s, _ in marks:
+        r = int(np.ceil(4.0 * s)) + 1
+        if min(x, y) < r + 1 or max(x, y) > W - r - 2:
+            continue
+        p = g[y - r:y + r + 1, x - r:x + r + 1]
+        n = int(round((2 * r + 1) * k))
+        p = cv2.resize(p, (n, n), interpolation=cv2.INTER_CUBIC)
+        v, u = np.mgrid[0:n, 0:n].astype(np.float32)
+        d = np.hypot((u + 0.5) / k - r - 0.5, (v + 0.5) / k - r - 0.5) / s
+        ring = np.median(p[(d > 2.6) & (d < 3.8)], 0)
+        w = 1 - smooth(1.5, 2.6, d)
+        off = np.clip(p - ring, -1.2, 0.25) * w[..., None]
+        off = np.where(off @ LUM < 0.02, 1, 0)[..., None] * off * 1.15        # the photo's own blur flattened it
+        X, Y = int(round((x - r) * k)), int(round((y - r) * k))
+        q = out[Y:Y + n, X:X + n]
+        out[Y:Y + n, X:X + n] = np.where(np.abs(off) > np.abs(q), off, q)
+    return out
+
+
+def generate(tone, lip, cheek=0.09, nose=0.12, seed=1):
+    """the skin without marks, linear, SIZE x SIZE x 3; tone and lip: linear colours, cheek and nose: redness"""
+    y, x = (np.mgrid[0:SIZE, 0:SIZE].astype(np.float32) + 0.5) / SIZE
+    d = np.abs(x - CENTRE)
+    blood = cheek * ellipse(d, y, 0.140, 0.480, 0.085, 0.075, 0.9)
+    blood += nose * ellipse(d, y, 0.0, 0.445, 0.050, 0.048, 0.8)
+    blood += 0.10 * ellipse(d, y, 0.350, 0.515, 0.050, 0.130, 0.4)              # ears
+    blood += 0.035 * ellipse(d, y, 0.0, 0.690, 0.060, 0.045, 0.9)               # chin
+    lids = ellipse(d, y, 0.107, 0.398, 0.078, 0.058, 0.5)
+    under = ellipse(d, y, 0.100, 0.440, 0.058, 0.024, 0.8)
+    blood += 0.045 * lids + 0.030 * under
+    melanin = 0.045 * lids + 0.050 * under + 0.025 * ellipse(d, y, 0.0, 0.225, 0.190, 0.080, 0.8)
+    melanin += 0.030 * ellipse(d, y, 0.075, 0.540, 0.022, 0.050, 0.9)           # beside the nose and mouth
+    # uneven the way skin is: broad fields, patches, and fine grain, each with its own pattern for the two pigments
+    n = lambda cell, k: value_noise(SIZE, cell, seed * 101 + k)    # noqa: E731
+    blood += 0.026 * n(260, 1) + 0.022 * n(95, 2) + 0.017 * n(38, 3) + 0.013 * n(15, 4)
+    melanin += 0.020 * n(300, 5) + 0.016 * n(110, 6) + 0.014 * n(30, 7) + 0.015 * n(10, 8) + 0.017 * n(4.2, 9)
+    # pores: small dark dots, larger and denser on nose and inner cheeks; absent on lids and lips
+    rng = np.random.default_rng(seed)
+    zone = np.clip(ellipse(d, y, 0.0, 0.420, 0.062, 0.080, 0.5) + 0.8 * ellipse(d, y, 0.105, 0.480, 0.075, 0.060, 0.8)
+                   + 0.45 * ellipse(d, y, 0.0, 0.260, 0.180, 0.090, 0.6) + 0.35 * ellipse(d, y, 0.0, 0.690, 0.110, 0.060, 0.6) + 0.18, 0, 1)
+    dots = np.zeros((SIZE, SIZE), np.float32)
+    cell = 4.6
+    k = int(SIZE / cell)
+    jx, jy = np.meshgrid(np.arange(k), np.arange(k))
+    px = np.clip(((jx + rng.uniform(0.05, 0.95, jx.shape)) * cell).astype(int), 0, SIZE - 1)
+    py = np.clip(((jy + rng.uniform(0.05, 0.95, jx.shape)) * cell).astype(int), 0, SIZE - 1)
+    dots[py, px] = rng.uniform(0.2, 1.0, jx.shape) ** 2
+    pore = (blur(dots, 0.9) * 5.5 + blur(dots * (rng.random(dots.shape) < 0.25), 1.5) * 9.0) * zone * (1 - 0.8 * lids)
+    melanin += 0.085 * (pore - float(pore.mean()))
+    blood += 0.020 * pore
+    out = np.empty((SIZE, SIZE, 3), np.float32)
+    for c in range(3):
+        out[..., c] = tone[c] * np.exp(BLOOD[c] * blood + MELANIN[c] * melanin)
+    del dots, pore, zone, blood, melanin
+    # lips: two dips and a middle notch in the upper line, creases that run across the lip, a soft border
+    cx, cy, rx, ry = MOUTH
+    u = (x - cx) / (rx + 0.006)
+    a = np.sqrt(np.clip(1 - u * u, 0, 1))
+    up_h = 0.0155 * a ** 0.8 * (1 - 0.20 * np.exp(-(u / 0.13) ** 2) + 0.10 * np.exp(-((np.abs(u) - 0.27) / 0.14) ** 2))
+    low_h = 0.0215 * a ** 0.7
+    top, bottom = cy - ry * a - up_h, cy + ry * a + low_h
+    e = 0.0045
+    m = smooth(-e, e, y - top) * smooth(-e, e, bottom - y) * (1 - smooth(0.96, 1.03, np.abs(u)))
+    ang = np.arctan2((y - cy) / ry, (x - cx) / rx)
+    crease = np.interp(ang.ravel(), np.linspace(-np.pi, np.pi, 721), np.convolve(np.random.default_rng(seed + 5).standard_normal(721), [0.25, 0.5, 0.25], "same")).reshape(ang.shape).astype(np.float32)
+    inner = 1 - smooth(1.0, 1.35, np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))
+    shade = np.where(y < cy, -0.10, 0.03) + 0.045 * crease - 0.16 * inner
+    for c in range(3):
+        col = lip[c] * np.exp(shade * (1.0, 1.15, 1.10)[c])
+        out[..., c] = out[..., c] * (1 - m) + col * m
+    # wet pink rim of the lids, seen as a thin line where the eyeball starts
+    for ex, ey in EYES:
+        rim = ellipse(x, y, ex, ey, 0.047, 0.036, 0.12)
+        for c in range(3):
+            out[..., c] *= np.exp(rim * (0.01, -0.07, -0.04)[c])
+    return out
+
+
+def write(path, lin):
+    img = np.stack([np.clip(to_srgb(np.clip(lin[..., c], 0, 1)) * 255, 0, 255).round().astype(np.uint8) for c in (2, 1, 0)], -1)
+    cv2.imwrite(str(path), img)
+
+
+def build(out_dir, fresh=False, log=print):
+    """replace skin.png by the generated skin; returns the entries for character_meta.json. fresh: skin.png was just projected
+    (a new photo build), otherwise an existing skin_photo.png is the photograph"""
+    d = Path(out_dir)
+    if fresh or not (d / "skin_photo.png").exists():
+        shutil.copy2(d / "skin.png", d / "skin_photo.png")
+    src = cv2.imread(str(d / "skin_photo.png"))
+    lin = to_linear(cv2.resize(src, (W, W), interpolation=cv2.INTER_AREA)[..., ::-1].astype(np.float32) / 255.0).astype(np.float32)
+    zone, donors, lips = region_masks(d / "head.obj", W)
+    y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
+    hole = opening(W)
+    for cx, cy in EYES:                                               # lids, lashes and their folds are not plain skin
+        hole = np.maximum(hole, (((x - cx) / 0.085) ** 2 + ((y - cy) / 0.062) ** 2 < 1).astype(np.float32))
+    beard, _ = beard_mask(lin, zone, donors, lips)
+    open_ = ((1 - cv2.dilate(np.maximum(lips, hole), np.ones((9, 9), np.uint8))) * (beard < 0.02)).astype(np.float32)
+    cov, bmap, rep = brows(lin, open_)
+    brow = cv2.dilate((cov > 0.04).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))).astype(np.float32)
+    prov = cv2.imread(str(d / "skin_provenance.png"))
+    seen = (cv2.resize(prov, (W, W), interpolation=cv2.INTER_AREA)[..., 2] > 215).astype(np.float32) if prov is not None else np.ones((W, W), np.float32)
+    plain = open_ * (1 - brow) * seen
+    face = np.maximum(donors, 0) * (y < 0.60)
+    tone = person_tone(lin, plain, face)
+    ck = [redness(lin, plain, tone, CENTRE + q * 0.135, 0.480, 0.055, 0.045) for q in (-1, 1)]
+    ck = [q for q in ck if q is not None]
+    nz = redness(lin, plain, tone, CENTRE, 0.440, 0.035, 0.030)
+    cheek = float(np.clip(0.045 + 0.5 * (np.mean(ck) if ck else 0.09), 0.03, 0.17))
+    nose = float(np.clip(0.060 + 0.5 * (nz if nz is not None else 0.12), 0.05, 0.20))
+    # the lip that shows below any moustache; only its hue and depth relative to the skin, inside what lips look like
+    ring = (lips > 0) & (opening(W) < 0.5) & (y > MOUTH[1] + 0.6 * MOUTH[3]) & (seen > 0.5)
+    own = np.log(np.maximum(np.median(lin[ring], 0), 2e-3) / tone) if ring.sum() > 50 else np.float32([-0.25, -0.62, -0.45])
+    typical = np.float32([-0.22, -0.62, -0.45])
+    lip = tone * np.exp(0.5 * typical + 0.5 * np.clip(own, typical - 0.30, typical + 0.25))
+    skin = generate(tone, lip, cheek, nose)
+    write(d / "skin_base.png", skin)
+    # marks: on the forehead, cheeks, nose and temples; the underside of the nose shows the edge of what the photo saw
+    ok = cv2.erode((plain * (y < 0.72) * (y > 0.12) * (np.abs(x - CENTRE) < 0.27) * (1 - ellipse(x, y, CENTRE, 0.496, 0.07, 0.04, 0.1))).astype(np.float32), np.ones((5, 5), np.uint8))
+    marks = find_marks(lin, ok)
+    skin *= np.exp(marks_layer(lin, marks))
+    write(d / "skin.png", skin)
+    meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
+            "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
+                "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
+                "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
+                "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
+    if min(rep.values()) > 0.4:                                       # both brows were followed
+        cv2.imwrite(str(d / "brow_map.png"), np.clip(bmap[..., [2, 1, 0, 3]] * 255, 0, 255).round().astype(np.uint8))
+        meta["brow_map_png"] = str((d / "brow_map.png").resolve())
+    log(f"skin: generated, tone {np.round(tone, 3).tolist()}, cheeks {cheek:.2f}, nose {nose:.2f}, {len(marks)} marks from the photos, brows {rep}")
+    return meta
+
+
+def register(out_dir):
+    """give an existing build the generated skin"""
+    d = Path(out_dir).resolve()
+    if d.name == "studio_photo":
+        raise SystemExit("studio_photo is a protected reference build")
+    p = d / "character_meta.json"
+    meta = json.loads(p.read_text())
+    if (d / "skin_photo.png").exists():
+        shutil.copy2(d / "skin_photo.png", d / "skin.png")
+    if (meta.get("facial_hair") or {}).get("detected") and ((d / "skin_shaven.png").exists() or meta.get("skin_shaven_png")):
+        import photo_beard                                            # the coverage of the beard comes from the photograph
+        photo_beard.build(d)
+    meta.update(build(d, fresh=True))
+    meta.pop("skin_shaven_png", None)                                 # no beard is in this skin
+    p.write_text(json.dumps(meta, indent=1))
+    return meta
+
+
+if __name__ == "__main__":
+    for folder in sys.argv[1:]:
+        register(folder)
