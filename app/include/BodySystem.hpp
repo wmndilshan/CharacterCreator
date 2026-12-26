@@ -13,9 +13,12 @@
 
 #include <array>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "FabricLook.hpp"
+#include "HandFoot.hpp"
 #include "BodyMotion.hpp"
 #include "GltfExporter.hpp"
 #include "body/smpl_body.hpp"
@@ -165,6 +168,10 @@ struct BodyGarment {
     GLuint vaoHem = 0, vboHem = 0, iboHem = 0;
     std::string category = "clothing";
     GLuint vao = 0, vboDyn = 0, vboUv = 0, ibo = 0;
+    // the triangles sorted by panel, for fabrics that differ from piece to piece (made when first needed)
+    struct PanelRange { std::string name; uint32_t first = 0, count = 0; };
+    std::vector<PanelRange> panelRanges;
+    GLuint iboPanels = 0;
 };
 
 // head-attached accessory (FLAME-local geometry, drawn with the head transform)
@@ -206,6 +213,8 @@ public:
     bool fastShading = true;       // BODY_FAST shader variant (interactive tier); stills use the full shader
     BodyShapeParams shape;
     BodyLook look;
+    HandFootState limbs;           // finger and toe joints, hand and foot shape, nails
+    std::map<std::string, FabricRegions> fabric;   // garment -> region -> what the user changed (FabricLook.hpp)
     BodyPoseEuler pose;            // user pose (degrees); additive layer over motion when layerPoseOnMotion
     MotionPlayer motion;
     MotionGraphPlayer motionGraph;
@@ -241,6 +250,7 @@ public:
     glm::mat4 headWorld() const { return headWorld_; }   // FLAME local -> world (identity at rest)
     glm::vec3 headAlign() const { return headAlign_; }
     float floorY() const { return floorY_; }
+    bool shod() const;               // shoes hide the toes and hold them flat
     glm::vec3 jointWorld(int j) const;
     glm::mat3 jointWorldRot(int j) const { return posed_.G[j]; }   // world rotation of joint j (transform gizmos)
     glm::vec3 bodyCenterWorld() const;
@@ -419,6 +429,16 @@ public:
     size_t displayTris() const { return indexCount_ / 3; }
     std::string status;
 
+    // ---- hands and feet ----
+    const HandFootRig& limbRig() const { return limbRig_; }
+    glm::vec3 limbFocusWorld(int limb) const;   // middle of a hand (0 left, 1 right) or foot (2, 3) as posed
+    glm::vec3 limbNormalWorld(int limb) const;  // back of the hand / top of the foot as posed
+    // ---- fabric ----
+    static std::string fabricKey(const BodyGarment& g) { return g.name; }
+    FabricValues fabricBase(const BodyGarment& g) const;                                 // as the garment was made
+    FabricValues fabricOf(const BodyGarment& g, const std::string& panel) const;         // with the user's changes
+    static std::vector<std::string> fabricRegionNames(const BodyGarment& g);             // "", front, back, then the panels
+
     // ---- persistence ----
     void toJson(std::string& out) const;        // compact JSON text
     bool fromJson(const std::string& text);
@@ -461,10 +481,22 @@ private:
     std::vector<float> regionMask_[kRegionMorphs];   // Phase 20, per SMPL vertex
     void buildRegionMasks();
     void applyRegionMorphs(std::vector<float>& vs) const;
+    HandFootRig limbRig_;
+    std::vector<float> limbRest_;            // the rest surface with bent fingers and toes
+    std::vector<glm::mat3> limbRot_;
+    NailMesh nails_;
+    unsigned nailVao_ = 0, nailVbo_ = 0, nailIbo_ = 0;
+    std::unique_ptr<Shader> nailShader_;
+    void rebuildNails(const std::vector<float>& surf);
+    void uploadNails();
+    void drawNails(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L);
+    void setLimbUniforms(const Shader& sh) const;
+    bool specialFabric(const BodyGarment& g) const;
+    void drawGarmentFabric(const Shader& sh, BodyGarment& g, bool translucent);
     unsigned wireProg_ = 0, wireVao_ = 0, wireVbo_ = 0, wireEbo_ = 0;
     unsigned seamProg_ = 0, detailProg_ = 0;
     size_t wireCount_ = 0, wireFacesSig_ = 0;
-    std::unique_ptr<Shader> shader_, shaderFast_, floorShader_, garmentShader_;
+    std::unique_ptr<Shader> shader_, shaderFast_, floorShader_, garmentShader_, garmentSpecial_;   // special: satin, herringbone, rib, leather, net, dots
     std::vector<BodyGarment> garments_;
     std::vector<HeadAccessory> headAcc_;
     std::vector<uint16_t> idxCpu_;
@@ -492,7 +524,7 @@ private:
     double clothAccum_ = 0.0, clothLastTickMs_ = 0.0;
     bool clothInFixedTick_ = false;
     uint64_t clothTicks_ = 0, clothDroppedTicks_ = 0;
-    void drawGarments(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L);
+    void drawGarments(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L, bool translucent = false);
     GLuint vao_ = 0, vboStatic_ = 0, vboDyn_ = 0, ibo_ = 0;
     GLuint floorVao_ = 0, floorVbo_ = 0;
     GLuint texLut_ = 0, texDetail_ = 0, texPigment_ = 0, texChrom_ = 0, texHairPatch_ = 0;

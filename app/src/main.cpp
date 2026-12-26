@@ -20,6 +20,8 @@
 #include "FBHairStudio.hpp"
 #include "StillView.hpp"
 #include "GazeTarget.hpp"
+#include "LivePose.hpp"
+#include "DetailOps.hpp"
 #include "GroomOps.hpp"
 #include "HairProductionEngine.hpp"
 #include "Mesh.hpp"
@@ -257,6 +259,10 @@ struct ResearchState {
     fb::LipDentalParams lipDental;
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
+    fb::FBLashParams lashParams;
+    fb::FBLashRenderer* lashRenderer = nullptr;
+    int lashSerial = 0;              // the hairs were rebuilt
+    fb::SmileStyle smile;
     fb::FBBeardParams beardParams;
     fb::FBBeardParams beardPhoto;   // the photographed beard as measured, to return to after trying styles
     bool hasBeardPhoto = false;
@@ -912,6 +918,16 @@ void drawScene(
                 grpSh.setMat3("uNormalMatrix", normalMat);
             } else {
                 gpuMesh.drawGroup(grp);
+                if (useBackfaceCull && matId == 1 && gResearch.mouthOpenQ0) {
+                    // in an open mouth the inside of the head shows behind the upper teeth: draw it (dark), not the background.
+                    // Pushed about 5 mm back, or it would come through where the cheeks fold
+                    glCullFace(GL_FRONT);
+                    glEnable(GL_POLYGON_OFFSET_FILL);
+                    glPolygonOffset(4.0f, 12000.0f);
+                    gpuMesh.drawGroup(grp);
+                    glDisable(GL_POLYGON_OFFSET_FILL);
+                    glCullFace(GL_BACK);
+                }
             }
         }
 
@@ -962,7 +978,20 @@ void drawScene(
             glDepthMask(GL_TRUE);
             if (useBackfaceCull) glEnable(GL_CULL_FACE);
         }
-        if (deferBlendedLashes) {
+        const bool hairLashes = gResearch.studioHD && gResearch.lashRenderer && gResearch.lashRenderer->ready() && mode == 0;
+        if (deferBlendedLashes && hairLashes) {
+            fb::FBBrowLights bl;
+            bl.keyDir = dirFromAngles(light.keyAzimuthDeg + light.rigYawDeg, light.keyElevationDeg);
+            bl.keyColor = light.keyTint * light.keyIntensity;
+            bl.fillDir = dirFromAngles(-light.keyAzimuthDeg - 35.0f + light.rigYawDeg, 10.0f);
+            bl.fillColor = light.fillTint * light.fillIntensity;
+            bl.rimDir = dirFromAngles(160.0f + light.rigYawDeg, 24.0f);
+            bl.rimColor = glm::vec3(0.95f, 0.97f, 1.0f) * light.rimIntensity;
+            bl.ambient = light.ambientStrength;
+            bl.toneMapLegacy = cc::rendering::features().colour.toneMap == 0 ? 1 : 0;
+            if (gResearch.lashParams.enabled && gResearch.lashParams.style != 0)
+                gResearch.lashRenderer->draw(model, view, proj, camPos, glm::vec2(float(fbWidth), float(fbHeight)), bl, gResearch.lashParams);
+        } else if (deferBlendedLashes) {
             // Draw feathered individual-cilia eyelashes AFTER opaque skin + eyes with depth-write OFF and ZERO discard!
             fSh.use();
             glDisable(GL_CULL_FACE);
@@ -1799,6 +1828,14 @@ int main(int argc, char** argv) {
             std::cerr << "Warning: browRenderer init failed: " << berr << "\n";
         }
     }
+    fb::FBLashRenderer lashRenderer;
+    {
+        std::string lerr;
+        if (std::getenv("FBH_CARD_LASHES") == nullptr && lashRenderer.init(cfg.shaderDir, lerr)) gResearch.lashRenderer = &lashRenderer;
+        else if (!lerr.empty()) std::cerr << "Warning: lashRenderer init failed: " << lerr << "\n";
+    }
+    fb::EyeMotion eyeMotion;
+    fb::LivePose livePose;
     fb::FBBeardRenderer beardRenderer;
     {
         std::string berr;
@@ -4128,6 +4165,7 @@ int main(int argc, char** argv) {
     auto evaluateAndUpload = [&](double& outDeformMs, double& outUploadMs) {
         CC_PERF_SCOPE("face.evaluate_upload");
         ++gSceneSerial;
+        const fb::LivePoseScope liveScope(exprParams, livePose);
         auto td0 = std::chrono::high_resolution_clock::now();
         syncMouthOpenQ0();
         {
@@ -4156,6 +4194,11 @@ int main(int argc, char** argv) {
         if (gResearch.studioHD && browRenderer.ready()) {
             CC_PERF_SCOPE("face.evaluate_upload.brows");
             browRenderer.updateDeformed(meshData, gResearch.browParams);
+        }
+        if (gResearch.studioHD && gResearch.lashRenderer) {
+            CC_PERF_SCOPE("face.evaluate_upload.lashes");
+            lashRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.lashParams);
+            ++gResearch.lashSerial;
         }
         if (gResearch.studioHD && gResearch.beardParams.enabled) {
             CC_PERF_SCOPE("face.evaluate_upload.beard");

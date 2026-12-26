@@ -318,10 +318,10 @@ const std::vector<std::string>& groomOpNames() {
         "groom.state", "groom.begin", "groom.exit", "groom.generate", "groom.preview", "groom.save", "groom.load",
         "groom.description.add", "groom.description.select", "groom.description.remove", "groom.description.set", "groom.width_ramp",
         "groom.guide.add", "groom.guide.add_row", "groom.guide.auto", "groom.guide.list", "groom.guide.delete", "groom.guide.move_cv",
-        "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt",
+        "groom.guide.set_length", "groom.guide.normalize", "groom.guide.rebuild", "groom.guide.mirror", "groom.guide.sculpt", "groom.guide.pin",
         "groom.modifier.add", "groom.modifier.set", "groom.modifier.remove", "groom.modifier.move",
         "groom.mask.paint", "groom.mask.fill", "groom.mask.clear", "groom.region.paint", "groom.region.split", "groom.region.clear",
-        "groom.presets", "groom.render", "groom.settings", "groom.expression.check", "groom.inspect"};
+        "groom.tint.paint", "groom.tint.clear", "groom.presets", "groom.render", "groom.settings", "groom.expression.check", "groom.inspect"};
     return k;
 }
 
@@ -1054,19 +1054,71 @@ GroomOpResult groomApply(GroomOpContext& c, const std::string& op, const nlohman
             auto& d = targetDesc(s, a);
             const fbh::GroomSurface& S = surfaceOf(s);
             fbh::GuideBrush b;
-            if (!fbh::guideBrushFromName(a.str("brush", "comb"), b)) fail("INVALID_ARGUMENTS", "brush is comb, length, cut, smooth or puff");
+            if (!fbh::guideBrushFromName(a.str("brush", "comb"), b)) fail("INVALID_ARGUMENTS", "brush is comb, length, cut, smooth, puff, grab, part, pinch or scissors");
             if (!a.has("center")) fail("INVALID_ARGUMENTS", "sculpt needs center {az_deg, el_deg} | {point} | {screen}");
             glm::vec3 p, n;
             resolvePoint(c, args["center"], p, n, "center");
             const float radius = float(a.num("radius_cm", 3.0, 0.2, 30.0)) * 0.01f;
+            if (fbh::guideBrushInSpace(b)) {   // the place in the air, or the hair under a screen point
+                const auto& ce = args["center"];
+                glm::vec3 ro, rd;
+                if (ce.contains("point") && ce["point"].size() == 3) p = glm::vec3(ce["point"][0].get<float>(), ce["point"][1].get<float>(), ce["point"][2].get<float>());
+                else if (ce.contains("screen") && ce["screen"].size() == 2 && c.viewRay && c.viewRay(ce["screen"][0].get<double>(), ce["screen"][1].get<double>(), ro, rd))
+                    fbh::guidePointNearRay(d, ro, rd, radius, p);
+            }
             const float strength = float(a.num("strength", 0.5, 0.0, 1.0));
             glm::vec3 vec(0.0f);
-            if (b == fbh::GuideBrush::Comb) {
+            if (b == fbh::GuideBrush::Comb || b == fbh::GuideBrush::Grab || b == fbh::GuideBrush::Part) {
                 const glm::vec3 dir = resolveDir(S, args.contains("direction") ? args["direction"] : nlohmann::json(), p, n, "back");
                 vec = dir * float(a.num("distance_cm", 3.0, 0.0, 40.0)) * 0.01f;
             }
             data["changed"] = fbh::sculptGuides(S, d, p, radius, b, vec, strength, a.boolean("symmetry", false), growDefaults(d.kind).clearMm * 1e-3f);
             guidesEdited = true;
+            regen = true;
+        } else if (op == "groom.guide.pin") {   // brushes leave pinned guides alone
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const bool on = a.boolean("on", true);
+            int n = 0;
+            if (a.has("ids")) {
+                for (const auto& i : args["ids"]) {
+                    const int k = i.get<int>();
+                    if (k < 0 || k >= int(d.guides.size())) fail("UNKNOWN_GUIDE", "no guide " + std::to_string(k) + " (groom.guide.list)");
+                    d.guides[size_t(k)].pinned = on; ++n;
+                }
+            } else if (a.has("center")) {
+                glm::vec3 p, nr;
+                resolvePoint(c, args["center"], p, nr, "center");
+                const float radius = float(a.num("radius_cm", 2.0, 0.1, 30.0)) * 0.01f;
+                const float cx = surfaceOf(s).C.x;
+                const glm::vec3 m(2.0f * cx - p.x, p.y, p.z);
+                for (auto& g : d.guides)
+                    if (!g.cv.empty() && (glm::length(g.cv[0] - p) < radius || (a.boolean("symmetry", false) && glm::length(g.cv[0] - m) < radius))) { g.pinned = on; ++n; }
+            } else if (a.boolean("all", false)) {
+                for (auto& g : d.guides) { g.pinned = on; ++n; }
+            } else fail("INVALID_ARGUMENTS", "pin needs ids, center + radius_cm, or all: true");
+            data["changed"] = n;
+            data["pinned"] = std::count_if(d.guides.begin(), d.guides.end(), [](const auto& g) { return g.pinned; });
+        } else if (op == "groom.tint.paint") {
+            requireManual();
+            auto& d = targetDesc(s, a);
+            const fbh::GroomSurface& S = surfaceOf(s);
+            if (!a.has("center")) fail("INVALID_ARGUMENTS", "tint needs center {az_deg, el_deg} | {point} | {screen}");
+            glm::vec3 p, n, col(0.62f, 0.18f, 0.16f);
+            resolvePoint(c, args["center"], p, n, "center");
+            if (a.has("color")) {
+                if (!args["color"].is_array() || args["color"].size() != 3) fail("INVALID_ARGUMENTS", "color is [r, g, b], 0 to 1");
+                for (int k = 0; k < 3; ++k) col[k] = std::clamp(args["color"][size_t(k)].get<float>(), 0.0f, 1.0f);
+            }
+            const float amount = a.boolean("erase", false) ? 0.0f : float(a.num("amount", 1.0, 0.0, 1.0));
+            const float radius = float(a.num("radius_cm", 3.0, 0.1, 30.0)) * 0.01f, k = float(a.num("strength", 1.0, 0.0, 1.0));
+            data["vertices"] = fbh::paintTint(S, d, p, n, radius, col, amount, k);
+            if (a.boolean("symmetry", false)) fbh::paintTint(S, d, glm::vec3(2.0f * S.C.x - p.x, p.y, p.z), glm::vec3(-n.x, n.y, n.z), radius, col, amount, k);
+            doc.surfaceVerts = S.V.size();
+            regen = true;
+        } else if (op == "groom.tint.clear") {
+            requireManual();
+            targetDesc(s, a).tint.clear();
             regen = true;
         } else if (op == "groom.modifier.add") {
             requireManual();

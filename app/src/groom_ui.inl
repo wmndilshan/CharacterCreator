@@ -10,7 +10,7 @@
 
 namespace groom20 {
 
-enum Tool : int { kSelect = 0, kAdd = 1, kSculpt = 2, kPaintMask = 3, kPaintRegion = 4 };
+enum Tool : int { kSelect = 0, kAdd = 1, kSculpt = 2, kPaintMask = 3, kPaintRegion = 4, kPin = 5, kTint = 6 };
 
 struct State {
     int tool = kSelect;
@@ -21,6 +21,11 @@ struct State {
     int paintMode = 1;             // 0 paint (value), 1 erase, 2 smooth
     float paintValue = 1.0f;
     int regionId = 1;
+    float tint[3] = {0.62f, 0.18f, 0.16f};
+    float tintAmount = 1.0f;
+    bool unpin = false, untint = false;
+    glm::vec3 grab{0.0f};          // where a brush that works in space took hold
+    glm::vec3 stroke{0.0f, 0.0f, 1.0f};
     float addLengthCm = 15.0f;
     int addFlow = 0;
     int addCv = 10;
@@ -282,6 +287,7 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
             const bool back = glm::dot(g.n, camHead - g.cv[0]) < 0.0f;
             const bool sel = act && int(gi) == G.selGuide;
             const ImU32 col = sel ? IM_COL32(255, 255, 255, 255)
+                                  : g.pinned ? (back ? IM_COL32(90, 200, 250, 90) : IM_COL32(90, 200, 250, 255))
                                   : act ? (back ? IM_COL32(245, 170, 40, 90) : IM_COL32(245, 170, 40, 255))
                                         : (back ? IM_COL32(120, 160, 200, 60) : IM_COL32(120, 160, 200, 170));
             ImVec2 pts[64];
@@ -305,7 +311,15 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
         if (G.dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { G.dragging = false; studio.requestRegenerate(); }
         return;
     }
-    const bool wantMouse = (G.tool == kSelect && (G.hoverGuide >= 0 || G.dragging)) || (G.tool != kSelect && (G.surfHit || G.dragging));
+    // a brush that works in space takes hold of the hair under the pointer, also where it hangs free of the head
+    const bool space = G.tool == kSculpt && fbh::guideBrushInSpace(fbh::GuideBrush(G.brush));
+    glm::vec3 hold = G.hitP;
+    bool canHold = G.surfHit;
+    if (space && !G.dragging && inVp) {
+        canHold = fbh::guidePointNearRay(*D, ro, rd, G.brushRadiusCm * 0.01f, hold);
+        if (canHold) ImGui::GetForegroundDrawList()->AddCircle(toScreen(mvp, vm, ctx.fbHeight, hold), 6.0f, kU32Accent, 16, 2.0f);
+    }
+    const bool wantMouse = (space && canHold) || (G.tool == kSelect && (G.hoverGuide >= 0 || G.dragging)) || (G.tool != kSelect && (G.surfHit || G.dragging));
     if (wantMouse) ImGui::SetNextFrameWantCaptureMouse(true);
 
     auto brushRing = [&](float radiusCm, ImU32 col) {
@@ -358,9 +372,10 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
         } break;
         case kSculpt: {
             brushRing(G.brushRadiusCm, kU32Accent);
-            if (G.surfHit && !G.dragging && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (canHold && !G.dragging && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 G.dragging = true;
-                const glm::vec4 c = mvp * glm::vec4(G.hitP, 1.0f);
+                G.grab = hold;
+                const glm::vec4 c = mvp * glm::vec4(hold, 1.0f);
                 G.dragNdcZ = c.z / c.w;
                 G.lastPoint = mesh20::unprojectAt(ctx, vm, G.dragNdcZ);
             } else if (G.dragging && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -368,7 +383,21 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
                 const glm::vec3 delta = p - G.lastPoint;
                 const auto brush = fbh::GuideBrush(G.brush);
                 const bool moved = glm::length(delta) > 1e-5f;
-                if (G.surfHit && (moved || brush != fbh::GuideBrush::Comb)) {
+                if (moved) G.stroke = glm::normalize(delta);
+                if (space) {
+                    if (moved || brush != fbh::GuideBrush::Grab) {
+                        const float k = brush == fbh::GuideBrush::Grab ? std::max(0.3f, G.brushStrength) : std::min(1.0f, G.brushStrength * std::min(0.05f, io.DeltaTime) * 10.0f);
+                        fbh::sculptGuides(S, *D, G.grab, G.brushRadiusCm * 0.01f, brush, delta, k, G.symmetry, D->kind == fbh::DescKind::Scalp ? 0.0015f : 0.0003f);
+                        G.grab += delta;
+                        G.previewLive = studio.previewManualGuides();
+                    }
+                } else if (brush == fbh::GuideBrush::Part) {
+                    if (G.surfHit && moved) {
+                        fbh::sculptGuides(S, *D, G.hitP, G.brushRadiusCm * 0.01f, brush, G.stroke, G.brushStrength * std::min(1.0f, glm::length(delta) / 0.01f),
+                                          G.symmetry, D->kind == fbh::DescKind::Scalp ? 0.0015f : 0.0003f);
+                        G.previewLive = studio.previewManualGuides();
+                    }
+                } else if (G.surfHit && (moved || brush != fbh::GuideBrush::Comb)) {
                     const float k = brush == fbh::GuideBrush::Comb ? 1.0f : G.brushStrength * std::min(0.05f, io.DeltaTime) * 6.0f;
                     fbh::sculptGuides(S, *D, G.hitP, G.brushRadiusCm * 0.01f, brush, delta * 1.5f, brush == fbh::GuideBrush::Comb ? G.brushStrength : k,
                                       G.symmetry, D->kind == fbh::DescKind::Scalp ? 0.0015f : 0.0003f);
@@ -382,6 +411,29 @@ static void drawGroomViewport(CharacterCreatorContext& ctx, CharacterCreatorUISt
             if (!io.WantTextInput) {
                 if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) G.brushRadiusCm = std::max(0.3f, G.brushRadiusCm / 1.15f);
                 if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) G.brushRadiusCm = std::min(20.0f, G.brushRadiusCm * 1.15f);
+            }
+        } break;
+        case kPin: {
+            brushRing(G.brushRadiusCm, IM_COL32(250, 200, 80, 255));
+            if (G.surfHit && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float R = G.brushRadiusCm * 0.01f;
+                const glm::vec3 m(2.0f * S.C.x - G.hitP.x, G.hitP.y, G.hitP.z);
+                for (auto& g : D->guides)
+                    if (!g.cv.empty() && (glm::length(g.cv[0] - G.hitP) < R || (G.symmetry && glm::length(g.cv[0] - m) < R))) g.pinned = !G.unpin;
+            }
+        } break;
+        case kTint: {
+            brushRing(G.brushRadiusCm, G.untint ? IM_COL32(240, 240, 240, 255) : ImGui::GetColorU32(ImVec4(G.tint[0], G.tint[1], G.tint[2], 1.0f)));
+            if (G.surfHit && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                G.dragging = true;
+                const glm::vec3 col(G.tint[0], G.tint[1], G.tint[2]);
+                const float amt = G.untint ? 0.0f : G.tintAmount, k = std::min(1.0f, 0.3f + G.brushStrength);
+                fbh::paintTint(S, *D, G.hitP, G.hitN, G.brushRadiusCm * 0.01f, col, amt, k);
+                if (G.symmetry) fbh::paintTint(S, *D, glm::vec3(2.0f * S.C.x - G.hitP.x, G.hitP.y, G.hitP.z), glm::vec3(-G.hitN.x, G.hitN.y, G.hitN.z), G.brushRadiusCm * 0.01f, col, amt, k);
+                doc.surfaceVerts = S.V.size();
+            } else if (G.dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                G.dragging = false;
+                studio.requestRegenerate();
             }
         } break;
         case kPaintMask:
@@ -520,14 +572,15 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
     // ---- tool bar
     ImGui::Spacing();
     {
-        static const ui20::Seg kTools[5] = {
+        static const ui20::Seg kTools[7] = {
             {fbicon::kMousePointer2, nullptr, "Select / move guide CVs", "Click a CV, drag to move it (the strands follow live on the GPU); Del deletes the guide"},
             {fbicon::kPlus, nullptr, "Add guides", "Click on the head to plant a guide"},
-            {fbicon::kHand, nullptr, "Sculpt guides", "Comb / length / cut / smooth / puff brush; [ ] radius"},
+            {fbicon::kHand, nullptr, "Sculpt guides", "Comb, grab, part, puff, pinch, grow, cut and scissors; [ ] radius"},
             {fbicon::kPaintbrush, nullptr, "Paint density mask", "Paint where strands grow (white) and where not (black)"},
-            {fbicon::kPalette, nullptr, "Paint regions", "Region map: strands only follow guides of their own region (clean partings)"}};
-        ui20::segmented("##GroomTool", &G.tool, kTools, 5, ui20::kTool);
-        ImGui::SameLine(0.0f, 8.0f);
+            {fbicon::kPalette, nullptr, "Paint regions", "Region map: strands only follow guides of their own region (clean partings)"},
+            {fbicon::kPin, nullptr, "Pin guides", "Brushes leave pinned guides alone"},
+            {fbicon::kDroplets, nullptr, "Tint", "Paint a dye: strands take the colour of the place they grow from"}};
+        ui20::segmented("##GroomTool", &G.tool, kTools, 7, ui20::kTool);
         if (ui20::iconButton(fbicon::kRefreshCw, "Generate primitives", nullptr, "Regenerate the strands from the guides now", false, ui20::kTool)) run(ctx, "groom.generate");
         ImGui::SameLine(0.0f, 4.0f);
         if (ui20::iconButton(fbicon::kFlipHorizontal2, "Mirror guides", nullptr, "Mirror the guides on the subject's left onto the right", false, ui20::kTool))
@@ -548,14 +601,53 @@ static void drawGroomPanel(CharacterCreatorContext& ctx, bool& anyCommit) {
             ImGui::SliderInt("CVs##add", &G.addCv, 3, 32);
             break;
         case kSculpt: {
-            static const char* kBrushes[] = {"Comb", "Length", "Smooth", "Puff", "Cut"};
-            ImGui::SetNextItemWidth(avail * 0.45f);
-            ImGui::Combo("Brush##sculpt", &G.brush, kBrushes, 5);
+            static const char* kBrushes[] = {"Comb", "Grow", "Smooth", "Puff", "Shorten", "Grab", "Part", "Pinch", "Scissors"};
+            static const char* kTips[] = {"Turns the hair rooted under the brush", "Makes the hair longer", "Takes out kinks", "Lifts the hair at the roots",
+                                          "Makes the hair shorter everywhere under the brush", "Pulls a piece of hair where you take hold of it, also away from the head",
+                                          "Draw a line: the hair falls to both sides of it", "Gathers the hair under the brush into one lock", "Cuts the hair where the brush touches it"};
+            static const int kOrder[] = {0, 5, 6, 3, 2, 7, 1, 4, 8};
+            const float bw = std::floor((avail - 6.0f) / 3.0f);
+            for (int q = 0; q < 9; ++q) {
+                if (q % 3) ImGui::SameLine(0.0f, 3.0f);
+                const int i = kOrder[q];
+                const bool on = G.brush == i;
+                ImGui::PushStyleColor(ImGuiCol_Button, on ? kColAccentSoft : kColSurface);
+                ImGui::PushStyleColor(ImGuiCol_Border, on ? kColAccent : kColBorderCol);
+                if (ImGui::Button((std::string(kBrushes[i]) + "##gbrush").c_str(), ImVec2(bw, ui20::kDense))) G.brush = i;
+                uiProbeSetSelected(on);
+                ImGui::PopStyleColor(2);
+                ui20::tip(kBrushes[i], nullptr, kTips[i]);
+            }
             ImGui::SetNextItemWidth(avail * 0.45f);
             ImGui::SliderFloat("Radius cm##sculpt", &G.brushRadiusCm, 0.3f, 20.0f, "%.1f");
             ImGui::SetNextItemWidth(avail * 0.45f);
             ImGui::SliderFloat("Strength##sculpt", &G.brushStrength, 0.0f, 1.0f, "%.2f");
             ImGui::Checkbox("Symmetry (X)", &G.symmetry);
+        } break;
+        case kPin: {
+            int pinned = 0;
+            for (const auto& g : D->guides) pinned += g.pinned;
+            ImGui::Checkbox("Unpin", &G.unpin);
+            ImGui::SameLine();
+            ImGui::Checkbox("Symmetry (X)##pin", &G.symmetry);
+            ImGui::SetNextItemWidth(avail * 0.45f);
+            ImGui::SliderFloat("Radius cm##pin", &G.brushRadiusCm, 0.3f, 20.0f, "%.1f");
+            if (ImGui::Button("Pin all")) run(ctx, "groom.guide.pin", {{"all", true}, {"on", true}});
+            ImGui::SameLine();
+            if (ImGui::Button("Unpin all")) run(ctx, "groom.guide.pin", {{"all", true}, {"on", false}});
+            ImGui::SameLine();
+            ImGui::TextColored(kColTextMuted, "%d of %zu pinned", pinned, D->guides.size());
+        } break;
+        case kTint: {
+            ui20::colorProperty("Dye", G.tint);
+            ImGui::SetNextItemWidth(avail * 0.45f);
+            ImGui::SliderFloat("Amount##tint", &G.tintAmount, 0.05f, 1.0f, "%.2f");
+            ImGui::SetNextItemWidth(avail * 0.45f);
+            ImGui::SliderFloat("Radius cm##tint", &G.brushRadiusCm, 0.3f, 20.0f, "%.1f");
+            ImGui::Checkbox("Take the dye out", &G.untint);
+            ImGui::SameLine();
+            ImGui::Checkbox("Symmetry (X)##tint", &G.symmetry);
+            if (ImGui::Button("Remove all dye")) run(ctx, "groom.tint.clear");
         } break;
         case kPaintMask: {
             static const char* kModes[] = {"Paint", "Erase", "Smooth"};

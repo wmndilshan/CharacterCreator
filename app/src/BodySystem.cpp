@@ -214,12 +214,20 @@ void BodySystem::destroy() {
     if (detailProg_) glDeleteProgram(detailProg_);
     wireProg_ = seamProg_ = detailProg_ = 0;
     garmentShader_.reset();
+    garmentSpecial_.reset();
     texLut_ = texDetail_ = texPigment_ = texChrom_ = 0;
+    if (nailVao_) glDeleteVertexArrays(1, &nailVao_);
+    if (nailVbo_) glDeleteBuffers(1, &nailVbo_);
+    if (nailIbo_) glDeleteBuffers(1, &nailIbo_);
+    nailVao_ = nailVbo_ = nailIbo_ = 0;
+    nailShader_.reset();
     shader_.reset();
     shaderFast_.reset();
     floorShader_.reset();
     ready_ = false;
 }
+
+static HandFootState restingLimbs();
 
 bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir, const std::string& cacheDir, std::string& err) {
     namespace fs = std::filesystem;
@@ -247,8 +255,13 @@ bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir,
     }
     garmentShader_ = std::make_unique<Shader>();
     if (!garmentShader_->loadFromFiles(shaderDir + "/garment.vert", shaderDir + "/garment.frag", err)) { err = "garment: " + err; return false; }
+    garmentSpecial_ = std::make_unique<Shader>();
+    if (!garmentSpecial_->loadFromFiles(shaderDir + "/garment.vert", shaderDir + "/garment.frag", err, "#define FABRIC_SPECIAL\n")) { err = "garment (FABRIC_SPECIAL): " + err; return false; }
     floorShader_ = std::make_unique<Shader>();
     if (!floorShader_->loadFromFiles(shaderDir + "/studio_floor.vert", shaderDir + "/studio_floor.frag", err)) { err = "studio_floor: " + err; return false; }
+    nailShader_ = std::make_unique<Shader>();
+    if (!nailShader_->loadFromFiles(shaderDir + "/nail.vert", shaderDir + "/nail.frag", err)) { err = "nail: " + err; return false; }
+    limbRig_.init(smpl_.v_template, smpl_.faces, smpl_.joints);
 
     // skin textures (disk-cached: the sphere LUT and relief map take seconds to integrate)
     std::string cdir = cacheDir.empty() ? std::string() : cacheDir + "/body";
@@ -289,6 +302,7 @@ bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir,
     shape = BodyShapeParams{};
     for (int m = 0; m < kMeasCount; ++m) { shape.target[size_t(m)] = measAtZero_[size_t(m)]; shape.lock[size_t(m)] = true; }
     pose = posePreset(2);   // relaxed stand
+    limbs = restingLimbs();
 
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vboStatic_);
@@ -496,10 +510,19 @@ int BodySystem::bakeMotionGraphToTimeline(Timeline& tl, double seconds, int step
     return ci;
 }
 
+// nobody holds the fingers straight out while standing
+static HandFootState restingLimbs() {
+    HandFootState s;
+    for (const LimbPosePreset& p : handPoses()) if (std::string(p.id) == "relaxed") s.fingers = {p.pose, p.pose};
+    return s;
+}
+
 void BodySystem::rebuildShapeDependent() {
     auto t0 = Clock::now();
     smpl_.setBetas(shape.betas);
     applyRegionMorphs(smpl_.v_shaped);   // after the joints, so the skeleton is not moved by regional morphs
+    limbRig_.applyShape(smpl_.v_shaped, smpl_.joints, limbs);
+    limbRig_.locate(smpl_.v_shaped, smpl_.joints);
     const auto& vs = smpl_.v_shaped;
     measured_ = measureShape(vs, smpl_.joints);
     const glm::vec3 J15(smpl_.joints[15 * 3], smpl_.joints[15 * 3 + 1], smpl_.joints[15 * 3 + 2]);
@@ -554,6 +577,7 @@ void BodySystem::rebuildShapeDependent() {
         for (uint16_t i : smpl_.faces) dispFaces_.push_back(i);
     }
     restSub_ = rest;
+    rebuildNails(rest);
     restNrmSub_ = rnrm;
     displayVerts_ = rest.size() / 3;
     std::vector<float> sb(displayVerts_ * 14);
@@ -854,6 +878,15 @@ void BodySystem::poseNow() {
         }
         src = &shaped;
     }
+    HandFootState limbs = this->limbs;
+    if (shod()) limbs.toes = {};   // no curled toes through the leather
+    const bool bent = limbRig_.posed(limbs);   // fingers and toes bend in the rest frame, the body pose carries them on
+    limbRot_.clear();
+    if (bent) {
+        limbRest_ = *src;
+        limbRig_.applyPose(limbRest_, limbs, limbRot_);
+        src = &limbRest_;
+    }
     posed_.pos.resize(size_t(kV) * 3);
     posed_.rot.resize(size_t(kV) * 9);
     #pragma omp parallel for schedule(static)
@@ -872,6 +905,14 @@ void BodySystem::poseNow() {
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 3; ++c) posed_.rot[size_t(v) * 9 + size_t(r) * 3 + size_t(c)] = M[c][r];   // row-major rows R0..R2
     }
+    if (bent)
+        for (size_t k = 0; k < limbRot_.size(); ++k) {
+            float* r = &posed_.rot[size_t(limbRig_.touched()[k]) * 9];
+            glm::mat3 M;
+            for (int a = 0; a < 3; ++a) for (int c = 0; c < 3; ++c) M[c][a] = r[a * 3 + c];
+            M = M * limbRot_[k];
+            for (int a = 0; a < 3; ++a) for (int c = 0; c < 3; ++c) r[a * 3 + c] = M[c][a];
+        }
     zdecnMeanCorrectionMm = 0.0f;
     if (deformMode == 2 && hasNet_) {
         float x[144];
@@ -953,6 +994,7 @@ void BodySystem::poseNow() {
     glBindBuffer(GL_ARRAY_BUFFER, vboDyn_);
     glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(db.size() * sizeof(float)), db.data());
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    uploadNails();
     lastUploadMs = msSince(t2);
     cc::perf::addStageBytes(kPsUpload, db.size() * sizeof(float));
     perfLap.lap(kPsUpload);
@@ -1007,6 +1049,10 @@ bool BodySystem::update(double dt) {
     }
     // cheap change detection for static poses, motion graphs & live adjustments
     uint64_t h = zdskin::fnv1a(&pose, sizeof(pose));
+    h = zdskin::fnv1a(limbs.fingers.data(), sizeof(limbs.fingers), h);
+    h = zdskin::fnv1a(limbs.toes.data(), sizeof(limbs.toes), h);
+    const bool shoes = shod();
+    h = zdskin::fnv1a(&shoes, sizeof(shoes), h);
     h = zdskin::fnv1a(&headYawDeg, sizeof(float), h);
     h = zdskin::fnv1a(&headPitchDeg, sizeof(float), h);
     h = zdskin::fnv1a(&headRollDeg, sizeof(float), h);
@@ -1540,6 +1586,7 @@ void BodySystem::draw(const glm::mat4& view, const glm::mat4& proj, const glm::v
     sh.setVec3("uRimColor", L.rimColor);
     sh.setFloat("uAmbientStrength", L.ambient);
     cc::rendering::bindLightingUniforms(sh.id());
+    setLimbUniforms(sh);
 
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -1553,6 +1600,8 @@ void BodySystem::draw(const glm::mat4& view, const glm::mat4& proj, const glm::v
     glBindVertexArray(0);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_CULL_FACE);
+    drawNails(view, proj, camPos, L);
+    drawGarments(view, proj, camPos, L, true);   // sheer cloth, over the skin it lets through
 }
 
 void BodySystem::setPhotoDetail(const std::vector<uint8_t>& rgb, int res, float tileM) {
@@ -3343,14 +3392,24 @@ void BodySystem::stepCloth(double dt) {
     lastClothMs = msSince(t0);
 }
 
-void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L) {
+void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L, bool translucent) {
     bool any = false;
+    if (translucent) {
+        for (const BodyGarment& g : garments_) any |= g.visible && !g.procedural && fabric.count(fabricKey(g)) != 0;
+        if (!any) return;
+    }
     for (const BodyGarment& g : garments_) any |= g.visible;
     const bool anyWear = wearables_ && (wearables_->hasFootwear() || wearables_->hasSocks() || wearables_->accessoryCount() > 0);
     if (!any && !anyWear) return;
     if (any && garmentShader_) {
-    const Shader& sh = *garmentShader_;
-    sh.use();
+    const Shader* current = nullptr;
+    bool ready[2] = {false, false};
+    auto useFor = [&](const BodyGarment& g) -> const Shader& {
+    const bool special = specialFabric(g);
+    const Shader& sh = special ? *garmentSpecial_ : *garmentShader_;
+    if (current != &sh) { sh.use(); current = &sh; }
+    if (ready[special]) return sh;
+    ready[special] = true;
     sh.setMat4("uView", view);
     sh.setMat4("uProj", proj);
     sh.setMat4("uModel", glm::mat4(1.0f));
@@ -3360,24 +3419,20 @@ void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, cons
     sh.setVec3("uRimDir", L.rimDir); sh.setVec3("uRimColor", L.rimColor);
     sh.setFloat("uAmbientStrength", L.ambient);
     cc::rendering::bindLightingUniforms(sh.id());
+    return sh;
+    };
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);   // single-layer cloth: both sides visible (sleeve and hem interiors)
     glEnable(GL_POLYGON_OFFSET_FILL);
-    for (const BodyGarment& g : garments_) {
+    for (BodyGarment& g : garments_) {
         if (!g.visible) continue;
+        if (g.procedural && translucent) continue;
         if (g.procedural && g.name == "shoes" && wearables_ && wearables_->hasFootwear()) continue;
         if (g.procedural && g.name == "necklace" && wearables_ && wearables_->hasAccessoryKind(clo3d::AccessoryKind::Necklace)) continue;
+        const Shader& sh = useFor(g);
         glPolygonOffset(-1.0f - 0.8f * float(g.layer), -2.0f - 2.0f * float(g.layer));
-        sh.setVec3("uColor", g.color);
-        sh.setVec4("uFabric", glm::vec4(g.roughness, g.sheen, g.weaveStrength, std::max(0.2f, g.weaveScaleMm)));
-        sh.setInt("uWeave", g.weave);
-        sh.setFloat("uMetallic", g.name == "necklace" ? 1.0f : 0.0f);
         sh.setInt("uStrainView", showStrainMap && g.vboStrain ? 1 : 0);
         sh.setFloat("uFoldShading", g.procedural ? 0.0f : g.foldShading);
-        sh.setInt("uClothPattern", g.procedural ? 0 : g.clothPattern);
-        sh.setVec3("uPatternColor", g.patternColor);
-        sh.setFloat("uPatternScaleM", std::max(0.004f, g.patternScaleCm * 0.01f));
-        sh.setFloat("uPatternAngleRad", glm::radians(g.patternAngleDeg));
         sh.setInt("uSareeMode", (!g.procedural && g.saree.enabled) ? 1 : 0);
         if (!g.procedural && g.saree.enabled) {
             sh.setInt("uSareeFamily", g.saree.family);
@@ -3391,9 +3446,8 @@ void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, cons
             sh.setVec4("uSareeMotif", g.saree.motif);
             sh.setVec4("uSareeOptions", g.saree.options);
         }
-        glBindVertexArray(g.vao);
-        glDrawElements(GL_TRIANGLES, GLsizei(g.idx.size()), GL_UNSIGNED_INT, nullptr);
-        if (g.vaoHem && !g.hemEdges.empty()) {
+        drawGarmentFabric(sh, g, translucent);
+        if (g.vaoHem && !g.hemEdges.empty() && (fabricOf(g, "").opacity < 0.995f) == translucent) {
             glPolygonOffset(0.0f, 0.0f);   // a waistband's folded edge must not come through the shirt over it
             glBindVertexArray(g.vaoHem);
             glVertexAttrib1f(3, 0.0f);
@@ -3402,6 +3456,7 @@ void BodySystem::drawGarments(const glm::mat4& view, const glm::mat4& proj, cons
     }
     glBindVertexArray(0);
     glDisable(GL_POLYGON_OFFSET_FILL);
+    if (translucent) return;
 
     // 3D colour-coded seams matching the 2D Pattern Window
     bool hasSeams = false;
@@ -4076,6 +4131,8 @@ void BodySystem::drawHeadAccessories(const glm::mat4& view, const glm::mat4& pro
         sh.setVec4("uFabric", glm::vec4(a.roughness, 0.0f, 0.0f, 1.0f));
         sh.setFloat("uMetallic", a.metallic);
         sh.setInt("uWeave", 0);
+        sh.setFloat("uOpacity", 1.0f);
+        sh.setFloat("uMetalFabric", 0.0f);
         glBindVertexArray(a.vao);
         glDrawElements(GL_TRIANGLES, GLsizei(a.idx.size()), GL_UNSIGNED_INT, nullptr);
     }
@@ -4103,9 +4160,13 @@ bool BodySystem::exportRig(GltfSkinnedMesh& out, float fps, float seconds) {
     for (int j = 0; j < kJ; ++j) out.restJoints[size_t(j)] = glm::vec3(smpl_.joints[size_t(j) * 3], smpl_.joints[size_t(j) * 3 + 1], smpl_.joints[size_t(j) * 3 + 2]);
     GltfPrimitive& p = out.prim;
     p.pos.resize(kV); p.uv.clear();
-    for (int i = 0; i < kV; ++i) p.pos[size_t(i)] = glm::vec3(smpl_.v_shaped[size_t(i) * 3], smpl_.v_shaped[size_t(i) * 3 + 1], smpl_.v_shaped[size_t(i) * 3 + 2]);
+    std::vector<float> restV = smpl_.v_shaped;   // with the fingers and toes as posed: the file has no joints for them
+    HandFootState lw = limbs;
+    if (shod()) lw.toes = {};
+    if (limbRig_.posed(lw)) { std::vector<glm::mat3> unused; limbRig_.applyPose(restV, lw, unused); }
+    for (int i = 0; i < kV; ++i) p.pos[size_t(i)] = glm::vec3(restV[size_t(i) * 3], restV[size_t(i) * 3 + 1], restV[size_t(i) * 3 + 2]);
     std::vector<float> nrm;
-    zdskin::computeVertexNormals(smpl_.v_shaped, smpl_.faces, nrm);
+    zdskin::computeVertexNormals(restV, smpl_.faces, nrm);
     p.nrm.resize(kV);
     for (int i = 0; i < kV; ++i) p.nrm[size_t(i)] = glm::vec3(nrm[size_t(i) * 3], nrm[size_t(i) * 3 + 1], nrm[size_t(i) * 3 + 2]);
     p.idx.assign(smpl_.faces.begin(), smpl_.faces.end());
@@ -4402,6 +4463,36 @@ void BodySystem::toJson(std::string& out) const {
         for (int r = 0; r < kRegionMorphs; ++r) if (shape.regionMm[r] != 0.0f) rm[regionMorphDefs()[size_t(r)].id] = shape.regionMm[r];
         j["region_morphs_mm"] = rm;
     }
+    {   // hands, feet, nails: only what differs from the default
+        nlohmann::json lj = nlohmann::json::object();
+        const HandFootState d;
+        static const char* sideId[2] = {"left", "right"};
+        auto shapeOf = [](const auto& fields, const auto& v, const auto& def) {
+            nlohmann::json o = nlohmann::json::object();
+            for (const auto& f : fields) if (v.*f.ptr != def.*f.ptr) o[f.id] = v.*f.ptr;
+            return o;
+        };
+        auto poseOf = [](const LimbPose& p) {
+            nlohmann::json a = nlohmann::json::array();
+            for (const DigitPose& q : p) a.push_back({q.curl, q.spread, q.bend[0], q.bend[1], q.bend[2]});
+            return a;
+        };
+        auto nailOf = [](const NailStyle& n) {
+            nlohmann::json o = {{"enabled", n.enabled}, {"shape", nailShapeId(n.shape)}, {"color", {n.color.r, n.color.g, n.color.b}}};
+            for (const NailField& f : kNailFields) o[f.id] = n.*f.ptr;
+            return o;
+        };
+        for (int s = 0; s < 2; ++s) {
+            lj["hand"][sideId[s]] = shapeOf(handFields(), limbs.hand[size_t(s)], d.hand[0]);
+            lj["foot"][sideId[s]] = shapeOf(footFields(), limbs.foot[size_t(s)], d.foot[0]);
+            lj["fingers"][sideId[s]] = poseOf(limbs.fingers[size_t(s)]);
+            lj["toes"][sideId[s]] = poseOf(limbs.toes[size_t(s)]);
+        }
+        lj["fingernails"] = nailOf(limbs.fingernails);
+        lj["toenails"] = nailOf(limbs.toenails);
+        j["limbs"] = lj;
+        if (!fabric.empty()) j["fabric"] = fabric;
+    }
     j["targets"] = std::vector<float>(shape.target.begin(), shape.target.end());
     j["locks"] = std::vector<bool>(shape.lock.begin(), shape.lock.end());
     std::vector<float> pe;
@@ -4447,6 +4538,39 @@ bool BodySystem::fromJson(const std::string& text) {
     for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = 0.0f;
     if (j.contains("region_morphs_mm"))
         for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = j["region_morphs_mm"].value(regionMorphDefs()[size_t(r)].id, 0.0f);
+    limbs = restingLimbs();
+    if (j.contains("limbs") && j["limbs"].is_object()) {
+        const auto& lj = j["limbs"];
+        static const char* sideId[2] = {"left", "right"};
+        auto num = [](const nlohmann::json& o, const char* k, float def) { return o.contains(k) && o[k].is_number() ? o[k].get<float>() : def; };
+        auto sub = [&](const char* k, int s) { return lj.contains(k) && lj[k].is_object() ? lj[k].value(sideId[s], nlohmann::json()) : nlohmann::json(); };
+        auto readPose = [](const nlohmann::json& a, LimbPose& p) {
+            for (size_t d = 0; a.is_array() && d < size_t(kDigits) && d < a.size(); ++d)
+                if (a[d].is_array() && a[d].size() == 5) { p[d].curl = a[d][0]; p[d].spread = a[d][1]; for (size_t k = 0; k < 3; ++k) p[d].bend[k] = a[d][k + 2]; }
+        };
+        auto readNail = [&](const char* k, NailStyle& n) {
+            if (!lj.contains(k) || !lj[k].is_object()) return;
+            const auto& o = lj[k];
+            n.enabled = o.value("enabled", true);
+            for (int i = 0; i < int(NailShape::Count); ++i) if (o.value("shape", std::string()) == nailShapeId(i)) n.shape = i;
+            if (o.contains("color") && o["color"].size() == 3) n.color = glm::vec3(o["color"][0], o["color"][1], o["color"][2]);
+            for (const NailField& f : kNailFields) n.*f.ptr = std::clamp(num(o, f.id, n.*f.ptr), f.lo, f.hi);
+        };
+        for (int s = 0; s < 2; ++s) {
+            const auto h = sub("hand", s), f = sub("foot", s);
+            if (h.is_object()) for (const auto& x : handFields()) limbs.hand[size_t(s)].*x.ptr = std::clamp(num(h, x.id, limbs.hand[size_t(s)].*x.ptr), x.lo, x.hi);
+            if (f.is_object()) for (const auto& x : footFields()) limbs.foot[size_t(s)].*x.ptr = std::clamp(num(f, x.id, limbs.foot[size_t(s)].*x.ptr), x.lo, x.hi);
+            readPose(sub("fingers", s), limbs.fingers[size_t(s)]);
+            readPose(sub("toes", s), limbs.toes[size_t(s)]);
+        }
+        readNail("fingernails", limbs.fingernails);
+        readNail("toenails", limbs.toenails);
+    }
+    fabric.clear();
+    if (j.contains("fabric") && j["fabric"].is_object())
+        for (const auto& [g, regs] : j["fabric"].items())
+            if (regs.is_object()) for (const auto& [r, set] : regs.items())
+                if (set.is_object()) for (const auto& [k, x] : set.items()) if (x.is_number()) fabric[g][r][k] = x.get<float>();
     if (j.contains("targets") && j["targets"].size() == kMeasCount) for (int i = 0; i < kMeasCount; ++i) shape.target[size_t(i)] = j["targets"][size_t(i)];
     if (j.contains("locks") && j["locks"].size() == kMeasCount) for (int i = 0; i < kMeasCount; ++i) shape.lock[size_t(i)] = j["locks"][size_t(i)];
     if (j.contains("pose_euler_deg") && j["pose_euler_deg"].size() == kJ * 3)
@@ -4513,6 +4637,9 @@ bool BodySystem::fromJson(const std::string& text) {
 
 // ---- garment engine hand-over ----
 void BodySystem::deleteGarmentGL(BodyGarment& g) {
+    if (g.iboPanels) glDeleteBuffers(1, &g.iboPanels);
+    g.iboPanels = 0;
+    g.panelRanges.clear();
     if (g.vao) glDeleteVertexArrays(1, &g.vao);
     if (g.vaoSeam) glDeleteVertexArrays(1, &g.vaoSeam);
     if (g.vaoDet) glDeleteVertexArrays(1, &g.vaoDet);
@@ -4857,4 +4984,223 @@ void BodySystem::drawWire(const glm::mat4& view, const glm::mat4& proj, float al
     glBindVertexArray(0);
     glUseProgram(0);
 }
+// ---- hands, feet and nails ----
+glm::vec3 BodySystem::limbFocusWorld(int limb) const {
+    if (limb < 0 || limb > 3 || posed_.pos.size() != size_t(kV) * 3 || !limbRig_.ready()) return glm::vec3(0.0f);
+    const int j = limb < 2 ? 20 + limb : 5 + limb;   // wrist or ankle
+    const glm::vec3 mid = 0.5f * (limbRig_.root(limb) + limbRig_.joint(limb, 2, 1));
+    return posed_.T[j] + posed_.G[j] * (mid - limbRig_.root(limb)) - headAlign_;
+}
+
+glm::vec3 BodySystem::limbNormalWorld(int limb) const {
+    if (limb < 0 || limb > 3) return glm::vec3(0, 1, 0);
+    return posed_.G[limb < 2 ? 20 + limb : 5 + limb] * glm::vec3(0.0f, 1.0f, 0.0f);
+}
+
+void BodySystem::rebuildNails(const std::vector<float>& surf) {
+    nails_ = limbRig_.buildNails(surf, dispFaces_, smpl_.v_shaped, limbs);
+    if (nails_.idx.empty()) return;
+    if (!nailVao_) { glGenVertexArrays(1, &nailVao_); glGenBuffers(1, &nailVbo_); glGenBuffers(1, &nailIbo_); }
+    glBindVertexArray(nailVao_);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, nailIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(nails_.idx.size() * sizeof(uint16_t)), nails_.idx.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, nailVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(nails_.rest.size() * 9 * sizeof(float)), nullptr, GL_DYNAMIC_DRAW);
+    const GLsizei st = 9 * sizeof(float);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, st, reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, st, reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, st, reinterpret_cast<void*>(6 * sizeof(float)));
+    glBindVertexArray(0);
+}
+
+void BodySystem::uploadNails() {   // each plate is stiff: it moves with one vertex on the back of its finger end
+    if (nails_.idx.empty() || !nailVbo_) return;
+    std::vector<float> b(nails_.rest.size() * 9);
+    for (size_t i = 0; i < nails_.rest.size(); ++i) {
+        const NailVertex& v = nails_.rest[i];
+        const size_t a = nails_.anchor[i];
+        const float* r = &posed_.rot[a * 9];
+        glm::mat3 M;
+        for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) M[x][y] = r[y * 3 + x];
+        const glm::vec3 at(smpl_.v_shaped[a * 3], smpl_.v_shaped[a * 3 + 1], smpl_.v_shaped[a * 3 + 2]);
+        const glm::vec3 p = glm::vec3(posed_.pos[a * 3], posed_.pos[a * 3 + 1], posed_.pos[a * 3 + 2]) + M * (v.p - at), n = glm::normalize(M * v.n);
+        const float o[9] = {p.x, p.y, p.z, n.x, n.y, n.z, v.uv.x, v.uv.y, float(nails_.toe[i])};
+        std::memcpy(&b[i * 9], o, sizeof(o));
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, nailVbo_);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(b.size() * sizeof(float)), b.data());
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void BodySystem::drawNails(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const BodyLights& L) {
+    if (nails_.idx.empty() || !nailShader_ || clay || weightVizJoint_ >= 0) return;
+    const bool hidden = shod() || (wearables_ && wearables_->hasSocks());
+    const Shader& sh = *nailShader_;
+    sh.use();
+    sh.setMat4("uModel", glm::translate(glm::mat4(1.0f), -headAlign_));
+    sh.setMat4("uView", view);
+    sh.setMat4("uProj", proj);
+    sh.setVec3("uCamPos", camPos);
+    sh.setInt("uHideToes", hidden ? 1 : 0);
+    sh.setVec3("uSkin", faceSkinLinear_.x + faceSkinLinear_.y > 0.05f ? faceSkinLinear_ : glm::vec3(0.45f, 0.28f, 0.21f));
+    for (int k = 0; k < 2; ++k) {
+        const NailStyle& n = k ? limbs.toenails : limbs.fingernails;
+        const std::string i = "[" + std::to_string(k) + "]";
+        sh.setVec4(("uNailColor" + i).c_str(), glm::vec4(glm::pow(glm::clamp(n.color, 0.0f, 1.0f), glm::vec3(2.2f)), n.polish));
+        sh.setVec4(("uNailLook" + i).c_str(), glm::vec4(n.gloss, n.tipWhite, n.lengthMm, 0.0f));
+    }
+    sh.setVec3("uKeyDir", L.keyDir); sh.setVec3("uKeyColor", L.keyColor);
+    sh.setVec3("uFillDir", L.fillDir); sh.setVec3("uFillColor", L.fillColor);
+    sh.setVec3("uRimDir", L.rimDir); sh.setVec3("uRimColor", L.rimColor);
+    sh.setFloat("uAmbientStrength", L.ambient);
+    cc::rendering::bindLightingUniforms(sh.id());
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(nailVao_);
+    glDrawElements(GL_TRIANGLES, GLsizei(nails_.idx.size()), GL_UNSIGNED_SHORT, nullptr);
+    glBindVertexArray(0);
+}
+
+bool BodySystem::shod() const {
+    if (wearables_ && wearables_->hasFootwear()) return true;
+    for (const BodyGarment& g : garments_) if (g.visible && g.name == "shoes") return true;
+    return false;
+}
+
+void BodySystem::setLimbUniforms(const Shader& sh) const {
+    glm::vec4 q[80], look[4], sheen(0.0f);
+    float handX = 1e9f, footY = -1e9f;
+    for (int l = 0; l < 4; ++l) {
+        const LimbPose& P = l < 2 ? limbs.fingers[size_t(l)] : limbs.toes[size_t(l - 2)];
+        float amount, response = 0.0f;
+        if (l < 2) {
+            const HandShape& h = limbs.hand[size_t(l)];
+            look[l] = glm::vec4(h.knuckleCrease, h.knuckleTone, h.tendons, h.veins);
+            sheen[l] = h.knuckleSheen;
+            amount = h.tendons;
+            response = h.tendonResponse;
+        } else {
+            const FootShape& f = limbs.foot[size_t(l - 2)];
+            look[l] = glm::vec4(f.knuckleCrease, f.knuckleTone, f.tendons, f.veins);
+            amount = f.tendons;
+            response = 0.6f;
+        }
+        for (int d = 0; d < kDigits; ++d) {
+            // a stretched or strongly bent finger pulls its cord tight
+            const DigitPose& p = P[size_t(d)];
+            const float pull = std::clamp(p.curl < 0.0f ? -4.0f * p.curl : 0.8f * p.curl, 0.0f, 1.0f) + 0.3f * std::clamp(std::abs(p.spread) / 20.0f, 0.0f, 1.0f);
+            for (int j = 0; j < 4; ++j) q[(l * kDigits + d) * 4 + j] = glm::vec4(limbRig_.joint(l, d, j), amount * (1.0f + 1.6f * response * pull));
+        }
+        if (l < 2) handX = std::min(handX, std::abs(limbRig_.root(l).x) + 0.004f);
+        else footY = std::max(footY, limbRig_.root(l).y + 0.02f);
+    }
+    glUniform4fv(glGetUniformLocation(sh.id(), "uDigit"), 80, &q[0].x);
+    glUniform4fv(glGetUniformLocation(sh.id(), "uLimbLook"), 4, &look[0].x);
+    sh.setVec4("uLimbSheen", sheen);
+    sh.setVec2("uLimbGate", glm::vec2(limbRig_.ready() ? handX : 1e9f, limbRig_.ready() ? footY : -1e9f));
+}
+
+// ---- fabric ----
+FabricValues BodySystem::fabricBase(const BodyGarment& g) const {
+    FabricValues v;
+    v.color = g.color; v.patternColor = g.patternColor;
+    v.roughness = g.roughness; v.sheen = g.sheen;
+    v.metalness = g.name == "necklace" ? 1.0f : 0.0f;
+    v.weave = float(g.weave); v.weaveScaleMm = g.weaveScaleMm; v.weaveStrength = g.weaveStrength;
+    v.pattern = g.procedural ? 0.0f : float(g.clothPattern); v.patternScaleCm = g.patternScaleCm; v.patternAngleDeg = g.patternAngleDeg;
+    return v;
+}
+
+FabricValues BodySystem::fabricOf(const BodyGarment& g, const std::string& panel) const {
+    FabricValues v = fabricBase(g);
+    const auto it = fabric.find(fabricKey(g));
+    if (it == fabric.end()) return v;
+    if (const auto w = it->second.find(""); w != it->second.end()) fabricApply(v, w->second);
+    if (panel.empty()) return v;
+    for (const char* half : {"front", "back"})          // the half first, then the exact piece
+        if (const auto r = it->second.find(half); r != it->second.end() && panel != half && fabricRegionHas(half, panel)) fabricApply(v, r->second);
+    if (const auto r = it->second.find(panel); r != it->second.end()) fabricApply(v, r->second);
+    return v;
+}
+
+std::vector<std::string> BodySystem::fabricRegionNames(const BodyGarment& g) {
+    std::vector<std::string> n = {""};
+    for (const char* half : {"front", "back"})
+        for (const std::string& p : g.panelNames) if (fabricRegionHas(half, p)) { n.push_back(half); break; }
+    for (const std::string& p : g.panelNames) if (std::find(n.begin(), n.end(), p) == n.end()) n.push_back(p);
+    return n;
+}
+
+bool BodySystem::specialFabric(const BodyGarment& g) const {
+    auto special = [](const FabricValues& f) { return f.weave > 3.5f || f.pattern > 3.5f; };
+    if (special(fabricOf(g, ""))) return true;
+    const auto it = fabric.find(fabricKey(g));
+    if (it != fabric.end()) for (const auto& [r, s] : it->second) if (!r.empty() && special(fabricOf(g, r))) return true;
+    return false;
+}
+
+void BodySystem::drawGarmentFabric(const Shader& sh, BodyGarment& g, bool translucent) {
+    auto set = [&](const FabricValues& f) {
+        sh.setVec3("uColor", f.color);
+        sh.setVec4("uFabric", glm::vec4(f.roughness, f.sheen, f.weaveStrength, std::max(0.2f, f.weaveScaleMm)));
+        sh.setInt("uWeave", int(f.weave + 0.5f));
+        sh.setFloat("uMetallic", g.name == "necklace" ? 1.0f : 0.0f);
+        sh.setFloat("uMetalFabric", g.name == "necklace" ? 0.0f : f.metalness);
+        sh.setFloat("uOpacity", f.opacity);
+        sh.setFloat("uRelief", f.relief);
+        sh.setFloat("uGrainRad", glm::radians(f.grainDeg));
+        sh.setInt("uClothPattern", int(f.pattern + 0.5f));
+        sh.setVec3("uPatternColor", f.patternColor);
+        sh.setFloat("uPatternScaleM", std::max(0.004f, f.patternScaleCm * 0.01f));
+        sh.setFloat("uPatternAngleRad", glm::radians(f.patternAngleDeg));
+    };
+    auto begin = [&] {
+        if (!translucent) return;
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    };
+    const auto it = fabric.find(fabricKey(g));
+    bool pieces = false;
+    if (it != fabric.end() && g.panel.size() == g.pos.size() && !g.panelNames.empty())
+        for (const auto& [r, s] : it->second) pieces |= !r.empty() && !s.empty();
+    glBindVertexArray(g.vao);
+    if (!pieces) {
+        const FabricValues f = fabricOf(g, "");
+        if ((f.opacity < 0.995f) != translucent) return;
+        set(f);
+        begin();
+        glDrawElements(GL_TRIANGLES, GLsizei(g.idx.size()), GL_UNSIGNED_INT, nullptr);
+        glDisable(GL_BLEND);
+        return;
+    }
+    if (!g.iboPanels) {
+        std::vector<std::vector<uint32_t>> byPanel(g.panelNames.size());
+        for (size_t t = 0; t + 2 < g.idx.size(); t += 3) {
+            const int p = std::clamp(g.panel[g.idx[t]], 0, int(byPanel.size()) - 1);
+            byPanel[size_t(p)].insert(byPanel[size_t(p)].end(), {g.idx[t], g.idx[t + 1], g.idx[t + 2]});
+        }
+        std::vector<uint32_t> all;
+        g.panelRanges.clear();
+        for (size_t p = 0; p < byPanel.size(); ++p) {
+            if (byPanel[p].empty()) continue;
+            g.panelRanges.push_back({g.panelNames[p], uint32_t(all.size()), uint32_t(byPanel[p].size())});
+            all.insert(all.end(), byPanel[p].begin(), byPanel[p].end());
+        }
+        glGenBuffers(1, &g.iboPanels);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.iboPanels);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(all.size() * sizeof(uint32_t)), all.data(), GL_STATIC_DRAW);
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.iboPanels);
+    begin();
+    for (const auto& r : g.panelRanges) {
+        const FabricValues f = fabricOf(g, r.name);
+        if ((f.opacity < 0.995f) != translucent) continue;
+        set(f);
+        glDrawElements(GL_TRIANGLES, GLsizei(r.count), GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(r.first) * sizeof(uint32_t)));
+    }
+    glDisable(GL_BLEND);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);   // the vertex array keeps its own order
+}
+
 }  // namespace fb

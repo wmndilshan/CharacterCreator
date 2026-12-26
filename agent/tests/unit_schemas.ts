@@ -28,3 +28,14 @@ test("tool specs are portable JSON Schema", () => {
   const g = routeGroups("adjust arm energy and build a mandiya dance sequence in the motion graph");
   assert.ok(g.includes("body"), "motion graph prompt should route to body tool group");
 });
+
+test("detail tools exist and are routed from plain requests", () => {
+  for (const nm of ["face.eye_motion", "face.eyelashes", "face.smile_style", "face.list_markers", "face.edit_marker", "body.hands", "body.feet", "body.nails",
+    "garment.set_fabric_look", "garment.fabric_state", "groom.tint", "render.height_ruler", "render.focus_limb"]) {
+    assert.equal(ALL_TOOLS.filter((t) => t.name === nm).length, 1, nm);
+  }
+  assert.equal(new Set(ALL_TOOLS.map((t) => t.name)).size, ALL_TOOLS.length, "tool names are unique");
+  const want: [string, string][] = [["longer lashes with more curl", "character"], ["make a fist with the left hand", "body"], ["paint the toenails red", "body"],
+    ["give the teeth a small gap", "character"], ["turn the jeans into satin", "garment"], ["add a red streak to the hair", "groom"]];
+  for (const [ask, group] of want) assert.ok(routeGroups(ask).includes(group), `${ask} -> ${group}`);
+});

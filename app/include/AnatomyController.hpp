@@ -74,6 +74,12 @@ struct HeadSculptParams {
     float teethArchWidthMm = 0.0f;      // [-4, +4]   total arch width change
     float teethUpperProtrusionMm = 0.0f;// [-3, +4]   upper arch forward (overjet)
     float teethLowerProtrusionMm = 0.0f;// [-3, +4]   lower arch forward (underbite)
+    float teethWorn = 0.0f;        // [0, 1] biting edges ground flat
+    float teethLowerShiftMm = 0.0f; // [-3, 3] lower arch to the side, + = the character's left
+    float teethGapMm = 0.0f;       // [0, 3] between the upper front teeth
+    float teethCrowding = 0.0f;    // [0, 1] turned and crossed teeth
+    float teethCanineMm = 0.0f;    // [-1, 2]
+    float teethGumLineMm = 0.0f;   // [-1.5, 2] + = the gum covers more of the tooth
 
     // Phase 20 direct mesh sculpt layer (MeshEditor): sparse per-vertex offsets in metres (rest frame, OBJ vertex index,
     // sorted by index). Applied after the parametric sculpt and before expressions, so expressions animate the sculpted

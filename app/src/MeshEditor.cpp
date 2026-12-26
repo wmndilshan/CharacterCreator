@@ -653,6 +653,191 @@ int MeshEditor::transformSelection(const std::vector<glm::vec3>& pos, const glm:
     return int(moved.size());
 }
 
+std::vector<float> MeshEditor::surfaceDistance(const std::vector<glm::vec3>& pos, int from, float R) const {
+    std::vector<float> dist(nV_, std::numeric_limits<float>::max());
+    using QE = std::pair<float, uint32_t>;
+    std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+    dist[size_t(from)] = 0.0f;
+    q.push({0.0f, uint32_t(from)});
+    while (!q.empty()) {
+        auto [d, v] = q.top();
+        q.pop();
+        if (d > dist[v]) continue;
+        for (uint32_t n : adj_[v]) {
+            const float nd = d + glm::length(pos[n] - pos[v]);
+            if (nd < dist[n] && nd <= R) { dist[n] = nd; q.push({nd, n}); }
+        }
+    }
+    return dist;
+}
+
+int MeshEditor::markerIndex(const std::string& id) const {
+    for (size_t i = 0; i < markers.size(); ++i) if (markers[i].id == id) return int(i);
+    return -1;
+}
+
+int MeshEditor::addMarker(int vertex, const std::string& name) {
+    if (vertex < 0 || size_t(vertex) >= nV_) return -1;
+    for (size_t i = 0; i < markers.size(); ++i) if (markers[i].v == vertex) return int(i);
+    Marker m;
+    int n = 1;
+    do { m.id = "point_" + std::to_string(n++); } while (markerIndex(m.id) >= 0);
+    m.name = name.empty() ? "Point " + std::to_string(n - 1) : name;
+    m.v = vertex;
+    m.custom = true;
+    markers.push_back(m);
+    return int(markers.size()) - 1;
+}
+
+void MeshEditor::buildMarkers(const std::vector<glm::vec3>& P) {
+    markers.clear();
+    if (!hasLandmarks() || P.size() != nV_) return;
+    auto lm = [&](int i) { return landmark(P, i); };
+    auto nearest = [&](const glm::vec3& p) {
+        int best = -1;
+        float bd = 1e9f;
+        for (size_t i = 0; i < nV_; ++i) {
+            const int r = vRegion_[i];
+            if (r < 0 || !regionIsSkin(r)) continue;
+            const float d = glm::dot(P[i] - p, P[i] - p);
+            if (d < bd) { bd = d; best = int(i); }
+        }
+        return best;
+    };
+    auto add = [&](const char* id, const char* name, const glm::vec3& p) {
+        const int v = nearest(p);
+        if (v < 0) return;
+        for (const auto& m : markers) if (m.v == v) return;
+        markers.push_back({id, name, v, false, false});
+    };
+    // both sides from one point: the right one is the mirror vertex where the mesh has it
+    auto pair = [&](const char* id, const char* name, const glm::vec3& left, const glm::vec3& right) {
+        const std::string li = std::string("left_") + id, ri = std::string("right_") + id;
+        const std::string ln = std::string("Left ") + name, rn = std::string("Right ") + name;
+        const int v = nearest(left);
+        if (v < 0) return;
+        const int m = mirrorOf(v);
+        add(li.c_str(), ln.c_str(), left);
+        add(ri.c_str(), rn.c_str(), m >= 0 ? P[size_t(m)] : right);
+    };
+    const glm::vec3 bridge = lm(27), chin = lm(8);
+    const float face = std::max(0.05f, bridge.y - chin.y);
+    add("forehead", "Forehead", bridge + glm::vec3(0.0f, 0.42f * face, 0.0f));
+    add("brow_centre", "Between the brows", bridge + glm::vec3(0.0f, 0.11f * face, 0.0f));
+    add("nose_root", "Nose root", bridge);
+    add("nose_bridge", "Nose bridge", lm(28));
+    add("nose_tip", "Nose tip", lm(30));
+    add("nose_base", "Under the nose", lm(33));
+    add("upper_lip", "Upper lip", lm(51));
+    add("lower_lip", "Lower lip", lm(57));
+    add("chin_crease", "Chin crease", 0.55f * lm(57) + 0.45f * chin);
+    add("chin", "Chin", 0.25f * lm(57) + 0.75f * chin);
+    add("chin_bottom", "Under the chin", chin);
+    pair("nose_wing", "nose wing", lm(35), lm(31));
+    pair("mouth_corner", "mouth corner", lm(54), lm(48));
+    pair("brow_peak", "brow peak", lm(24), lm(19));
+    pair("brow_tail", "brow tail", lm(26), lm(17));
+    pair("eye_inner", "inner eye corner", lm(42), lm(39));
+    pair("eye_outer", "outer eye corner", lm(45), lm(36));
+    pair("under_eye", "under eye", 0.5f * (lm(46) + lm(47)) - glm::vec3(0, 0.11f * face, 0), 0.5f * (lm(40) + lm(41)) - glm::vec3(0, 0.11f * face, 0));
+    pair("cheekbone", "cheekbone", 0.62f * lm(45) + 0.38f * lm(14) - glm::vec3(0, 0.12f * face, 0), 0.62f * lm(36) + 0.38f * lm(2) - glm::vec3(0, 0.12f * face, 0));
+    pair("cheek", "cheek", 0.55f * lm(54) + 0.45f * lm(13) + glm::vec3(0, 0.08f * face, 0), 0.55f * lm(48) + 0.45f * lm(3) + glm::vec3(0, 0.08f * face, 0));
+    pair("temple", "temple", lm(16) + glm::vec3(0, 0.25f * face, 0), lm(0) + glm::vec3(0, 0.25f * face, 0));
+    pair("jaw_angle", "jaw angle", lm(12), lm(4));
+    pair("jaw", "jaw line", lm(10), lm(6));
+}
+
+int MeshEditor::moveMarker(const std::vector<glm::vec3>& pos, int i, const glm::vec3& offsetMm, const MarkerMove& o) {
+    if (i < 0 || size_t(i) >= markers.size() || pos.size() != nV_) return 0;
+    const float lim = brush.maxOffsetMm;
+    glm::vec3 want = offsetMm;
+    if (glm::length(want) > lim) want *= lim / glm::length(want);
+    struct Point { int v; glm::vec3 d; };
+    std::vector<Point> pt;
+    auto put = [&](int v, const glm::vec3& d) { for (auto& p : pt) if (p.v == v) return; pt.push_back({v, d}); };
+    const int v0 = markers[size_t(i)].v;
+    if (!editable(uint32_t(v0))) return 0;
+    put(v0, want * 0.001f - layer[size_t(v0)]);
+    if (o.symmetry) {
+        // the marker of the same name on the other side; for the rest the mirror vertex, which uneven heads do not always have
+        const std::string& id = markers[size_t(i)].id;
+        const int other = id.rfind("left_", 0) == 0 ? markerIndex("right_" + id.substr(5)) : id.rfind("right_", 0) == 0 ? markerIndex("left_" + id.substr(6)) : -1;
+        const int m = other >= 0 ? markers[size_t(other)].v : mirrorOf(v0);
+        bool held = false;
+        for (const auto& k : markers) held = held || (k.v == m && k.pinned);
+        if (m >= 0 && m != v0 && !held && editable(uint32_t(m))) put(m, glm::vec3(-want.x, want.y, want.z) * 0.001f - layer[size_t(m)]);
+        else if (m == v0) pt[0].d.x = want.x * 0.001f - layer[size_t(v0)].x;
+    }
+    if (glm::length(pt[0].d) < 1e-7f && (pt.size() < 2 || glm::length(pt[1].d) < 1e-7f)) return 0;
+    const size_t moving = pt.size();
+    const float R = std::max(3.0f, o.reachMm) * 0.001f;
+    std::vector<std::vector<float>> dist;
+    for (size_t k = 0; k < moving; ++k) dist.push_back(surfaceDistance(pos, pt[k].v, R));
+    for (const auto& m : markers) {      // what has to stay
+        if (!m.pinned && !o.stabilise) continue;
+        bool near = false;
+        for (size_t k = 0; k < moving; ++k) near = near || dist[k][size_t(m.v)] <= R;
+        if (!near) continue;
+        const size_t n = pt.size();
+        put(m.v, glm::vec3(0.0f));
+        if (pt.size() > n) dist.push_back(surfaceDistance(pos, m.v, R));
+    }
+    // smooth bumps around every point, scaled so that together they give each point exactly its own move
+    const size_t n = pt.size();
+    auto bump = [&](float d) { const float t = d / R; return t >= 1.0f ? 0.0 : double(std::pow(1.0f - t, 4.0f) * (4.0f * t + 1.0f)); };
+    std::vector<double> A(n * (n + 3), 0.0);
+    auto at = [&](size_t r, size_t c) -> double& { return A[r * (n + 3) + c]; };
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) at(r, c) = bump(0.5f * (dist[c][size_t(pt[r].v)] < 1e8f ? dist[c][size_t(pt[r].v)] : 1e8f) + 0.5f * (dist[r][size_t(pt[c].v)] < 1e8f ? dist[r][size_t(pt[c].v)] : 1e8f)) + (r == c ? 1e-4 : 0.0);
+        for (int k = 0; k < 3; ++k) at(r, n + size_t(k)) = double(pt[r].d[k]);
+    }
+    for (size_t c = 0; c < n; ++c) {     // elimination with the largest pivot
+        size_t p = c;
+        for (size_t r = c + 1; r < n; ++r) if (std::abs(at(r, c)) > std::abs(at(p, c))) p = r;
+        if (std::abs(at(p, c)) < 1e-9) return 0;
+        for (size_t k = 0; k < n + 3; ++k) std::swap(at(c, k), at(p, k));
+        for (size_t r = 0; r < n; ++r) {
+            if (r == c) continue;
+            const double f = at(r, c) / at(c, c);
+            if (f != 0.0) for (size_t k = c; k < n + 3; ++k) at(r, k) -= f * at(c, k);
+        }
+    }
+    std::vector<glm::vec3> field(nV_, glm::vec3(0.0f));
+    std::vector<uint32_t> moved;
+    for (size_t v = 0; v < nV_; ++v) {
+        if (!editable(uint32_t(v))) continue;
+        glm::dvec3 s(0.0);
+        for (size_t k = 0; k < n; ++k) {
+            const double b = bump(dist[k][v]);
+            if (b > 0.0) for (int c = 0; c < 3; ++c) s[c] += b * at(k, n + size_t(c)) / at(k, k);
+        }
+        field[v] = glm::vec3(s);
+        if (glm::dot(field[v], field[v]) > 1e-14f) moved.push_back(uint32_t(v));
+    }
+    // evened out over the neighbours; the points themselves keep their exact move
+    const int rounds = int(std::lround(12.0f * std::clamp(o.smoothing, 0.0f, 1.0f)));
+    std::vector<uint8_t> fixed(nV_, 0);
+    for (const auto& p : pt) fixed[size_t(p.v)] = 1;
+    std::vector<glm::vec3> next;
+    for (int it = 0; it < rounds; ++it) {
+        next = field;
+        for (uint32_t v : moved) {
+            if (fixed[v] || adj_[v].empty()) continue;
+            glm::vec3 m(0.0f);
+            for (uint32_t q : adj_[v]) m += field[q];
+            next[v] = 0.5f * field[v] + 0.5f * m / float(adj_[v].size());
+        }
+        field.swap(next);
+    }
+    for (const auto& p : pt) field[size_t(p.v)] = editable(uint32_t(p.v)) ? p.d : glm::vec3(0.0f);
+    strokeN0_.resize(tris_.size());
+    for (size_t t = 0; t < tris_.size(); ++t) strokeN0_[t] = triNormal(pos[tris_[t].x], pos[tris_[t].y], pos[tris_[t].z]);
+    std::vector<glm::vec3> before;
+    for (uint32_t v : moved) { before.push_back(layer[v]); addOffset(v, field[v]); }
+    foldGuard(pos, moved, before);
+    return int(moved.size());
+}
+
 MeshValidation MeshEditor::validate(const std::vector<glm::vec3>& S, const std::vector<glm::vec3>& U) const {
     MeshValidation r;
     if (S.size() != nV_ || U.size() != nV_) return r;

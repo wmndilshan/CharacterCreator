@@ -81,6 +81,7 @@
     // full character state for GUI test assertions (replay op "dump <name>")
     fb::CharacterCreatorUIState* ccUiForDump = nullptr;   // set once the studio UI state exists (declared below)
     fb::GazeTarget gazeTarget;    // eyes on the viewer (ccUi.lookAtViewer)
+    nlohmann::json pendingMarkers;   // pins and added markers of a project that was just loaded
     fb::StillView stillView;      // the refined picture shown while nothing moves
     bool stillTouched = false;    // a command arrived this frame
     auto buildState = [&]() {
@@ -637,7 +638,8 @@
         h = fb::hashPod(h, int(sc.useParametricBase));
         h = fb::hashPod(h, sc.genderBlend); h = fb::hashPod(h, sc.ageFactor); h = fb::hashPod(h, sc.weightFactor);
         h = fb::hashBytes(h, sc.shapePC, sizeof(sc.shapePC));
-        for (float f : {sc.teethSizePct, sc.teethLengthPct, sc.teethArchWidthMm, sc.teethUpperProtrusionMm, sc.teethLowerProtrusionMm}) h = fb::hashPod(h, f);
+        for (float f : {sc.teethSizePct, sc.teethLengthPct, sc.teethArchWidthMm, sc.teethUpperProtrusionMm, sc.teethLowerProtrusionMm,
+                        sc.teethWorn, sc.teethLowerShiftMm, sc.teethGapMm, sc.teethCrowding, sc.teethCanineMm, sc.teethGumLineMm}) h = fb::hashPod(h, f);
         h = fb::hashBytes(h, sc.meshIdx.data(), sc.meshIdx.size() * sizeof(uint32_t));
         h = fb::hashBytes(h, sc.meshDelta.data(), sc.meshDelta.size() * sizeof(glm::vec3));
         h = fb::hashPod(h, noseParams);
@@ -875,6 +877,7 @@
         istate.renderMode = savedRenderMode;
         gMeshEditOverlay = savedMeshOver;
         if (changedFace) {
+            const fb::LivePoseScope live(exprParams, livePose);   // a mouth preview or moving eyes stay on
             controller.evaluate(meshData, noseParams, exprParams);
             gpuMesh.upload(meshData);
         }
@@ -1027,6 +1030,43 @@
             const glm::vec3 eye = glm::vec3(glm::inverse(gResearch.headModel) * glm::vec4(camera.position(), 1.0f));
             if (gazeTarget.step(ccUi.lookAtViewer && !timeline.playing, exprParams, controller.leftEyeCenter(), controller.rightEyeCenter(), eye, float(std::min(dtSec, 0.1))))
                 dirtyGeometry = true;
+        }
+        {   // eyes that move by themselves, and the mouth previews: laid over the pose for the picture only
+            const fb::EyeMotionMode em = timeline.playing ? fb::EyeMotionMode::Off : fb::EyeMotionMode(std::clamp(ccUi.eyeMotion, 0, 2));
+            float ty = 0.0f, tp = 0.0f;
+            if (em == fb::EyeMotionMode::Pointer) {
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                int gx, gy, gw, gh, fbw = 1280, fbh = 720;
+                glfwGetFramebufferSize(window, &fbw, &fbh);
+                fb::computeCharacterCreatorViewport(fbw, fbh, ccUi, gx, gy, gw, gh);
+                const float u = (mp.x - float(gx)) / float(std::max(gw, 1)) * 2.0f - 1.0f, w = 1.0f - (mp.y - float(fbh - gy - gh)) / float(std::max(gh, 1)) * 2.0f;
+                if (std::abs(u) < 1.6f && std::abs(w) < 1.6f) {
+                    const glm::mat4 toHead = glm::inverse(gResearch.headModel);
+                    const glm::vec3 eyes = 0.5f * (controller.leftEyeCenter() + controller.rightEyeCenter()), cam = glm::vec3(toHead * glm::vec4(camera.position(), 1.0f));
+                    glm::vec3 ro, rd;
+                    fb::MeshEditor::viewRay(camera.projectionMatrix(float(gw) / float(std::max(gh, 1))), camera.viewMatrix(), gResearch.headModel, u, w, ro, rd);
+                    const glm::vec3 axis = glm::normalize(cam - eyes);      // the pointer is a point half way between the face and the viewer
+                    const float dist = 0.5f * glm::length(cam - eyes), den = glm::dot(rd, axis);
+                    if (std::abs(den) > 1e-4f) {
+                        const glm::vec3 at = ro + rd * (glm::dot(eyes + axis * dist - ro, axis) / den);
+                        const fb::GazeAngles g = fb::gazeAt(eyes, at);
+                        if (g.seen) { ty = std::clamp(g.yaw, -26.0f, 26.0f) - exprParams.eyeYawDeg; tp = std::clamp(g.pitch, -16.0f, 16.0f) - exprParams.eyePitchDeg; }
+                    }
+                }
+            }
+            const fb::EyeLive e = eyeMotion.step(em, ty, tp, float(std::min(dtSec, 0.1)), ccUi.eyeBlinks);
+            const auto& s = livePose.eyes;
+            const bool settle = !(e.yaw || e.pitch || e.blink) && (s.yaw || s.pitch || s.blink);
+            if (std::abs(e.yaw - s.yaw) > 0.15f || std::abs(e.pitch - s.pitch) > 0.15f || std::abs(e.blink - s.blink) > 0.02f || settle) {
+                livePose.eyes = e;
+                dirtyGeometry = true;
+            }
+            const fb::MouthPreview mp = timeline.playing ? fb::MouthPreview::None : fb::MouthPreview(std::clamp(ccUi.mouthPreview, 0, 3));
+            if (mp != livePose.mouth || livePose.inspectJawDeg != ccUi.inspectJawDeg ||
+                (mp >= fb::MouthPreview::Smile && std::memcmp(&livePose.smile, &gResearch.smile, sizeof(fb::SmileStyle)) != 0)) {
+                livePose.mouth = mp; livePose.smile = gResearch.smile; livePose.inspectJawDeg = ccUi.inspectJawDeg;
+                dirtyGeometry = true;
+            }
         }
         if (dirtyGeometry) {
             evaluateAndUpload(lastDeformMs, lastUploadMs);
@@ -1215,12 +1255,12 @@
             const bool allowed = ccUi.stillView && ccUiActive && !ccUi.adaptivePerf && cfg.fboWidth == 0 && !guiBenchActive && !liveProf &&
                                  cfg.uiReplayPath.empty() && cfg.screenshotWithUiPath.empty() && camera.photoAspect() <= 0.0f &&
                                  istate.renderMode == 0 && !istate.wireframeOverlay && gDisplayMode == 0 && !gMeshEditOverlay && !ccUi.meshEdit &&
-                                 !timeline.playing && !(gBody && gBody->motion.playing) && ccUi.autoBlinkMode == 0 && !ccUi.timelinePlaying &&
+                                 !timeline.playing && !(gBody && gBody->motion.playing) && ccUi.autoBlinkMode == 0 && ccUi.eyeMotion == 0 && !ccUi.timelinePlaying &&
                                  vw > 64 && vh > 64 && !(gFBH && gFBH->busy()) && !dirtyGeometry;
             const bool held = std::max({io.MouseDownDuration[0], io.MouseDownDuration[1], io.MouseDownDuration[2]}) > 0.12f;   // a click keeps the picture
             fb::StateHash H;
             H << camera.viewMatrix() << camera.projectionMatrix(float(vw) / float(std::max(vh, 1))) << vx << vy << vw << vh << fbw << fbh
-              << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.headModel
+              << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.headModel << gResearch.lashSerial
               << istate.showHair << ccUi.backdropMode << ccUi.renderTier << gSceneSerial << fb::studioHistoryVersion()
               << R.shadow.enabled << R.shadow.lightSize << R.shadow.maxPenumbraMm << R.shadow.strength << R.skin.model << R.skin.penumbraScatter
               << R.colour.exactSrgb << R.colour.toneMap;
@@ -1413,6 +1453,8 @@
                         meshEd.releaseGL();
                         meshEd.init(meshData, rp, merr);
                         meshEd.loadLayer(exprParams.sculpt);
+                        meshEd.buildMarkers(meshData.restPositions);
+                        ccUi.marker = -1;
                         if (meshEd.hasLandmarks()) {   // the extra rig channels are shaped by this head's landmarks
                             std::array<glm::vec3, 68> lm;
                             for (int l = 0; l < 68; ++l) lm[size_t(l)] = meshEd.landmark(meshData.restPositions, l);
@@ -1427,6 +1469,16 @@
                         meshEdN = meshData.restPositions.size();
                     }
                     gMeshEd = meshEd.ready() ? &meshEd : nullptr;
+                    if (gMeshEd && !pendingMarkers.is_null()) {   // from a loaded project: after the head it brought has its own markers
+                        meshEd.buildMarkers(meshData.restPositions);
+                        ccUi.marker = -1;
+                        for (const auto& mj : pendingMarkers) {
+                            int i = meshEd.markerIndex(mj.value("id", std::string()));
+                            if (i < 0 || meshEd.markers[size_t(i)].v != mj.value("vertex", -1)) i = meshEd.addMarker(mj.value("vertex", -1), mj.value("name", std::string()));
+                            if (i >= 0) meshEd.markers[size_t(i)].pinned = mj.value("pinned", false);
+                        }
+                        pendingMarkers = nullptr;
+                    }
                     ccCtx.meshEditor = gMeshEd;
                     ccCtx.meshData = &meshData;
                     ccCtx.headPath = gHeadObjPath;
@@ -1464,6 +1516,9 @@
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
                 ccCtx.brow = &gResearch.browParams;
+                ccCtx.lash = &gResearch.lashParams;
+                ccCtx.lashReady = lashRenderer.ready();
+                ccCtx.smile = &gResearch.smile;
                 syncShavenSkin(meshData);
                 ccCtx.beard = &gResearch.beardParams;
                 ccCtx.beardPhoto = gResearch.hasBeardPhoto ? &gResearch.beardPhoto : nullptr;
@@ -1644,6 +1699,17 @@
                             {"tintColor", {br.tintColor.r, br.tintColor.g, br.tintColor.b}},
                             {"tintMix", br.tintMix}
                         }},
+                        {"lashes", [&] {
+                            const auto& lp = gResearch.lashParams;
+                            nlohmann::json lj = {{"enabled", lp.enabled}, {"style", fb::lashStyles()[size_t(lp.style)].id}, {"dyeColor", {lp.dyeColor.r, lp.dyeColor.g, lp.dyeColor.b}}};
+                            for (const auto& f : fb::kLashFields) lj[f.id] = lp.*(f.ptr);
+                            return lj;
+                        }()},
+                        {"smile_style", [&] {
+                            nlohmann::json sj = nlohmann::json::object();
+                            for (const auto& f : fb::kSmileFields) sj[f.id] = gResearch.smile.*(f.ptr);
+                            return sj;
+                        }()},
                         {"beard", [&] {
                             nlohmann::json bj = {{"enabled", gResearch.beardParams.enabled}, {"preset", gResearch.beardParams.preset}};
                             for (const auto& f : fb::beardFields()) bj[f.name] = gResearch.beardParams.*(f.ptr);
@@ -1668,7 +1734,8 @@
                             {"cupidsBow", sc.cupidsBow}, {"lipCornerLiftMm", sc.lipCornerLiftMm},
                             {"philtrumDepthMm", sc.philtrumDepthMm},
                             {"teethSizePct", sc.teethSizePct}, {"teethLengthPct", sc.teethLengthPct}, {"teethArchWidthMm", sc.teethArchWidthMm},
-                            {"teethUpperProtrusionMm", sc.teethUpperProtrusionMm}, {"teethLowerProtrusionMm", sc.teethLowerProtrusionMm}
+                            {"teethUpperProtrusionMm", sc.teethUpperProtrusionMm}, {"teethLowerProtrusionMm", sc.teethLowerProtrusionMm},
+                            {"teethWorn", sc.teethWorn}, {"teethLowerShiftMm", sc.teethLowerShiftMm}, {"teethGapMm", sc.teethGapMm}, {"teethCrowding", sc.teethCrowding}, {"teethCanineMm", sc.teethCanineMm}, {"teethGumLineMm", sc.teethGumLineMm}
                         }},
                         {"nose", {
                             {"bridgeHeightMm", noseParams.bridgeHeightMm}, {"bridgeWidthMm", noseParams.bridgeWidthMm},
@@ -1710,6 +1777,11 @@
                         // its own copy (head, rig, textures, fit report) and reload adopts it before the rest is restored
                         std::string pm = savePhotoHeadCopy(ccUi.bundleDir);
                         if (!pm.empty()) app["photo_head_meta"] = pm;
+                    }
+                    if (gMeshEd) {   // markers the user added or pinned
+                        nlohmann::json mk = nlohmann::json::array();
+                        for (const auto& m : gMeshEd->markers) if (m.custom || m.pinned) mk.push_back({{"id", m.id}, {"name", m.name}, {"vertex", m.v}, {"pinned", m.pinned}});
+                        app["face_markers"] = mk;
                     }
                     app["face_detail"] = {
                         {"mode", int(gFaceDetail.mode)},
@@ -1901,6 +1973,7 @@
                             }
                         }
                         if (gMeshEd) gMeshEd->loadLayer(sc);
+                        pendingMarkers = app.contains("face_markers") && app["face_markers"].is_array() ? app["face_markers"] : nlohmann::json::array();
                     }
                     if (app.contains("sculpt")) {
                         const auto& scj = app["sculpt"];
@@ -1939,7 +2012,25 @@
                         sc.teethArchWidthMm = scj.value("teethArchWidthMm", sc.teethArchWidthMm);
                         sc.teethUpperProtrusionMm = scj.value("teethUpperProtrusionMm", sc.teethUpperProtrusionMm);
                         sc.teethLowerProtrusionMm = scj.value("teethLowerProtrusionMm", sc.teethLowerProtrusionMm);
+                        sc.teethWorn = scj.value("teethWorn", 0.0f);
+                        sc.teethLowerShiftMm = scj.value("teethLowerShiftMm", 0.0f);
+                        sc.teethGapMm = scj.value("teethGapMm", 0.0f);
+                        sc.teethCrowding = scj.value("teethCrowding", 0.0f);
+                        sc.teethCanineMm = scj.value("teethCanineMm", 0.0f);
+                        sc.teethGumLineMm = scj.value("teethGumLineMm", 0.0f);
                     }
+                    if (app.contains("lashes") && app["lashes"].is_object()) {
+                        const auto& lj = app["lashes"];
+                        fb::FBLashParams lp;
+                        lp.enabled = lj.value("enabled", true);
+                        const int st = fb::lashStyleIndex(lj.value("style", std::string("natural")));
+                        lp.style = std::max(0, st);
+                        for (const auto& f : fb::kLashFields) lp.*(f.ptr) = std::clamp(lj.value(f.id, lp.*(f.ptr)), f.lo, f.hi);
+                        if (lj.contains("dyeColor") && lj["dyeColor"].size() == 3) for (int k = 0; k < 3; ++k) lp.dyeColor[k] = std::clamp(lj["dyeColor"][size_t(k)].get<float>(), 0.0f, 1.0f);
+                        gResearch.lashParams = lp;
+                    }
+                    if (app.contains("smile_style") && app["smile_style"].is_object())
+                        for (const auto& f : fb::kSmileFields) gResearch.smile.*(f.ptr) = std::clamp(app["smile_style"].value(f.id, 0.0f), f.lo, f.hi);
                     if (app.contains("nose")) {
                         const auto& nj = app["nose"];
                         noseParams.bridgeHeightMm = nj.value("bridgeHeightMm", noseParams.bridgeHeightMm);
@@ -2968,6 +3059,7 @@
     fb::destroyCharacterCreatorUI();
     if (gResearch.ccBackdropVao) { glDeleteVertexArrays(1, &gResearch.ccBackdropVao); gResearch.ccBackdropVao = 0; }
     browRenderer.destroy();
+    lashRenderer.destroy();
     beardRenderer.destroy();
     if (gFBH) { gFBH->destroy(); gFBH = nullptr; } // GL objects must die before the context
     overlay.destroy();

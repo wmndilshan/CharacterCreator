@@ -177,6 +177,7 @@ static void drawBodyShapeTab(CharacterCreatorContext& ctx, CharacterCreatorActio
     const bool showSkinSec  = bSearching || ui.bodyTreeSection == 0 || ui.bodyTreeSection == 3;
     const bool showClothSec = bSearching || ui.bodyTreeSection == 0 || ui.bodyTreeSection == 4;
 
+    if (showShapeSec && !bSearching && ui.bodyTreeSection == 1) detail21::drawLimbs(ctx, act, ui, anyCommit);   // Detail
     if (showShapeSec) {
     studioSectionHeader("Body Presets", ctx.fontBold);
     {
@@ -420,7 +421,10 @@ static void drawBodyPoseTab(CharacterCreatorContext& ctx, CharacterCreatorAction
                             const char* flt, bool& anyCommit) {
     BodySystem& body = *ctx.body;
     MotionPlayer& mp = body.motion;
-    if (!(flt && *flt)) drawPoseEditor(ctx, act, ui, anyCommit);   // Phase 20
+    if (!(flt && *flt)) {
+        drawPoseEditor(ctx, act, ui, anyCommit);   // Phase 20
+        detail21::drawLimbs(ctx, act, ui, anyCommit);
+    }
 
     // motions and poses are compact two-column icon lists (were walls of text buttons)
     studioSectionHeader("Motion Library", ctx.fontBold);

@@ -23,6 +23,18 @@ namespace {
 
 static constexpr uint32_t kPrimRestart = 0xFFFFFFFFu;
 
+// A full groom close up can keep a small GPU busy for longer than the driver allows one batch to run (i915 then reports a hang
+// and resets the context). Several batches draw the same primitives in the same order. A strip piece ends two indices into the
+// next one: that is where the next piece's first triangle starts, so none is lost or drawn twice.
+static void drawInPieces(GLenum mode, uint32_t count) {
+    constexpr uint32_t kPiece = 120000;   // even, so strips keep their winding and lines their pairs
+    for (uint32_t i = 0; i < count; i += kPiece) {
+        const uint32_t n = std::min(count - i, kPiece + (mode == GL_TRIANGLE_STRIP ? 2u : 0u));
+        glDrawElements(mode, GLsizei(n), GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(i) * sizeof(uint32_t)));
+        if (count > kPiece) glFlush();
+    }
+}
+
 struct StrandVertex {          // 40 bytes
     float offG[4];             // rest offset in guide frame (xyz), global guide param (w)
     int8_t tanU[4];            // rest tangent in guide frame (snorm xyz), u (snorm, 0..1)
@@ -1639,12 +1651,12 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
 
     if (!noStrandEnv && cachedDrawnIdx_ > 0) {
         if (activeUseLines) {
-            glDrawElements(GL_LINES, GLsizei(cachedDrawnIdx_), GL_UNSIGNED_INT, nullptr);
+            drawInPieces(GL_LINES, cachedDrawnIdx_);
             fbprof::mark("hair_lines");
         } else {
             glEnable(GL_PRIMITIVE_RESTART);
             glPrimitiveRestartIndex(kPrimRestart);
-            glDrawElements(GL_TRIANGLE_STRIP, GLsizei(cachedDrawnIdx_), GL_UNSIGNED_INT, nullptr);
+            drawInPieces(GL_TRIANGLE_STRIP, cachedDrawnIdx_);
             fbprof::mark("hair_ribbons");
             glDisable(GL_PRIMITIVE_RESTART);
         }

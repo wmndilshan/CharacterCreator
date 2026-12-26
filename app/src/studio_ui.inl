@@ -183,23 +183,8 @@ static const char* garmentLabel(const std::string& n) {
 
 static void drawGarmentMaterial(BodyGarment& g, BodySystem& body, CharacterCreatorContext& ctx, bool& anyCommit) {
     ImGui::PushID(g.name.c_str());
-    ui20::colorProperty("Colour", &g.color.x);
-    if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-    studioSlider("Roughness", &g.roughness, 0.25f, 1.0f, 0.85f, "%.2f", nullptr, ctx.fontMono);
-    studioSlider("Fibre sheen", &g.sheen, 0.0f, 1.0f, 0.35f, "%.2f", nullptr, ctx.fontMono);
+    detail21::drawFabric(g, body, ctx, anyCommit);   // fabric, dye, weave, print; per region
     if (!g.procedural) {
-        studioSlider("Weave contrast", &g.weaveStrength, 0.0f, 1.0f, 0.35f, "%.2f", nullptr, ctx.fontMono);
-        static const char* kWv[4] = {"None", "Knit", "Twill", "Plain"};
-        ImGui::SetNextItemWidth(140.0f);
-        ImGui::Combo("Weave", &g.weave, kWv, 4);
-        static const char* kPat[4] = {"Solid", "Stripes", "Check", "Heather"};
-        ImGui::SetNextItemWidth(140.0f);
-        if (ImGui::Combo("Fabric pattern", &g.clothPattern, kPat, 4)) anyCommit = true;
-        if (g.clothPattern > 0) {
-            ui20::colorProperty("Pattern colour", &g.patternColor.x);
-            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-            studioSlider("Pattern scale (cm)", &g.patternScaleCm, 0.5f, 12.0f, 2.5f, "%.1f", nullptr, ctx.fontMono);
-        }
         studioSlider("Fold cavity shading", &g.foldShading, 0.0f, 1.5f, 0.85f, "%.2f", nullptr, ctx.fontMono);
         bool dyn = g.dynamic;
         if (ImGui::Checkbox("Live XPBD physics##g_dyn", &dyn)) {
@@ -216,7 +201,6 @@ static void drawGarmentMaterial(BodyGarment& g, BodySystem& body, CharacterCreat
             studioSlider("Surface friction", &g.friction, 0.0f, 1.0f, 0.3f, "%.2f", nullptr, ctx.fontMono);
         }
     }
-    if (ImGui::Button("Reset colour")) { g.color = g.presetColor; anyCommit = true; }
     ImGui::PopID();
 }
 
@@ -649,6 +633,8 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
             anyCommit = true;
         }
     }
+    ImGui::Checkbox("Height ruler", &ui.showRuler);
+    ui20::tip("Height ruler", nullptr, "A ruler in centimetres beside the body");
     ImGui::Checkbox("Refine when still", &ui.stillView);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows the High quality picture while nothing moves; the live tier returns as soon as you do something");
     studioSectionHeader("Lighting", ctx.fontBold);

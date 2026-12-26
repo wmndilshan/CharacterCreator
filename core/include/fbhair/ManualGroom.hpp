@@ -226,9 +226,17 @@ inline bool genAreaFromName(const std::string& s, GenArea& out) {
     return false;
 }
 
+// absorption that gives a dyed fibre this colour (sRGB); the inverse of melaninAlbedo's exp(-1.6 sigma)
+inline glm::vec3 dyeSigma(const glm::vec3& srgb) {
+    glm::vec3 s;
+    for (int c = 0; c < 3; ++c) s[c] = -std::log(std::clamp(std::pow(std::clamp(srgb[c], 0.0f, 1.0f), 2.2f), 0.004f, 0.92f)) / 1.6f;
+    return s;
+}
+
 struct GuideCurve {
     std::vector<glm::vec3> cv;     // cv[0] = root on the surface; head space, metres
     glm::vec3 n{0.0f, 1.0f, 0.0f}; // surface normal at the root
+    bool pinned = false;           // brushes leave it alone
 };
 
 struct GroomDescription {
@@ -246,6 +254,7 @@ struct GroomDescription {
     float napeOffsetMm = 0.0f;
     std::vector<float> mask;       // density mask per surface vertex (empty = 1 everywhere)
     std::vector<uint8_t> region;   // region map per surface vertex (empty = region 0 everywhere)
+    std::vector<uint8_t> tint;     // painted dye per surface vertex: r, g, b (sRGB), amount (empty = none)
     // primitive attributes
     int cvCount = 20;              // points per generated strand (XGen "Modifier CV Count")
     float lengthScale = 1.0f;
@@ -806,7 +815,9 @@ inline glm::quat rotBetween(const glm::vec3& a, const glm::vec3& b) {
     return glm::normalize(glm::quat(1.0f + d, ax.x, ax.y, ax.z));
 }
 
-enum class GuideBrush : int { Comb = 0, Length = 1, Smooth = 2, Puff = 3, Cut = 4 };
+enum class GuideBrush : int { Comb = 0, Length = 1, Smooth = 2, Puff = 3, Cut = 4, Grab = 5, Part = 6, Pinch = 7, Scissors = 8 };
+// these work where the hair is, not where it is rooted: their centre is a point in space
+inline bool guideBrushInSpace(GuideBrush b) { return b == GuideBrush::Grab || b == GuideBrush::Pinch || b == GuideBrush::Scissors; }
 inline const char* guideBrushName(GuideBrush b) {
     switch (b) {
         case GuideBrush::Comb: return "comb";
@@ -814,6 +825,10 @@ inline const char* guideBrushName(GuideBrush b) {
         case GuideBrush::Smooth: return "smooth";
         case GuideBrush::Puff: return "puff";
         case GuideBrush::Cut: return "cut";
+        case GuideBrush::Grab: return "grab";
+        case GuideBrush::Part: return "part";
+        case GuideBrush::Pinch: return "pinch";
+        case GuideBrush::Scissors: return "scissors";
     }
     return "comb";
 }
@@ -823,6 +838,10 @@ inline bool guideBrushFromName(const std::string& s, GuideBrush& out) {
     if (s == "smooth") { out = GuideBrush::Smooth; return true; }
     if (s == "puff" || s == "lift") { out = GuideBrush::Puff; return true; }
     if (s == "cut" || s == "trim") { out = GuideBrush::Cut; return true; }
+    if (s == "grab") { out = GuideBrush::Grab; return true; }
+    if (s == "part") { out = GuideBrush::Part; return true; }
+    if (s == "pinch" || s == "lock") { out = GuideBrush::Pinch; return true; }
+    if (s == "scissors") { out = GuideBrush::Scissors; return true; }
     return false;
 }
 
@@ -832,9 +851,57 @@ inline bool guideBrushFromName(const std::string& s, GuideBrush& out) {
 inline int sculptGuides(const GroomSurface& S, GroomDescription& D, const glm::vec3& center, float radiusM, GuideBrush brush,
                         const glm::vec3& vec, float strength, bool symmetry, float clearanceM = 0.0012f) {
     int changed = 0;
-    auto dab = [&](const glm::vec3& c0, const glm::vec3& v0) {
+    strength = glm::clamp(strength, 0.0f, 1.0f);
+    auto spaceDab = [&](const glm::vec3& c0, const glm::vec3& v0) {
+        auto weight = [&](const glm::vec3& p) { return glm::smoothstep(radiusM, 0.15f * radiusM, glm::length(p - c0)) * strength; };
+        glm::vec3 axis(0.0f), mid(0.0f);   // the lock that a pinch gathers: a line through the caught points
+        if (brush == GuideBrush::Pinch) {
+            float sum = 0.0f;
+            for (const auto& g : D.guides) {
+                if (g.pinned) continue;
+                for (size_t k = 1; k < g.cv.size(); ++k) {
+                    const float w = weight(g.cv[k]);
+                    mid += g.cv[k] * w; axis += (g.cv[k] - g.cv[k - 1]) * w; sum += w;
+                }
+            }
+            if (sum <= 1e-5f) return;
+            mid /= sum;
+            axis = safeNorm(axis, glm::vec3(0, -1, 0));
+        }
         for (auto& g : D.guides) {
-            if (g.cv.size() < 2) continue;
+            if (g.cv.size() < 2 || g.pinned) continue;
+            const auto seg = segLengths(g.cv);
+            bool hit = false;
+            if (brush == GuideBrush::Scissors) {   // off at the first place inside the brush
+                float acc = 0.0f;
+                for (size_t k = 1; k < g.cv.size() && !hit; ++k) {
+                    for (int s = 1; s <= 4 && !hit; ++s) {
+                        const float t = 0.25f * float(s);
+                        if (glm::length(glm::mix(g.cv[k - 1], g.cv[k], t) - c0) >= radiusM) continue;
+                        setCurveLength(g.cv, std::max(0.004f, acc + t * seg[k - 1]));
+                        hit = true;
+                    }
+                    if (!hit) acc += seg[k - 1];
+                }
+            } else {
+                for (size_t k = 1; k < g.cv.size(); ++k) {
+                    const float w = weight(g.cv[k]);
+                    if (w <= 1e-4f) continue;
+                    hit = true;
+                    if (brush == GuideBrush::Grab) g.cv[k] += v0 * w;
+                    else g.cv[k] = glm::mix(g.cv[k], mid + axis * glm::dot(g.cv[k] - mid, axis), 0.6f * w);
+                }
+                if (hit) restoreLengths(g.cv, seg);
+            }
+            if (!hit) continue;
+            collideCurve(S, g.cv, clearanceM);
+            ++changed;
+        }
+    };
+    auto dab = [&](const glm::vec3& c0, const glm::vec3& v0) {
+        if (guideBrushInSpace(brush)) { spaceDab(c0, v0); return; }
+        for (auto& g : D.guides) {
+            if (g.cv.size() < 2 || g.pinned) continue;
             const float dist = glm::length(g.cv[0] - c0);
             if (dist >= radiusM) continue;
             const float w = glm::smoothstep(radiusM, 0.0f, dist) * glm::clamp(strength, 0.0f, 1.0f);
@@ -871,6 +938,18 @@ inline int sculptGuides(const GroomSurface& S, GroomDescription& D, const glm::v
                         g.cv[size_t(k)] = g.cv[size_t(k - 1)] + dirs[size_t(k - 1)] * seg[size_t(k - 1)];
                     }
                 } break;
+                case GuideBrush::Part: {   // the hair falls away to both sides of the stroke
+                    const glm::vec3 up = S.normalAt(c0), along = safeNorm(v0 - up * glm::dot(v0, up), glm::vec3(0, 0, 1));
+                    const glm::vec3 across = safeNorm(glm::cross(up, along), glm::vec3(1, 0, 0));
+                    const float side = glm::dot(g.cv[0] - c0, across) >= 0.0f ? 1.0f : -1.0f;
+                    const float L = polyLength(g.cv);
+                    for (int k = 1; k < n; ++k) {
+                        const float u = float(k) / float(n - 1);
+                        g.cv[size_t(k)] += across * side * w * std::min(0.6f * L, 0.05f) * std::sqrt(u);
+                    }
+                    restoreLengths(g.cv, seg);
+                } break;
+                default: break;
             }
             collideCurve(S, g.cv, clearanceM);
             ++changed;
@@ -884,6 +963,21 @@ inline int sculptGuides(const GroomSurface& S, GroomDescription& D, const glm::v
         if (std::abs(center.x - S.C.x) > radiusM * 0.5f) dab(mc, mv);
     }
     return changed;
+}
+
+// The guide point nearest to a view ray (within reachM of it): where a brush that works in space takes hold.
+inline bool guidePointNearRay(const GroomDescription& D, const glm::vec3& ro, const glm::vec3& rd, float reachM, glm::vec3& out) {
+    float best = reachM, bestT = 1e9f;
+    bool found = false;
+    for (const auto& g : D.guides)
+        for (size_t k = 1; k < g.cv.size(); ++k) {
+            const float t = glm::dot(g.cv[k] - ro, rd);
+            if (t <= 0.0f) continue;
+            const float d = glm::length(g.cv[k] - (ro + rd * t));
+            // nearest to the ray, and of those the one in front
+            if (d < 0.6f * reachM ? (t < bestT - 0.01f || (t < bestT + 0.01f && d < best)) : (!found && d < best)) { best = d; bestT = t; out = g.cv[k]; found = true; }
+        }
+    return found;
 }
 
 // Move CV k of guide gi to `p`; the CVs beyond follow (lengths kept); the root is moved along the surface.
@@ -2296,6 +2390,11 @@ inline ManualBuildResult buildManualGroom(const GroomSurface& Sin, const ManualG
                                                  : D.widthMm * (0.85f + 0.3f * hash11(key ^ 0x51u))) * 1e-3f * std::min(widthComp, 2.6f) * wk;
         out.strandWidth.push_back(w);
         glm::vec3 sig = melaninSigma(D.eumelanin, D.pheomelanin) * (1.0f + D.pigmentVariation * (hash11(key ^ 0xa7u) * 2.0f - 1.0f));
+        if (D.tint.size() == S.V.size() * 4 && !P.empty()) {   // painted dye, by where the strand is rooted
+            const int nv = S.nearestVertex(P[0]);
+            const float a = nv >= 0 ? float(D.tint[size_t(nv) * 4 + 3]) / 255.0f : 0.0f;
+            if (a > 0.004f) sig = glm::mix(sig, dyeSigma(glm::vec3(D.tint[size_t(nv) * 4], D.tint[size_t(nv) * 4 + 1], D.tint[size_t(nv) * 4 + 2]) / 255.0f), a);
+        }
         out.strandSigma.push_back(sig);
         out.strandHighlight.push_back(hash11(key ^ 0x3cu) < D.highlightFraction ? 0.75f + 0.25f * hash11(key ^ 0x77u) : 0.0f);
         const float L = polyLength(P);
@@ -2445,6 +2544,28 @@ inline int paintRegion(const GroomSurface& S, GroomDescription& D, const glm::ve
     return n;
 }
 
+// Paint a dye on the scalp: every strand takes the colour of the place it grows from. amount 0 takes the dye out again.
+inline int paintTint(const GroomSurface& S, GroomDescription& D, const glm::vec3& center, const glm::vec3& nrm, float radiusM, const glm::vec3& srgb,
+                     float amount, float strength = 1.0f) {
+    if (D.tint.size() != S.V.size() * 4) D.tint.assign(S.V.size() * 4, 0);
+    const glm::vec3 nn = safeNorm(nrm, glm::vec3(0, 1, 0));
+    int n = 0;
+    for (size_t i = 0; i < S.V.size(); ++i) {
+        const float d = glm::length(S.V[i] - center);
+        if (d >= radiusM || glm::dot(S.N[i], nn) < 0.0f) continue;
+        const float w = glm::smoothstep(radiusM, radiusM * 0.5f, d) * glm::clamp(strength, 0.0f, 1.0f);
+        uint8_t* t = &D.tint[i * 4];
+        const float a0 = float(t[3]) / 255.0f, a1 = glm::mix(a0, glm::clamp(amount, 0.0f, 1.0f), w);
+        if (amount > 0.0f) {
+            const float k = a0 < 0.004f ? 1.0f : w;     // the first dab sets the colour, later ones blend
+            for (int c = 0; c < 3; ++c) t[c] = uint8_t(std::lround(glm::mix(float(t[c]), glm::clamp(srgb[c], 0.0f, 1.0f) * 255.0f, k)));
+        }
+        t[3] = uint8_t(std::lround(a1 * 255.0f));
+        ++n;
+    }
+    return n;
+}
+
 // Region split by a plane through the head centre (x = C.x + offset): left side region 1, right side region 2 —
 // the usual centre/side parting, as a starting point for painting.
 inline void regionSplitX(const GroomSurface& S, GroomDescription& D, float offsetM) {
@@ -2572,6 +2693,7 @@ inline nlohmann::json descToJson(const GroomDescription& d, bool withMaps = true
         nlohmann::json cv = nlohmann::json::array();
         for (const auto& p : c.cv) cv.push_back({p.x, p.y, p.z});
         g.push_back({{"cv", cv}, {"n", {c.n.x, c.n.y, c.n.z}}});
+        if (c.pinned) g.back()["pinned"] = true;
     }
     nlohmann::json mods = nlohmann::json::array();
     for (const auto& m : d.modifiers) mods.push_back(modifierToJson(m));
@@ -2591,6 +2713,11 @@ inline nlohmann::json descToJson(const GroomDescription& d, bool withMaps = true
             j["mask_rle"] = rleEncode(q);
         }
         if (!d.region.empty()) j["region_rle"] = rleEncode(d.region);
+        for (int c = 0; c < 4 && !d.tint.empty(); ++c) {   // channel by channel, painted areas are flat
+            std::vector<uint8_t> q(d.tint.size() / 4);
+            for (size_t i = 0; i < q.size(); ++i) q[i] = d.tint[i * 4 + size_t(c)];
+            j["tint_rle"].push_back(rleEncode(q));
+        }
     }
     return j;
 }
@@ -2650,6 +2777,7 @@ inline bool descFromJson(const nlohmann::json& j, GroomDescription& d, std::stri
                 GuideCurve c;
                 for (const auto& p : gj["cv"]) c.cv.push_back(glm::vec3(p[0].get<float>(), p[1].get<float>(), p[2].get<float>()));
                 if (gj.contains("n")) c.n = glm::vec3(gj["n"][0].get<float>(), gj["n"][1].get<float>(), gj["n"][2].get<float>());
+                c.pinned = gj.value("pinned", false);
                 if (c.cv.size() >= 2) d.guides.push_back(c);
             }
         if (j.contains("mask_rle")) {
@@ -2658,6 +2786,12 @@ inline bool descFromJson(const nlohmann::json& j, GroomDescription& d, std::stri
             for (size_t i = 0; i < q.size(); ++i) d.mask[i] = float(q[i]) / 255.0f;
         }
         if (j.contains("region_rle")) d.region = rleDecode(j["region_rle"]);
+        if (j.contains("tint_rle") && j["tint_rle"].size() == 4)
+            for (size_t c = 0; c < 4; ++c) {
+                const auto q = rleDecode(j["tint_rle"][c]);
+                if (c == 0) d.tint.assign(q.size() * 4, 0);
+                for (size_t i = 0; i < q.size() && i * 4 + c < d.tint.size(); ++i) d.tint[i * 4 + c] = q[i];
+            }
     } catch (const std::exception& e) {
         err = e.what();
         return false;
