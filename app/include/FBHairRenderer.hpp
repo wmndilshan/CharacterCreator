@@ -62,6 +62,9 @@ public:
     bool lastPrepOffThread = false;
     double uploadStageMs[3] = {0, 0, 0};   // Phase 19 profile: main VBOs, lock ribbons, section shells
     void uploadHeadSDF(const fbh::HeadModel& head);
+    void setBody(const std::vector<fbh::Capsule>& body);   // shoulders and torso in head space, as they are posed now
+    // the spine at the base of the neck (head space, w = 1 while the hair lies on the real posed body) and its direction
+    void setSpine(const glm::vec4& top, const glm::vec3& up) { spineTop_ = top; spineUp_ = up; }
     void updateGuides(const std::vector<glm::vec3>& pos, const std::vector<glm::quat>& frames, const std::vector<glm::vec4>& contact);
     void updateLightVolume(const std::vector<glm::vec3>& guidePos, const glm::vec3& keyDir, const glm::vec3& rimDir);
     void computeLightVolume(const std::vector<glm::vec3>& guidePos, const glm::vec3& keyDir, const glm::vec3& rimDir);
@@ -185,7 +188,7 @@ private:
         GLint uTilt = -1, uRough = -1, uHiSigma = -1, uTipLighten = -1, uLightVol = -1;
         GLint uHeadModel = -1, uHeadInvModel = -1, uHeadQ = -1, uHeadUnionMin = -1, uHeadUnionMax = -1, uHeadUnionInvExt = -1;
         GLint uHeadCtrW = -1, uVolOutward = -1, uVolScale = -1, uVolOff = -1, uSdfSpan = -1, uSdfBias = -1;
-        GLint uBodyTopY = -1, uBodyCapCount = -1, uClampCounts = -1, uBodyCapA = -1, uBodyCapB = -1;
+        GLint uSpineTop = -1, uSpineUp = -1, uBodyTopY = -1, uBodyCapCount = -1, uClampCounts = -1, uBodyCapA = -1, uBodyCapB = -1;
         GLint uWidthScale = -1, uRawWidthScale = -1, uMinPx = -1, uGuides = -1, uHeadSdfVol = -1;
         GLint uDebugMode = -1, uLines = -1, uLineWidthPx = -1, uSpecCoh = -1, uEnvSpec = -1;
         GLint uEarVol = -1, uEarMin = -1, uEarMax = -1, uEarInvExt = -1, uEarN = -1, uEarInvN = -1, uEarOn = -1, uHeadCx = -1, uSkyH = -1;
@@ -246,8 +249,10 @@ private:
     float earOn_ = 0.0f, headCx_ = 0.0f;
     glm::vec3 headUnionMin_{-0.3f}, headUnionMax_{0.3f}, headUnionInvExt_{1.6666667f};
     std::array<glm::vec4, 5> bodyCapA_{}, bodyCapB_{};
-    float bodyTopY_ = -0.05f;
+    float bodyTopY_ = -0.05f, restBodyTopY_ = -0.05f;
     int bodyCapCount_ = 0;
+    glm::vec4 spineTop_{0.0f};
+    glm::vec3 spineUp_{0.0f, 1.0f, 0.0f};
     int M_ = 24;
     int nGuides_ = 0;
     uint32_t scalpIndexCount_ = 0;

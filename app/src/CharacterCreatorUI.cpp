@@ -10,6 +10,7 @@
 #include "FBIcons.hpp"
 #include "FeatureFields.hpp"
 #include "FBHairStudio.hpp"
+#include "HairPhysics.hpp"
 #include "GroomOps.hpp"
 #include "cc/app/PipelineRunner.hpp"
 #include "cc/assets/AssetResolver.hpp"
@@ -2968,10 +2969,7 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                     }
                     (void)gDirty;
 
-                    studioSectionHeader("Wind Simulation", ctx.fontBold);
-                    if (searchShows("Enable Live Wind", flt)) ImGui::Checkbox("Enable Live Wind", &ctx.studio->physicsOn);
-                    trackSlider("Wind Strength (m/s)", &ctx.studio->simParams.windSpeed, 0.0f, 8.0f, 0.0f, "%.2f", dummy);
-                    trackSlider("Stiffness", &ctx.studio->simParams.stiffnessScale, 0.2f, 2.5f, 1.0f, "%.2f", dummy);
+                    if (searchShows("Hair physics", flt) || searchShows("Wind Strength (m/s)", flt)) hair20::drawPhysics(ctx);
                 }
             }
         }
@@ -3098,7 +3096,7 @@ static void drawBottomTimelineAndPerf(CharacterCreatorContext& ctx, CharacterCre
             if (ImGui::Button(ui.timelinePlaying ? "Pause" : "Play", ImVec2(58.0f, 24.0f))) {
                 ui.timelinePlaying = !ui.timelinePlaying;
                 if (ctx.studio) {
-                    ctx.studio->physicsOn = ui.timelinePlaying;
+                    if (ui.timelinePlaying) ctx.studio->physicsOn = true;
                     if (ui.timelinePlaying && ctx.studio->anim.mode == 0) ctx.studio->anim.mode = 1;
                 }
             }
@@ -3107,14 +3105,14 @@ static void drawBottomTimelineAndPerf(CharacterCreatorContext& ctx, CharacterCre
                 ui.timelinePlaying = false;
                 ui.timelineFrame = 0.0f;
                 if (ctx.studio) {
-                    ctx.studio->physicsOn = false;
                     ctx.studio->anim.mode = 0;
                     ctx.studio->resetPose();
                 }
             }
             if (ctx.studio) {
                 ImGui::SameLine(0.0f, 10.0f);
-                ImGui::Checkbox("Wind", &ctx.studio->physicsOn);
+                bool windOn = ctx.studio->simParams.windSpeed > 0.01f;
+                if (ImGui::Checkbox("Wind", &windOn)) { ctx.studio->simParams.windSpeed = windOn ? 3.0f : 0.0f; if (windOn) ctx.studio->physicsOn = true; }
                 ImGui::SameLine(0.0f, 6.0f);
                 ImGui::SetNextItemWidth(100.0f);
                 ImGui::SliderFloat("##tWind", &ctx.studio->simParams.windSpeed, 0.0f, 6.0f, "%.1f m/s");

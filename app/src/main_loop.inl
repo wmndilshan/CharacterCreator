@@ -178,7 +178,7 @@
         if (gFBH) {
             nlohmann::json hs = gFBH->spec;
             hs["photoHair"] = gFBH->spec.photoHair.empty() ? "" : "measured";   // ~40 kB of map text nobody reads here
-            st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"quality", gFBH->quality()},
+            st["hair"] = {{"spec", hs}, {"physics", gFBH->physicsOn}, {"wind", gFBH->simParams.windSpeed}, {"dynamics", fb::hairphys::toJson(*gFBH)}, {"quality", gFBH->quality()},
                           {"busy", gFBH->busy()}, {"strands", gFBH->groom().stats.strands}, {"specular", gFBH->renderer().specularScale}, {"subject", gFBH->subject() ? gFBH->subject()->id : "?"},
                           {"visible", istate.showHair},
                           {"groom", gFBH->manualMode() ? fb::groomState(*gFBH) : nlohmann::json{{"manual", false}}}};
@@ -613,6 +613,8 @@
     std::map<std::string, double> liveCpu;
     std::vector<double> liveFrameMs;
     int liveN = 0;
+    // hair follows the head with its physics in the live editor (it sleeps at rest); FB_HAIR_PHYSICS=0 keeps it rigid
+    if (gFBH && !guiBenchActive) { const char* e = std::getenv("FB_HAIR_PHYSICS"); gFBH->physicsOn = !e || std::atoi(e) != 0; }
     if (const char* e = std::getenv("FB_STILL_VIEW")) ccUi.stillView = std::atoi(e) != 0;   // 0 in the test suites: one quality per picture
 #include "bridge_dispatch.inl"
     cc::platform::installTerminationHandler(fbOnTermSignal);   // SIGTERM/SIGINT, or Ctrl+C / console close on Windows
@@ -1179,7 +1181,7 @@
                 gFBH->anim.manualRollDeg = exprParams.headRollDeg;
             }
             auto tSim0 = std::chrono::high_resolution_clock::now();
-            gFBH->update(std::min(dtSec, 1.0 / 20.0), fbhLights());
+            gFBH->update(std::min(dtSec, 0.1), fbhLights());   // the time the body moved: with less, every bounce hit the hair harder
             lastSimMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tSim0).count();
             gResearch.headModel = gFBH->headModel();
             gResearch.useFastHeadShader = (gFBH->quality() == 0);

@@ -223,6 +223,7 @@ void main() {
         vec3 qh = (uHeadInvModel * vec4(P, 1.0)).xyz;
         bool moved = false;
         // P11 X97: the shared clamp (fbh_clamp.glsl), mirrored on the CPU by fbh::clampRenderedPointHead
+        if (fbhOnSurface(qh, Pguide, nodeClr)) moved = true;
         if (fbhUnionClamp(qh, Pguide)) moved = true;
         // P9 X72: exact ear-local auricle clamp (nodes near the ears always enter this block: HairSim::computeFrames)
         if (uEarOn > 0.5 && clampEar(qh, Pguide)) moved = true;

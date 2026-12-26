@@ -1,4 +1,6 @@
 #include "FBHairStudio.hpp"
+#include "HairPhysics.hpp"
+#include <cstring>
 #include "cc/perf/CpuProfiler.hpp"
 
 #include "imgui.h"
@@ -135,7 +137,16 @@ void FBHairStudio::updateDeformedHead(const std::vector<glm::vec3>& verts, const
     renderer_.uploadHeadSDF(head_);
     headSdfUploaded_ = true;
     if (renderer_.loaded()) {
+        // an expression or a slider changes the head on every frame of an animation: hair in motion keeps moving
+        if (physicsOn && sim_.positions().size() == groom_.guideRest.size()) {
+            sim_.setHead(&head_);
+            sim_.headDeformed = true;
+            wakeHair();
+            return;
+        }
         sim_.init(groom_, &head_);
+        torsoReach_ = sim_.reachesTorso();
+        previewing_ = false;
         sim_.headDeformed = true;
         sim_.reset(headM_);
         renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
@@ -309,6 +320,8 @@ bool FBHairStudio::previewManualGuides() {
     if (!fbh::manualDriverCurves(*S, manualDoc, manualBinding_, cur) || cur.size() != groom_.guideRest.size()) return false;
     joinSim();
     if (!sim_.poseTo(cur, headM_)) return false;
+    previewing_ = true;   // until the groom is rebuilt: the simulation still knows the old shape and would pull the comb stroke back
+    drawM_ = headM_;
     renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
     renderer_.invalidateSortCache();
     volumeDirty_ = true;
@@ -357,7 +370,10 @@ void FBHairStudio::uploadGroom(std::shared_ptr<HairUploadPrep> prep) {
     renderer_.upload(groom_, std::move(prep));
     const auto t4 = Clk::now();
     sim_.init(groom_, &head_);
+    torsoReach_ = sim_.reachesTorso();
+    previewing_ = false;
     sim_.reset(headM_);
+    wakeHair();
     const auto t5 = Clk::now();
     renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
     const auto t6 = Clk::now();
@@ -435,6 +451,7 @@ glm::mat4 FBHairStudio::animatedHead(double t) const {
 
 void FBHairStudio::resetPose() {
     joinSim();
+    wakeHair();
     anim.t = 0.0;
     headM_ = animatedHead(0.0);
     drawM_ = headM_;
@@ -570,15 +587,44 @@ bool FBHairStudio::joinSim(bool block) {
     if (!applyRes) return true;
     lastSimMs = sim_.stats.ms;
     drawM_ = simM_;
+    moving_ = sim_.movingShare();
+    if (torsoOn_ && torsoReach_) { shownX_ = sim_.positions(); shownQ_ = sim_.outFrames(); shownC_ = sim_.outContact(); }
     renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
     if (volComputed_) { renderer_.uploadLightVolume(); volComputed_ = false; }
     return true;
 }
 
+// The finished step belongs to an earlier frame. Shirts jump by centimetres in between, so what hangs over the shoulders is
+// put on the clothes of this frame before it is drawn. The simulation does not see this.
+void FBHairStudio::layOnTorso() {
+    if (!torsoOn_ || !torsoReach_ || !trunk_.on || !physicsOn || asleep_ || previewing_ || shownX_.empty() || shownX_.size() != sim_.positions().size()) return;
+    CC_PERF_SCOPE("hair.update.lay_on_torso");
+    trunk_.place(glm::inverse(headM_) * torso_);
+    const glm::mat4 toHead = glm::inverse(drawM_);
+    const glm::mat3 out(drawM_);
+    layX_ = shownX_;
+    layC_ = shownC_;
+    for (size_t i = 0; i < layX_.size(); ++i) {
+        glm::vec3 n;
+        const glm::vec3 q(toHead * glm::vec4(layX_[i], 1.0f));
+        const float d = trunk_.dist(q, n), want = simParams.collisionRadius;
+        if (d < want) layX_[i] += out * (n * std::min(want - d, 0.08f));
+        if (d < layC_[i].w) layC_[i].w = std::max(d, want);
+    }
+    renderer_.updateGuides(layX_, shownQ_, layC_);
+}
+
 void FBHairStudio::update(double dt, const FBHairLights& lights) {
+    step(dt, lights);
+    layOnTorso();
+}
+
+void FBHairStudio::step(double dt, const FBHairLights& lights) {
     pollAsync();
     if (!renderer_.loaded()) return;
-    if (physicsOn && asyncSim) {
+    if (torsoOn_ && torsoFresh_) { trunk_.build(torsoSkin_, torsoCloth_, glm::inverse(torso_), sim_.torsoTop()); torsoFresh_ = false; }
+    if (!torsoOn_) trunk_.on = false;
+    if (physicsOn && asyncSim && dt > 0.0) {
         if (!joinSim(false)) {
             if (anim.mode != 0) anim.t += dt;
             headM_ = animatedHead(anim.t);
@@ -596,7 +642,29 @@ void FBHairStudio::update(double dt, const FBHairLights& lights) {
     bool poseChanged = (newM != headM_);
     headM_ = newM;
     bool lightChanged = glm::length(lights.keyDir - lastKey_) > 1e-4f;
-    if (physicsOn) {
+    // Nothing pushes the hair any more: let it come to rest, then stop stepping until something moves again.
+    {
+        const bool torsoMoved = torsoOn_ && torso_ != lastTorso_;
+        const bool changed = std::memcmp(&simParams, &lastParams_, sizeof(simParams)) != 0;
+        if (poseChanged || torsoMoved || changed || simParams.windSpeed > 0.0f) { wakeHair(); driven_ = true; }
+        else if (physicsOn && !asleep_) {
+            driven_ = false;
+            if (previewing_) moving_ = 0.0f;
+            stillFor_ += dt;
+            if ((stillFor_ > 0.35 && moving_ < 0.004f) || stillFor_ > 6.0) { asleep_ = true; volumeDirty_ = true; }
+        }
+        lastTorso_ = torso_;
+        std::memcpy(&lastParams_, &simParams, sizeof(simParams));
+        const std::vector<fbh::Capsule>* posed = nullptr;
+        if (torsoOn_) {
+            sim_.surface = trunk_;
+            posed = &sim_.setBody(glm::inverse(headM_) * torso_, sim_.surface.on ? 0.0f : 0.010f);   // 1 cm for what is worn, when only guessed
+        } else sim_.clearBody();
+        renderer_.setBody(posed ? *posed : head_.body);
+        renderer_.setSpine(sim_.surface.on ? glm::vec4(glm::vec3(glm::inverse(headM_) * torso_ * glm::vec4(sim_.surface.top, 1.0f)), 1.0f) : glm::vec4(0.0f),
+                           glm::normalize(glm::mat3(glm::inverse(headM_) * torso_) * glm::vec3(0.0f, 1.0f, 0.0f)));
+    }
+    if (physicsOn && !asleep_ && !previewing_ && dt > 0.0) {
         bool doVol = volumeDirty_ || lightChanged || (frame_ % volumeEveryN == 0);
         volumeDirty_ = false;
         lastKey_ = lights.keyDir;
@@ -633,7 +701,7 @@ void FBHairStudio::update(double dt, const FBHairLights& lights) {
         }
         return;
     }
-    if (poseChanged) {
+    if (poseChanged && !(physicsOn && asleep_)) {
         CC_PERF_SCOPE("hair.update.pose_reset_guides");
         sim_.reset(headM_);
         renderer_.updateGuides(sim_.positions(), sim_.outFrames(), sim_.outContact());
@@ -673,7 +741,13 @@ void FBHairStudio::update(double dt, const FBHairLights& lights) {
 
 void FBHairStudio::draw(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const glm::vec2& viewport,
                         const FBHairLights& lights) {
-    renderer_.draw(view, proj, camPos, viewport, drawM_, lights);
+    if (drawM_ == headM_) { renderer_.draw(view, proj, camPos, viewport, drawM_, lights); return; }
+    // The step for this frame is still running: carry the last finished one along with the head. (The head used to wait for
+    // the hair instead, one to three frames behind the body: in a run it came off the neck.)
+    const glm::mat4 X = headM_ * glm::inverse(drawM_), Xi = glm::inverse(X);
+    FBHairLights l = lights;
+    for (glm::vec3* d : {&l.keyDir, &l.fillDir, &l.rimDir}) *d = glm::mat3(Xi) * *d;
+    renderer_.draw(view * X, proj, glm::vec3(Xi * glm::vec4(camPos, 1.0f)), viewport, drawM_, l);
 }
 
 // ---------------------------------------------------------------------------
@@ -709,7 +783,7 @@ bool FBHairStudio::saveBundle(const std::string& dir, const nlohmann::json& appS
     j["groom_seed"] = settings.seed;
     j["groom_target_strands"] = settings.targetStrands;
     j["quality"] = quality_;
-    j["physics"] = {{"enabled", physicsOn}, {"wind_speed", simParams.windSpeed},
+    j["physics"] = {{"enabled", physicsOn}, {"controls", hairphys::toJson(*this)}, {"wind_speed", simParams.windSpeed},
                     {"wind_dir", {simParams.windDir.x, simParams.windDir.y, simParams.windDir.z}},
                     {"stiffness", simParams.stiffnessScale}, {"friction", simParams.friction}};
     j["animation"] = {{"mode", anim.mode}, {"amplitude_deg", anim.amplitudeDeg}, {"frequency_hz", anim.frequencyHz},
@@ -765,6 +839,12 @@ bool FBHairStudio::loadBundle(const std::string& dir, nlohmann::json& appStateOu
         if (p.contains("wind_dir")) simParams.windDir = {p["wind_dir"][0], p["wind_dir"][1], p["wind_dir"][2]};
         simParams.stiffnessScale = p.value("stiffness", 1.0f);
         simParams.friction = p.value("friction", 0.12f);
+        if (p.contains("controls")) {
+            if (const std::string bad = hairphys::applyJson(*this, p["controls"]); !bad.empty()) std::cerr << "[fbhair] saved hair physics: " << bad << "\n";
+        } else {   // saved before the hair had its own controls: physics was only on while something played
+            physicsOn = true;
+            simParams.friction = fbh::SimParams{}.friction;
+        }
     }
     if (j.contains("animation")) {
         const auto& a = j["animation"];
@@ -956,7 +1036,7 @@ bool FBHairStudio::drawUI(int& lightPreset, int* outSwitchSubjectIdx) {
     if (ImGui::SliderFloat("Wind dir", &windAz, -180.0f, 180.0f))
         simParams.windDir = glm::vec3(std::sin(glm::radians(windAz)), 0.0f, std::cos(glm::radians(windAz)));
     ImGui::SliderFloat("Hair stiffness", &simParams.stiffnessScale, 0.0f, 3.0f);
-    ImGui::SliderFloat("Hair friction", &simParams.friction, 0.0f, 0.5f);
+    ImGui::SliderFloat("Hair friction", &simParams.friction, 0.0f, 0.8f);
     const auto& st = sim_.stats;
     ImGui::Text("Sim %.2f ms | stretch %.4f | contacts in %d | vmax %.2f m/s", st.ms, st.maxStretch, st.penetrations, st.maxSpeed);
     ImGui::Text("Draw: %u strands, %u idx, sort %.2f ms%s, vol %.1f ms",

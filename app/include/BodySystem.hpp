@@ -248,6 +248,8 @@ public:
     bool update(double dt);
     void markPoseDirty() { poseDirty_ = true; }
     glm::mat4 headWorld() const { return headWorld_; }   // FLAME local -> world (identity at rest)
+    void torsoSurface(std::vector<glm::vec3>& skin, std::vector<glm::vec3>& cloth) const;   // points on the posed trunk (no arms, no head) and on the clothes, world space
+    glm::mat4 torsoWorld() const { return torsoWorld_; } // the upper chest, rest world -> world: what long hair lies on
     glm::vec3 headAlign() const { return headAlign_; }
     float floorY() const { return floorY_; }
     bool shod() const;               // shoes hide the toes and hold them flat
@@ -549,6 +551,7 @@ private:
     glm::vec3 rootOffset_{0.0f};
     bool skeletonOnly_ = false;            // poseNow stops after the joints (IK iterations)
     glm::mat4 headWorld_{1.0f};
+    glm::mat4 torsoWorld_{1.0f};
     float floorY_ = -1.6f;
     bool shapeDirty_ = true, poseDirty_ = true, aoStale_ = false;
     uint64_t poseHash_ = 0;

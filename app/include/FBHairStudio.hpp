@@ -87,13 +87,13 @@ public:
 
     // frame
     void update(double dt, const FBHairLights& lights);
-    glm::mat4 headModel() const { return drawM_; }
-    void drawDepthPrepass(const glm::mat4& view, const glm::mat4& proj) { renderer_.drawScalpDepthPrepass(view, proj, drawM_); }
+    glm::mat4 headModel() const { return headM_; }
+    void drawDepthPrepass(const glm::mat4& view, const glm::mat4& proj) { renderer_.drawScalpDepthPrepass(view, proj, headM_); }
     void draw(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos, const glm::vec2& viewport,
               const FBHairLights& lights);
     void bindVolume(GLuint unit) const { renderer_.bindLightVolume(unit); }
-    glm::vec3 volumeMin() const { return renderer_.volumeMin(); }
-    glm::vec3 volumeMax() const { return renderer_.volumeMax(); }
+    glm::vec3 volumeMin() const { return renderer_.volumeMin() + carryShift(); }
+    glm::vec3 volumeMax() const { return renderer_.volumeMax() + carryShift(); }
     bool ready() const { return renderer_.loaded(); }
     void resetPose();
 
@@ -133,6 +133,18 @@ public:
     fbh::SimParams simParams;
     FBHeadAnim anim;
     bool physicsOn = false;
+    // Where the upper body is (rest world -> world), set each frame while a body carries the head; hair then lies on the
+    // shoulders as they are posed. Without a body the bust moves with the head.
+    void setTorso(const glm::mat4* m) { torsoOn_ = m != nullptr; if (m) torso_ = *m; }
+    // Points on the posed trunk and the clothes (world space), wanted only for moving hair that reaches the shoulders.
+    bool wantsTorsoSurface() const { return physicsOn && torsoReach_; }
+    std::vector<glm::vec3>& torsoSkin() { torsoFresh_ = true; return torsoSkin_; }
+    std::vector<glm::vec3>& torsoCloth() { torsoFresh_ = true; return torsoCloth_; }
+    // The simulation rests while nothing moves (no cost, and the refined still picture can settle).
+    bool hairAsleep() const { return !physicsOn || asleep_; }
+    bool hairSettling() const { return physicsOn && !asleep_ && !driven_ && simParams.windSpeed <= 0.0f; }
+    void wakeHair() { asleep_ = false; stillFor_ = 0.0; driven_ = false; }
+    void pushHair(const glm::vec3& velocity) { joinSim(true); sim_.push(velocity); physicsOn = true; wakeHair(); }
     const FBSubject* subject() const { return subject_.id.empty() ? nullptr : &subject_; }
     const std::vector<FBSubject>& registry() const { return registry_; }
     const fbh::Groom& groom() const { return groom_; }
@@ -188,9 +200,25 @@ private:
     void submitSimJob(std::function<void()> fn);
     bool joinSim(bool block = true);
     glm::mat4 headM_{1.0f};
-    glm::mat4 drawM_{1.0f};
+    glm::mat4 drawM_{1.0f};      // the head pose the uploaded guides belong to: behind headM_ while a step is still running
+    glm::vec3 carryShift() const { return drawM_ == headM_ ? glm::vec3(0.0f) : glm::vec3(headM_ * glm::vec4(head_.C, 1.0f)) - glm::vec3(drawM_ * glm::vec4(head_.C, 1.0f)); }
     glm::mat4 simM_{1.0f};
     double simAccumDt_ = 0.0;
+    glm::mat4 torso_{1.0f}, lastTorso_{1.0f};
+    bool previewing_ = false;        // a comb stroke is shown that the groom does not have yet
+    bool torsoOn_ = false, torsoReach_ = false, torsoFresh_ = false;
+    std::vector<glm::vec3> torsoSkin_, torsoCloth_;
+    fbh::TorsoSurface trunk_;                              // of this frame; the simulation gets a copy with each step
+    std::vector<glm::vec3> shownX_, layX_;                   // the last finished step, and it laid on this frame's clothes
+    std::vector<glm::quat> shownQ_;
+    std::vector<glm::vec4> shownC_, layC_;
+    void step(double dt, const FBHairLights& lights);
+    void layOnTorso();
+    bool asleep_ = false;
+    bool driven_ = false;         // the head, the body or the wind moved the hair in the last frame
+    double stillFor_ = 0.0;       // seconds the head has been at rest
+    float moving_ = 1.0f;         // share of the guide points still moving after the last step
+    fbh::SimParams lastParams_{};
     std::thread simThread_;
     std::mutex simMtx_;
     std::condition_variable simCv_, simDoneCv_;

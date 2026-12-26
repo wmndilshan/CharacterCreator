@@ -74,6 +74,56 @@ static bool pSlider(const char*, const char* label, float* v, float mn, float mx
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Hair physics: how the hair moves with the head and the body, and the wind (HairPhysics.hpp holds the table).
+static void drawPhysics(CharacterCreatorContext& ctx) {
+    if (!ctx.studio) return;
+    FBHairStudio& s = *ctx.studio;
+    ImGui::PushID("hairPhysics");
+    ui20::sectionTitle(fbicon::kActivity, "Hair physics", ctx.fontBold);
+    ImGui::Checkbox("Hair moves with the head and body", &s.physicsOn);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: the hair keeps its combed shape like a helmet");
+    ImGui::BeginDisabled(!s.physicsOn);
+    const std::string cur = hairphys::presetId(s);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    float x = 0.0f;
+    for (const hairphys::Preset& p : hairphys::presets()) {
+        const float w = ImGui::CalcTextSize(p.label).x + 22.0f;
+        if (x > 0.0f && x + w < avail) ImGui::SameLine(0.0f, 6.0f); else x = 0.0f;
+        x += w + 6.0f;
+        if (studioTabBtn(p.label, cur == p.id, ImVec2(w, 26.0f), ctx.fontSemibold)) hairphys::applyPreset(s, p);
+    }
+    for (const hairphys::Field& f : hairphys::fields()) {
+        if (pSlider("", f.label, &(s.simParams.*(f.ptr)), f.lo, f.hi, f.def, f.fmt, ctx.fontMono)) s.wakeHair();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", f.help);
+    }
+    ImGui::TextColored(kColTextMuted, "Try it: push the hair");
+    struct Push { const char* label; glm::vec3 v; };
+    static const Push pushes[] = {{"Left", {-1.6f, 0.2f, 0.0f}}, {"Right", {1.6f, 0.2f, 0.0f}}, {"Up", {0.0f, 1.5f, 0.0f}}, {"Forward", {0.0f, 0.3f, 1.6f}}, {"Back", {0.0f, 0.3f, -1.6f}}};
+    const float bw = (avail - 4.0f * 5.0f) / 5.0f;
+    for (int i = 0; i < 5; ++i) {
+        if (i) ImGui::SameLine(0.0f, 5.0f);
+        if (studioTabBtn(pushes[i].label, false, ImVec2(bw, 26.0f), ctx.fontSemibold)) s.pushHair(pushes[i].v);
+    }
+    if (!s.anim.externalDriven) {      // a head without a body can move by itself; with a body its poses and motions do it
+        static const char* moves[] = {"Still", "Turn", "Nod", "Shake", "Walk"};
+        ImGui::TextColored(kColTextMuted, "Move the head");
+        for (int i = 0; i < 5; ++i) {
+            if (i) ImGui::SameLine(0.0f, 5.0f);
+            if (studioTabBtn(moves[i], s.anim.mode == i, ImVec2(bw, 26.0f), ctx.fontSemibold)) { s.anim.mode = i; s.anim.t = 0.0; s.wakeHair(); }
+        }
+    } else ImGui::TextColored(kColTextMuted, "Play a body motion or change the pose to see it move.");
+    ui20::sectionTitle(fbicon::kWind, "Wind", ctx.fontBold);
+    if (pSlider("", "Wind Strength (m/s)", &s.simParams.windSpeed, 0.0f, 8.0f, 0.0f, "%.2f", ctx.fontMono)) s.wakeHair();
+    float deg = hairphys::windAngle(s);
+    if (pSlider("", "Wind direction", &deg, -180.0f, 180.0f, 90.0f, "%.0f deg", ctx.fontMono)) hairphys::setWindAngle(s, deg);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("90 blows to the character's left, -90 to the right, 0 from behind, 180 into the face");
+    pSlider("", "Gusts", &s.simParams.gustiness, 0.0f, 1.0f, 0.5f, "%.2f", ctx.fontMono);
+    pSlider("", "Turbulence", &s.simParams.turbulence, 0.0f, 1.0f, 0.26f, "%.2f", ctx.fontMono);
+    ImGui::EndDisabled();
+    ImGui::PopID();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Silhouette editor. Profile (facing right) and front, in centimetres around the head centre; y up.
 // Head: radius 9.5, chin at -12 (matches Groom.hpp's chin-relative cut), ear at 0.
 // ---------------------------------------------------------------------------------------------------------------
@@ -1086,10 +1136,7 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
     }
 
     // ---- dynamics ----
-    ui20::sectionTitle(fbicon::kWind, "Wind", ctx.fontBold);
-    ImGui::Checkbox("Enable Live Wind", &ctx.studio->physicsOn);
-    studioSlider("Wind Strength (m/s)", &ctx.studio->simParams.windSpeed, 0.0f, 8.0f, 0.0f, "%.2f", nullptr, ctx.fontMono);
-    studioSlider("Strand Stiffness", &ctx.studio->simParams.stiffnessScale, 0.2f, 2.5f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+    hair20::drawPhysics(ctx);
 
     // ---- validation ----
     const auto issues = fbh::validate(sp);
