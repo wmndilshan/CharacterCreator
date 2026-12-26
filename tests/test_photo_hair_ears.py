@@ -174,3 +174,12 @@ def test_grey_hair_is_not_blond():
 def test_no_photo_no_map(model):
     V, F, L, R = model
     assert ph.measure(V, F, np.r_[L, R], [[0], [1]], [], None) is None
+
+
+def test_a_lamps_shine_on_dark_hair_is_no_hair_colour():
+    """black hair with a colourless shine keeps its black; a brown streak and white hair stay lighter"""
+    share = ph.pigment_share([[0.055, 0.056, 0.060],     # shine on black hair
+                              [0.080, 0.045, 0.030],     # brown
+                              [0.45, 0.33, 0.20],        # blond
+                              [0.40, 0.40, 0.42]])       # white
+    assert share[0] < 0.02 and (share[1:] > 0.95).all()

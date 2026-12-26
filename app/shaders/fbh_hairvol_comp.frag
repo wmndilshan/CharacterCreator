@@ -35,7 +35,8 @@ void main() {
     vec3 q = (uHeadInv * vec4(w.xyz / w.w, 1.0)).xyz;
     q += 0.0016 * sin(q.yzx * 900.0);
     float cell = 0.62 * vnoise(q * 330.0) + 0.38 * vnoise(q * 820.0);
-    float a = smoothstep(-0.10, 0.10, c.a - mix(0.46, 0.90, cell));
+    // tufts start where the mass is already half dense: thinner ones lay on the forehead as separate dark flakes
+    float a = smoothstep(-0.14, 0.14, c.a - mix(0.66, 0.92, cell)) * smoothstep(0.52, 0.74, c.a);
     a = max(a, smoothstep(0.80, 0.90, c.a)) * c.a;
     if (a < 0.01) discard;
     // the same cells light the mass inside: raised tufts catch light, the gaps between them are deep

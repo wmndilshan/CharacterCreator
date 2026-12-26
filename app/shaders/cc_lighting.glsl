@@ -90,7 +90,9 @@ float ccKeyShadow(vec3 P, vec3 Ng, vec3 L) {
     float dz = max(s.z - blk, 0.0) * uShadowDepthRange;                          // metres, receiver to blocker
     float pen = clamp(dz * uShadowLightSize / max(uShadowTexel, 1e-6), 1.0, maxPen);
     float vis = 0.0;
-    for (int i = 0; i < 16; ++i) vis += texture(uShadowMap, vec3(s.xy + R * kCcPoisson[i] * (pen * texel), s.z));
+    // compared here, not by a sampler2DShadow: Mesa on Intel gen 6 returns 0 for every hardware comparison, which put the
+    // whole face in shadow wherever the search above met any blocker
+    for (int i = 0; i < 16; ++i) vis += step(s.z, texture(uShadowDepth, s.xy + R * kCcPoisson[i] * (pen * texel)).r);
     return mix(1.0, vis * (1.0 / 16.0), uShadowStrength);
 }
 
