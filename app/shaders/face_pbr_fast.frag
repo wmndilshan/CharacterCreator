@@ -174,6 +174,12 @@ vec3 perturbByUvNormalMap(vec3 N, vec3 pos, vec2 uv, vec3 mapN) {
     return nOut;
 }
 
+// Occluded skin is lit by light that bounced off the skin beside it: with albedo a the bounces sum to ao / (1 - (1 - ao) a), so
+// hollows turn deep and warm and not grey.
+vec3 ccSkinOcclusion(float ao, vec3 albedo) {
+    float o = pow(clamp(ao, 0.0, 1.0), 1.7);
+    return vec3(o) / (vec3(1.0) - (1.0 - o) * clamp(albedo, 0.0, 0.85));
+}
 void main() {
     if (uBodyClipEnabled == 1) {
         float collarY = -0.108 + 0.032 * smoothstep(0.046, 0.082, abs(vLocalPos.x)) + 0.014 * smoothstep(-0.072, -0.112, vLocalPos.z);
@@ -537,8 +543,13 @@ void main() {
     }
 
     float hemi = 0.5 * N.y + 0.5;
-    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (ao * hairSkinAO);
-    vec3 color = ccToneMapFast(ambient + Lo * (ao * hairSkinAO));
+#ifdef FAST_SKIN_ONLY
+    vec3 occ = ccSkinOcclusion(ao, albedo);
+#else
+    vec3 occ = (uMaterialId == 1 || uMaterialId == 12) ? ccSkinOcclusion(ao, albedo) : vec3(ao);
+#endif
+    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
+    vec3 color = ccToneMapFast(ambient + Lo * (occ * hairSkinAO));
 
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
     FragColor = vec4(s1 * (1.135 - 0.135 * s1), outAlpha);

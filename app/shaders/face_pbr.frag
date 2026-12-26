@@ -251,6 +251,12 @@ float earMaskUV(vec2 uv) {
     return max(r.x * r.y, l.x * l.y);
 }
 
+// Occluded skin is lit by light that bounced off the skin beside it: with albedo a the bounces sum to ao / (1 - (1 - ao) a), so
+// hollows turn deep and warm and not grey.
+vec3 ccSkinOcclusion(float ao, vec3 albedo) {
+    float o = pow(clamp(ao, 0.0, 1.0), 1.7);
+    return vec3(o) / (vec3(1.0) - (1.0 - o) * clamp(albedo, 0.0, 0.85));
+}
 void main() {
     if (!gl_FrontFacing && uMaterialId == 1 && uRenderMode == 0) {   // the inside of the head, seen past the teeth
         FragColor = vec4(0.045, 0.018, 0.018, 1.0);
@@ -791,12 +797,14 @@ void main() {
 
     // Subtle hemisphere sky/ground ambient modulated by cavity AO and hair-cast scalp AO
     float hemi = 0.5 * N.y + 0.5;
-    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (ao * hairSkinAO);
+    vec3 occ = vec3(ao);
+    if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) occ = ccSkinOcclusion(ao, albedo);
+    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
     if (uRenderMode == 6) {
         ambient = vec3(0.18) * albedo * uAmbientStrength;
     }
 
-    vec3 color = ambient + Lo * (ao * hairSkinAO);
+    vec3 color = ambient + Lo * (occ * hairSkinAO);
     if (isPbrFamily && uStudioHD != 0 && specScale > 0.0 && (uMaterialId == 1 || uMaterialId == 12)) {
         // the room around the lamps, reflected: a broad soft sheen towards grazing angles that a point light cannot give
         // (analytic environment BRDF, Karis 2014)
