@@ -658,7 +658,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
             r.len = lengthAt(q, wz, ar);
             r.comb = combAt(q, wz);
             if (zone == 0) {   // trimmed to the lip: the hair ends about where the lip starts
-                const float room = std::max(0.0f, q.y - lipTop) * 1.5f + 0.0015f;
+                const float room = std::max(0.0f, q.y - lipTop) * 1.5f + (pc > 0.0f ? 0.0042f : 0.0015f) * s;   // a real one hangs over the edge of the lip
                 r.len = glm::mix(std::min(r.len, room), r.len, smooth(1.0f, 2.0f, p.moustacheLength));
             }
             if (paint) r.len = std::clamp(r.len * std::pow(4.0f, paint->sample(q).y), 0.0003f, 0.08f);

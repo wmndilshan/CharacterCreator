@@ -163,10 +163,10 @@ def coverage(out_dir):
     lum = []
     for name in ("skin.png", "skin_shaven.png"):
         im = cv2.resize(cv2.imread(str(d / name)), (W, W), interpolation=cv2.INTER_AREA)
-        lum.append(blur(to_linear(im[..., ::-1].astype(np.float32) / 255.0).astype(np.float32) @ LUM, 4.0))
+        lum.append(blur(to_linear(im[..., ::-1].astype(np.float32) / 255.0).astype(np.float32) @ LUM, 2.0))
     c = 1 - lum[0] / np.maximum(lum[1], 1e-3)
     zone, _, lips = region_masks(d / "head.obj", W)
-    c = np.clip((c - 0.22) / 0.42, 0, 1) * 0.65 * (zone > 0) * (1 - np.maximum(lips, opening(W)))     # stubble below that stays in the skin
+    c = np.clip((c - 0.14) / 0.74, 0, 1) ** 1.2 * 0.66 * (zone > 0) * (1 - np.maximum(lips, opening(W)))     # stubble below that stays in the skin
     # a beard has no cut edge: it thins out over a few millimetres towards the nose, the lips and the end of the zone
     keep = (zone > 0) * (1 - np.maximum(lips, opening(W)))
     # (between the nose and the lip there are only a few millimetres in all: a wide fade there would shave the middle of the moustache)
@@ -175,7 +175,11 @@ def coverage(out_dir):
     far = np.maximum(far, np.clip((y - 0.61) / 0.03, 0, 1) * np.clip((np.abs(x - 0.5) - 0.05) / 0.02, 0, 1))      # the ends of the moustache
     k = keep.astype(np.float32)
     c *= (1 - far) * blur(k, 1.5) + far * np.clip(2.0 * blur(k, 9.0) - 1.0, 0, 1) ** 0.7
-    c = blur(c.astype(np.float32), 3.0)
+    c = blur(c.astype(np.float32), 1.6)
+    # the upper outline of the moustache: the zone ends there on a straight line, hair does not
+    top = np.clip(2.2 * blur((zone > 0).astype(np.float32), 5.0) - 1.1, 0, 1)
+    side = np.clip((np.abs(x - 0.5) - 0.02) / 0.03, 0, 1) * (y < 0.60) * (np.abs(x - 0.5) < 0.13)
+    c *= (1 - side) + side * top
     cv2.imwrite(str(d / "beard_coverage.png"), (c * 255).round().astype(np.uint8))
     return float((c > 0.1).mean())
 

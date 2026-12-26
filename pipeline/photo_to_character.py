@@ -2630,6 +2630,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                            and not (around and (hair_photo.get("measured") or {}).get("clipped_share", 1.0) < 0.3))
         if colour is not None:
             hair_eu, hair_pheo = melanin_from_colour(hair_analysis.fibre_colour(colour))
+            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo)
             hair_colour_measured = True
             if hair_measured is not None and around:             # seen from all sides: the colour as a map over the head
                 gain = np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0)
