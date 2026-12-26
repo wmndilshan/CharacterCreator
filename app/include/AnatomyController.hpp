@@ -153,7 +153,7 @@ struct ExpressionParams {
     float rigx[kRxCount] = {0.0f}; // extra rig channels (RigX)
     float headYawDeg = 0.0f, headPitchDeg = 0.0f, headRollDeg = 0.0f;   // head turn / nod / tilt (neck + head joints)
     float wrinkle[kWrinkleRegions] = {0.0f};  // [0, 1] wrinkles held by hand per region (FaceRig.hpp kWrinkleRegion)
-    float wrinkleAuto = 1.0f;      // [0, 2] strength of the wrinkles the expression itself makes
+    float wrinkleAuto = 0.4f;      // [0, 2] strength of the wrinkles the expression itself makes
     float browRaise = 0.0f;        // [-1, +1] brow depress/furrow (<0) to frontalis raise (>0)
     float browAsym = 0.0f;         // [-1, +1] left vs right brow asymmetry
     float squintWeight = 0.0f;     // [0, 1] orbicularis oculi squint / AU7

@@ -82,9 +82,11 @@ vec3 gLightShadowRGB = vec3(1.0);
 float gLightShadowSpec = 1.0;
 bool gSkinLut = false;
 float gSkinCurvMm = 0.0;
+vec3 gSoftN = vec3(0.0, 0.0, 1.0);   // the surface without its pores: light that travels in the skin does not see them
 // the thin oil film on top of the skin: a second, sharper reflection (weight, roughness relative to the skin's own)
 float gOilMix = 0.16;
 float gOilRough = 0.62;
+float gLampAlpha = 0.0;    // a large lamp is mirrored as a large spot: its size, added to the width of the highlight
 float gSpecAO = 1.0;       // pores and creases reflect less
 
 const float PI = 3.14159265359;
@@ -134,6 +136,7 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
     float wrappedDiffuse = clamp((rawNdotL + wrapSSS) / (1.0 + wrapSSS), 0.0, 1.0);
 
     vec3 F0 = mix(vec3(0.04 * specScale), albedo, metallic);
+    if (gLampAlpha > 0.0) roughness = min(sqrt(roughness * roughness + gLampAlpha), 0.95);
     // Dual-lobe human skin micro-specular (84% broad epidermal lobe + 16% fine pore/sebum lobe)
     float D = (metallic < 0.01)
             ? mix(DistributionGGX(N, H, roughness), DistributionGGX(N, H, max(0.20, roughness * gOilRough)), gOilMix)
@@ -159,7 +162,9 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
     }
     if (gSkinLut) {
         // physical skin: pre-integrated diffusion replaces the wrap term and the terminator tint
-        diffuse = kD * (albedo / PI) * ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+        // red travels millimetres and leaves the skin smooth, blue hardly any and shows every pore
+        vec3 sharp = ccSkinDiffuse(rawNdotL, gSkinCurvMm), soft = ccSkinDiffuse(dot(gSoftN, L), gSkinCurvMm);
+        diffuse = kD * (albedo / PI) * mix(sharp, soft, vec3(0.90, 0.60, 0.40));
         scatterTint = vec3(0.0);
     }
     return ((diffuse + scatterTint) * gLightShadowRGB + specular * gLightShadowSpec) * lightColor;
@@ -551,16 +556,16 @@ void main() {
             float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
             if (uDentalMode >= 1) {
                 // Cervical ivory warmth -> pearl body -> delicate opalescent incisal translucency
-                // ivory enamel (photo-measured: inner mouth ~0.59 of cheek luminance, yellow-shifted)
-                vec3 colCerv = vec3(0.80, 0.70, 0.56);
-                vec3 colBody = vec3(0.87, 0.81, 0.69);
-                vec3 colInc  = vec3(0.83, 0.82, 0.78);
+                // ivory enamel; the material's own colour is warm already, a yellow here as well makes the teeth look stained
+                vec3 colCerv = vec3(0.88, 0.80, 0.69);
+                vec3 colBody = vec3(0.98, 0.94, 0.86);
+                vec3 colInc  = vec3(0.93, 0.93, 0.91);
                 vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
                 // Delicate cervical embrasure & upper-lip shadow (without dark fake black bar stripes!)
                 float cervicalShadow = mix(0.76, 1.0, smoothstep(0.0, 0.28, sFrac));
-                float upperLipShadow = mix(0.66, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
+                float upperLipShadow = mix(0.80, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
                 albedo *= enamelGrad * (uStudioHD != 0 ? clamp(uLipSurface.w, 0.5, 1.6) : 1.0);
-                ao *= mix(0.28, 1.0, oralFront) * cornerAO * cervicalShadow * upperLipShadow;
+                ao *= mix(0.28, 1.0, smoothstep(-0.006, 0.036, vWorldPos.z)) * mix(0.35, 1.0, cornerAO) * cervicalShadow * upperLipShadow;
                 roughness = 0.155;
                 specScale = 1.22 * (uStudioHD != 0 ? clamp(uRegionCtrl.w, 0.2, 2.0) : 1.0);
                 wrapSSS = 0.24 * sssMul;
@@ -670,12 +675,15 @@ void main() {
             vec3 hn = evalHeadDetailNormal(vTexCoord);
             N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, hn, 1.0);
         }
+        gSoftN = N;
         // Apply seamless pore detail normal across external facial/nasal skin AND 3D-scaled pore detail on Material_EarSkin!
         if (uRenderMode != 10 && uHasPoreNormal == 1 && uPoreStrength > 1e-3 && uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) {
             if (uMaterialId == 1) {
                 vec2 poreUV = vTexCoord * (uStudioHD != 0 ? uSkinDetail.y : 14.0);
                 vec4 mapSample = texture(uPoreNormalTex, poreUV);
                 vec3 mapN = mapSample.xyz * 2.0 - 1.0;
+                // the grain between pores and folds, about a millimetre: all that is left of the relief at arm's length
+                if (uStudioHD != 0) mapN.xy += 0.55 * (texture(uPoreNormalTex, vTexCoord.yx * uSkinDetail.y * 0.31 + 0.37).xy * 2.0 - 1.0);
                 float sillFade = 1.0 - 0.80 * smoothstep(-0.010, -0.017, vWorldPos.y)
                                             * (1.0 - smoothstep(0.012, 0.018, abs(vWorldPos.x)))
                                             * smoothstep(0.050, 0.058, vWorldPos.z);
@@ -777,6 +785,7 @@ void main() {
         FragColor = vec4(ccLinearToSrgb(clamp(albedo, 0.0, 1.0)), 1.0);
         return;
     }
+    if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
     gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
     gSkinCurvMm = skinCurvMm;

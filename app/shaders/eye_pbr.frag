@@ -187,6 +187,18 @@ void main() {
     vec3 ambient = (uRenderMode == 9) ? vec3(0.0) : mix(vec3(0.18, 0.17, 0.17), vec3(0.34, 0.35, 0.38), hemi) * albedo * uAmbientStrength * ao;
 
     vec3 color = ambient + Lo * ao;
+    if (uRenderMode != 8) {
+        // the wet cornea mirrors the lamp as a shape and the room as a gradient; without them the eye looks dead. A lamp smaller
+        // than about a window pane is drawn as one, since its real image would be a few pixels
+        vec3 R = reflect(-V, N), L = normalize(dirs[0] + 0.45 * V);     // drawn a little towards the viewer, so the upper lid does not hide it
+        vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), L) + vec3(1e-5, 0.0, 0.0)), up = cross(L, side);
+        float s = clamp(0.6 * uShadowLightSize, 0.13, 0.24);
+        vec2 q = abs(vec2(dot(R, side), dot(R, up))) / vec2(s, 1.35 * s);
+        float pane = (1.0 - smoothstep(0.80, 1.05, q.x)) * (1.0 - smoothstep(0.80, 1.05, q.y)) * step(0.0, dot(R, L));
+        vec3 Fr = FresnelSchlick(max(dot(N, V), 0.0), vec3(0.025)) * uEyeParamsA.w;
+        color += Fr * uKeyColor * pane * 0.14 / (s * s) * max(keyVis, 0.55);
+        color += Fr * mix(vec3(0.05), vec3(1.5, 1.6, 1.8), smoothstep(-0.25, 0.75, R.y)) * uAmbientStrength * ao;
+    }
     color = ccToneMap(color);
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));
     FragColor = vec4((uOutputSrgb != 0) ? ccLinearToSrgb(color) : mix(s1, sqrt(s1), 0.157), 1.0);
