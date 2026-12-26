@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
 import skin_generate as g    # noqa: E402
+import skin_measure as m    # noqa: E402
 
 W = g.W
 
@@ -27,9 +28,9 @@ def test_marks_are_round_spots_only():
     im *= np.exp(-0.6 * np.exp(-((x - 200) ** 2 + (y - 800) ** 2) / (2 * 40.0 ** 2)))[..., None]                         # a shadow
     got = g.find_marks(im, np.ones((W, W), np.float32))
     for cx, cy, _ in spots:
-        assert any(np.hypot(m[0] - cx, m[1] - cy) < 3 for m in got)
-    crease = [m for m in got if abs(m[1] - 500 - 0.2 * (m[0] - 512)) < 6 and abs(m[0] - 512) < 140]
-    shadow = [m for m in got if np.hypot(m[0] - 200, m[1] - 800) < 60]
+        assert any(np.hypot(q[0] - cx, q[1] - cy) < 3 for q in got)
+    crease = [q for q in got if abs(q[1] - 500 - 0.2 * (q[0] - 512)) < 6 and abs(q[0] - 512) < 140]
+    shadow = [q for q in got if np.hypot(q[0] - 200, q[1] - 800) < 60]
     assert not crease and not shadow and len(got) <= len(spots) + 2
 
 
@@ -39,7 +40,7 @@ def test_marks_outside_the_allowed_skin_are_ignored():
     im *= np.exp(-0.5 * np.exp(-((x - 300) ** 2 + (y - 300) ** 2) / 18))[..., None]
     ok = np.ones((W, W), np.float32)
     ok[250:350, 250:350] = 0                              # as under a beard, a brow or where no photo saw the skin
-    assert not [m for m in g.find_marks(im, ok) if np.hypot(m[0] - 300, m[1] - 300) < 20]
+    assert not [q for q in g.find_marks(im, ok) if np.hypot(q[0] - 300, q[1] - 300) < 20]
 
 
 def test_a_mark_changes_only_its_own_patch():
@@ -96,3 +97,50 @@ def test_brows_are_followed_with_their_direction():
         assert cov[core].mean() > 0.5 and cov[inside & (np.abs(a) > 0.95)].mean() < 0.1
         ang = 0.5 * np.arctan2(np.median(bmap[core][:, 2]) * 2 - 1, np.median(bmap[core][:, 1]) * 2 - 1)
         assert abs(np.degrees(ang) - side * np.degrees(np.arctan(1 / 1.2))) < 12
+
+
+def ball():
+    """normals of a round head filling the atlas"""
+    y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W * 2 - 1
+    n = np.stack([0.68 * x, -0.68 * y], -1)
+    return np.dstack([n, np.sqrt(1 - (n ** 2).sum(-1))]).astype(np.float32)
+
+
+def test_regional_colour_keeps_pigment_and_drops_the_light():
+    n, tone = ball(), np.float32([0.45, 0.24, 0.14])
+    im = skin(tone) * (0.55 + 0.45 * n[..., 0] + 0.25 * n[..., 1])[..., None]            # lamp from one side
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    im *= np.exp(-0.4 * np.exp(-((x - 400) ** 2 + (y - 400) ** 2) / (2 * 40.0 ** 2)))[..., None]      # a dark patch of skin
+    off = m.regional(im, n, np.ones((W, W), np.float32), tone)
+    lum = off @ g.LUM
+    assert abs(lum[512, 200] - lum[512, 820]) < 0.08                    # the lamp made these differ by a factor of three
+    assert lum[400, 400] < lum[650, 650] - 0.2
+
+
+def test_regional_colour_shows_no_hair_or_edges():
+    n, tone = ball(), np.float32([0.45, 0.24, 0.14])
+    im, ok = skin(tone), np.ones((W, W), np.float32)
+    im[600:800, 300:700] = 0.01                                         # a beard, masked
+    ok[590:810, 290:710] = 0
+    off = m.regional(im, n, ok, tone)
+    assert np.abs(off).max() < 0.05
+    im[200:, 512:514] *= 0.3                                            # one hair the masks missed
+    assert np.abs(np.diff(m.regional(im, n, ok, tone) @ g.LUM, axis=1)).max() < 0.02
+
+
+def test_folds_become_relief_only_on_bare_skin():
+    im, ok = skin(), np.ones((W, W), np.float32)
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    for cy in (300, 700):
+        im *= np.exp(-0.5 * np.exp(-((y - cy) / 2.5) ** 2) * (np.abs(x - 512) < 150))[..., None]
+    ok[600:800] = 0
+    h = m.folds(im, ok)
+    assert h[300, 512] < -0.05 and abs(h[700, 512]) < 1e-3 and abs(h[450, 512]) < 0.01
+    nn = m.relief_normal(h, (0.3, 0.3), 4.0)
+    assert np.allclose(np.linalg.norm(nn, axis=-1), 1, atol=1e-4)
+    assert nn[296, 512, 1] * nn[304, 512, 1] < 0                        # the two walls of the groove face each other
+
+
+def test_black_hair_gets_black_pigment_and_brown_stays_brown():
+    from hair_analysis import black_hair
+    assert black_hair(6.5, 0.0) == 10.5 and black_hair(6.5, 0.8) == 6.5 and black_hair(3.0, 0.1) == 3.0

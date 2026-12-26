@@ -44,7 +44,7 @@ The allowlist:
 - `test_identity_fusion` (several photos to one identity: weights, order, duplicates, a different person, the fusion switch, three-quarter photos in a side slot; no model is loaded)
 - `test_identity_prior`
 - `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
-- `test_skin_generate` (round spots are copied as marks, creases, shade and covered skin are not; tone stays human under coloured light; brows are followed with their hair direction)
+- `test_skin_generate` (round spots are copied as marks, creases, shade and covered skin are not; tone stays human under coloured light; brows are followed with their hair direction; the photo's light is divided out of the regional colour, creases become relief)
 - `test_photo_beard` (the shaved skin: a painted beard is replaced by skin tone while lips, nose and upper face stay; a beardless skin is left alone; an unseen patch under the chin is continued)
 - `test_photo_expression`
 - `test_photo_observations`

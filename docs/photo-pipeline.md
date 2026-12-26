@@ -67,6 +67,8 @@ head gets:
 | Tone | median of the plain skin in the photos, held inside the range of human skin |
 | Redness of cheeks and nose, lip colour | strength measured, shape from anatomy |
 | Pigment, pores, lip creases | generated, 2048 px, the same detail everywhere |
+| Slow colour changes (dark round the eyes, golden forehead) | `skin_measure.regional`: the photo's light is estimated from the head's shape and divided out, then low-passed (3 mm) so that no feature or hair survives |
+| Creases and bags | `skin_measure.folds`: lines darker than both sides become relief (`skin_folds.png`, the skin's `map_Bump`), lit by the renderer |
 | Moles, pimples, freckles, spots | found one by one on skin a photo really saw, copied as an offset. Creases, hairs and shade are not round and stay out |
 | Beard | not in the skin; `beard_coverage.png` grows strands, stubble too |
 | Brows | not in the skin; `brow_map.png` (r coverage, g/b direction as cos and sin of twice the angle, a confidence) places and combs strands |
