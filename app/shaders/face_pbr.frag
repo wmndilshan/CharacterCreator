@@ -82,6 +82,10 @@ vec3 gLightShadowRGB = vec3(1.0);
 float gLightShadowSpec = 1.0;
 bool gSkinLut = false;
 float gSkinCurvMm = 0.0;
+// the thin oil film on top of the skin: a second, sharper reflection (weight, roughness relative to the skin's own)
+float gOilMix = 0.16;
+float gOilRough = 0.62;
+float gSpecAO = 1.0;       // pores and creases reflect less
 
 const float PI = 3.14159265359;
 
@@ -132,7 +136,7 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
     vec3 F0 = mix(vec3(0.04 * specScale), albedo, metallic);
     // Dual-lobe human skin micro-specular (84% broad epidermal lobe + 16% fine pore/sebum lobe)
     float D = (metallic < 0.01)
-            ? (0.84 * DistributionGGX(N, H, roughness) + 0.16 * DistributionGGX(N, H, max(0.24, roughness * 0.62)))
+            ? mix(DistributionGGX(N, H, roughness), DistributionGGX(N, H, max(0.20, roughness * gOilRough)), gOilMix)
             : DistributionGGX(N, H, roughness);
     float G = GeometrySmith(N, V, L, roughness);
     vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
@@ -142,7 +146,7 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
 
     vec3 numerator = D * G * F;
     float denom = 4.0 * max(dot(N, V), 0.0) * max(NdotL, 0.0) + 1e-4;
-    vec3 specular = (numerator / denom) * NdotL;
+    vec3 specular = (numerator / denom) * NdotL * gSpecAO;
 
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     vec3 diffuse = kD * (albedo / PI) * wrappedDiffuse;
@@ -459,7 +463,21 @@ void main() {
             roughness = mix(mix(baseSkinR, 0.365, lipMask * 0.90), 0.64, upperLidRim * (uSkinMode >= 2 ? 0.90 : 0.0));
             if (uStudioHD != 0) {
                 roughness = clamp(mix(baseSkinR * uSkinGradeB.z, clamp(uLipSurface.x, 0.12, 0.78), lipMask * 0.90), 0.12, 0.88);
-                specScale = mix(uSkinDetail.z * 0.40, uSkinDetail.z * 0.42 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+                // Oil: most on the nose, forehead and chin, less on the cheekbones, none on the neck and the lids; and never even,
+                // so a slow pattern breaks it up. The film carries the visible shine, the skin below stays soft.
+                vec2 fUV = vTexCoord - vec2(0.4985, 0.0);
+                float oilZone = max(max(noseMask, alaTipMask),
+                                max(0.75 * (1.0 - smoothstep(0.35, 1.25, length((fUV - vec2(0.0, 0.755)) / vec2(0.150, 0.070)))),
+                                max(0.55 * (1.0 - smoothstep(0.30, 1.20, length((vec2(abs(fUV.x), fUV.y) - vec2(0.150, 0.545)) / vec2(0.060, 0.050)))),
+                                    0.45 * (1.0 - smoothstep(0.30, 1.20, length((fUV - vec2(0.0, 0.305)) / vec2(0.055, 0.045)))))));
+                float slow = (uHasPoreNormal == 1) ? clamp((textureLod(uPoreNormalTex, vTexCoord * 2.3, 5.0).a - 0.93) * 14.0, -1.0, 1.0) : 0.0;
+                float oil = clamp((0.30 + uSkinGradeB.w) * (0.35 + 1.15 * oilZone) * (1.0 + 0.45 * slow), 0.0, 1.0) * (1.0 - 0.8 * neckMask);
+                // the sharp edge of the brow ridge would collect the whole lamp in one line
+                oil *= 0.25 + 0.75 * smoothstep(0.4, 1.3, length((fUV - vec2(0.0, 0.330)) / vec2(0.075, 0.032)));
+                gOilMix = mix(0.06 + 0.46 * oil, 0.30, lipMask);
+                gOilRough = mix(0.66, 0.50, oil);
+                roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
+                specScale = mix(uSkinDetail.z * 0.74, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
             } else {
                 specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
             }
@@ -656,9 +674,19 @@ void main() {
                                             * (1.0 - smoothstep(0.012, 0.018, abs(vWorldPos.x)))
                                             * smoothstep(0.050, 0.058, vWorldPos.z);
                 float regionScale = mix(1.0, 0.12, lipMask) * mix(1.0, 0.55, neckMask) * sillFade;
-                float pEff = (uStudioHD != 0 ? uSkinDetail.x : uPoreStrength);
+                float pEff = (uStudioHD != 0 ? uSkinDetail.x * 1.75 : uPoreStrength);
+                if (uStudioHD != 0) {     // open pores on the nose and the inner cheeks, fine ones elsewhere
+                    vec2 ck = (vec2(abs(vTexCoord.x - 0.4985), vTexCoord.y) - vec2(0.100, 0.520)) / vec2(0.080, 0.065);
+                    regionScale *= 0.75 + 0.75 * max(noseMask, 1.0 - smoothstep(0.35, 1.2, length(ck)));
+                }
                 N = perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
-                if (uStudioHD != 0) ao *= mix(0.68, 1.0, mapSample.a);
+                if (uStudioHD != 0) {
+                    ao *= mix(0.68, 1.0, mapSample.a);
+                    gSpecAO = mix(1.0, smoothstep(0.55, 1.0, mapSample.a), 0.75 * clamp(pEff * 1.6, 0.0, 1.0));
+                    // seen from afar the pores average out of the normal map; what they did to the highlight stays, as roughness
+                    float len = clamp(length(mapN), 0.70, 1.0);
+                    roughness = clamp(sqrt(roughness * roughness + (1.0 - len) * 0.55 * pEff * regionScale), 0.12, 0.90);
+                }
             } else {
                 // 3D sagittal world-space pore coordinates so local [0,1]^2 ear UVs never magnify pores 10x!
                 vec2 earPoreUV = vWorldPos.zy * (uStudioHD != 0 ? uSkinDetail.y * 2.6 : 38.0);
@@ -769,6 +797,17 @@ void main() {
     }
 
     vec3 color = ambient + Lo * (ao * hairSkinAO);
+    if (isPbrFamily && uStudioHD != 0 && specScale > 0.0 && (uMaterialId == 1 || uMaterialId == 12)) {
+        // the room around the lamps, reflected: a broad soft sheen towards grazing angles that a point light cannot give
+        // (analytic environment BRDF, Karis 2014)
+        float nv = max(dot(N, V), 0.0);
+        vec3 R = reflect(-V, N);
+        vec4 q = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+        float a004 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y;
+        vec2 ab = vec2(-1.04, 1.04) * a004 + q.zw;
+        vec3 room = mix(vec3(0.10, 0.09, 0.09), vec3(0.62, 0.66, 0.74), smoothstep(-0.35, 0.85, R.y));
+        color += room * (0.040 * specScale * ab.x + min(ab.y, 0.35) * specScale) * uAmbientStrength * gSpecAO * ao * ao * hairSkinAO;
+    }
     if (uRenderMode == 31 && isPbrFamily) {
         // colour calibration: diffuse irradiance on a white Lambertian (same lights, shadow, AO, no specular), x0.5
         gLightShadowRGB = vec3(keyVis);

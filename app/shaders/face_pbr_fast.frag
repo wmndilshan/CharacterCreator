@@ -234,7 +234,7 @@ void main() {
     float baseR = mix(mix(0.588, 0.524, tZone), 0.599, earMask);
     baseR = mix(baseR, 0.626, neckMask);
     float roughness = clamp(mix(baseR, 0.42, lipMask * 0.88), 0.12, 0.88);
-    float specScale = (hdOn ? 0.21 : 0.34) * mix(1.0, 1.10, lipMask);
+    float specScale = (hdOn ? 0.34 : 0.34) * mix(1.0, 1.10, lipMask);
     float oilMix = 0.0;
     float maxFresnel = mix(0.20, 0.34, lipMask);
     float wrapSSS = mix(mix(0.32, 0.37, noseMask), 0.42, lipMask) * sssMul;
@@ -315,8 +315,8 @@ void main() {
     baseR = mix(baseR, 0.580, neckMask) * (hdOn ? clamp(uSkinGradeB.z, 0.55, 1.6) : 1.0);
     float lipR = hdOn ? clamp(uLipSurface.x, 0.18, 0.78) : 0.420;
     float roughness = clamp(mix(baseR, lipR, lipMask * 0.90), 0.16, 0.88);
-    float specScale = (hdOn ? uSkinDetail.z * 0.28 : 0.34) * mix(1.0, 1.08 + 0.32 * uLipSurface.z, lipMask);
-    float oilMix = hdOn ? clamp(0.08 + 0.14 * uSkinGradeB.w * max(tZone, 0.25), 0.03, 0.18) : 0.0;
+    float specScale = (hdOn ? uSkinDetail.z * 0.46 : 0.34) * mix(1.0, 1.08 + 0.32 * uLipSurface.z, lipMask);
+    float oilMix = hdOn ? clamp(0.08 + 0.30 * (0.30 + uSkinGradeB.w) * max(tZone, 0.25), 0.03, 0.34) : 0.0;
     float maxFresnel = mix(0.20, 0.34, lipMask);
     float wrapSSS = mix(mix(0.32, 0.36, noseMask), 0.42, lipMask) * sssMul;
     float earCavAO = (hdOn && earMask > 0.02)
@@ -375,7 +375,7 @@ void main() {
         }
         roughness = clamp(mix(mix(0.545, 0.555, earMask), 0.580, neckMask) * uSkinGradeB.z, 0.16, 0.88);
         roughness = mix(roughness, clamp(uLipSurface.x, 0.18, 0.78), lipMask * 0.90);
-        specScale = (hdOn ? uSkinDetail.z * 0.28 : 0.34) * mix(1.0, 1.08, lipMask);
+        specScale = (hdOn ? uSkinDetail.z * 0.46 : 0.34) * mix(1.0, 1.08, lipMask);
         oilMix = hdOn ? 0.12 : 0.0;
         maxFresnel = mix(0.20, 0.34, lipMask);
         wrapSSS = mix(0.32, 0.40, lipMask) * sssMul;
