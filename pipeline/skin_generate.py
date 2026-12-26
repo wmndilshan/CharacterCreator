@@ -40,7 +40,7 @@ RG, BG = (1.45, 2.00), (0.52, 0.80)                  # red/green and blue/green 
 SPINE = np.float32([(0.028, 0.305), (0.050, 0.300), (0.085, 0.296), (0.120, 0.302), (0.160, 0.319), (0.195, 0.345), (0.222, 0.366), (0.255, 0.392)])
 REACH = np.float32([0.026, 0.026, 0.028, 0.028, 0.027, 0.026, 0.026, 0.024])
 CENTRE = 0.4985
-FOLD_MM = 4.0                                        # depth of a fold per unit of log darkness
+FOLD_MM = 2.6                                        # depth of a fold per unit of log darkness
 EYES = ((0.392, 0.402), (0.606, 0.402))              # middles of the lid openings; no skin there
 
 

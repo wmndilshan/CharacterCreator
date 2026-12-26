@@ -398,7 +398,10 @@ def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_scrip
     prof_path = out_eye_png.parent / "iris_profile.json"
     prof = {"bins": bins.tolist(), "bgr": prof_bgr.tolist()}
     if photo_tone:
-        prof["photo_lift"] = 1.45        # the lids and lashes shade the iris in a photo; the renderer shades it again
+        # the lids and lashes shade the iris in a photo and the renderer shades it again; an iris that is light in the photo
+        # is not in shade (the sky mirrored in it makes brown eyes look hazel), so it is not lightened
+        seen = float(prof_bgr[(bins[:-1] >= 0.3) & (bins[:-1] < 0.8)].mean())
+        prof["photo_lift"] = float(np.clip(1.45 - 3.4 * (seen - 0.08), 0.90, 1.45))
     prof_path.write_text(json.dumps(prof, indent=2))
     # with the photographed skin around it a studio-white eyeball glares: lift the photo's shadowed white only part of the way
     white = float(np.clip(1.5 * float(np.mean(scl)), 0.52, 0.78)) if photo_tone else 0.78
@@ -2548,7 +2551,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         json.dump(rig, f)
 
     # Project frontal + optional side skin & extract eye/brow/hair appearance
-    fh_res, fh_meta = analyse_facial_hair(bgr, lms, front_parse)
+    # hair lying over a jaw can read as beard coverage; an explicit "female" says there is none to grow
+    fh_res, fh_meta = (None, {"detected": False, "skipped": "gender female"}) if gender == "female" else analyse_facial_hair(bgr, lms, front_parse)
     iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo = project_frontal_uv_skin(
         bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
         f_px=f_px, front_parsing=front_parse, side_views=side_views_data, facial_hair=fh_res

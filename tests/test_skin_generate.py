@@ -110,11 +110,29 @@ def test_regional_colour_keeps_pigment_and_drops_the_light():
     n, tone = ball(), np.float32([0.45, 0.24, 0.14])
     im = skin(tone) * (0.55 + 0.45 * n[..., 0] + 0.25 * n[..., 1])[..., None]            # lamp from one side
     y, x = np.mgrid[0:W, 0:W].astype(np.float32)
-    im *= np.exp(-0.4 * np.exp(-((x - 400) ** 2 + (y - 400) ** 2) / (2 * 40.0 ** 2)))[..., None]      # a dark patch of skin
+    for cy in (400, 600):                                               # a dark patch in the eye socket and one on the cheek
+        im *= np.exp(-0.4 * np.exp(-((x - 400) ** 2 + (y - cy) ** 2) / (2 * 40.0 ** 2)))[..., None]
     off = m.regional(im, n, np.ones((W, W), np.float32), tone)
     lum = off @ g.LUM
     assert abs(lum[512, 200] - lum[512, 820]) < 0.08                    # the lamp made these differ by a factor of three
-    assert lum[400, 400] < lum[650, 650] - 0.2
+    assert lum[600, 400] < lum[750, 650] - 0.2
+    assert lum[600, 400] < lum[400, 400] - 0.04                         # the socket's is mostly its shadow
+
+
+def test_light_of_two_colours_is_not_skin():
+    """sun on one side and sky on the other: the generated face has the same colour left and right"""
+    tone = np.float32([0.45, 0.24, 0.14])
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    side = np.tanh((x / W - m.CENTRE) / 0.08)[..., None]
+    socket = g.ellipse(np.abs(x / W - m.CENTRE), y / W, 0.107, 0.40, 0.07, 0.05, 0.6)[..., None]      # on both sides: skin
+    im = skin(tuple(tone)) * np.exp(side * np.float32([0.10, 0.0, -0.18]) - 0.35 * socket)
+    n = np.dstack([np.zeros((W, W)), np.zeros((W, W)), np.ones((W, W))]).astype(np.float32)
+    off = m.regional(im, n, np.ones((W, W), np.float32), tone)
+    at = lambda u, v: off[int(v * W), int(u * W)]    # noqa: E731
+    left = np.abs(at(m.CENTRE - 0.15, 0.6) - at(m.CENTRE + 0.15, 0.6))
+    assert left[0] < 0.20 / 4 and left[2] < 0.36 / 4                    # of the light's difference (ASYMMETRY keeps a fifth)
+    assert at(m.CENTRE - 0.107, 0.40) @ g.LUM < at(m.CENTRE - 0.107, 0.60) @ g.LUM - 0.12
+    assert np.abs(off[..., 2] - off[..., 1]).max() < 0.16
 
 
 def test_regional_colour_shows_no_hair_or_edges():

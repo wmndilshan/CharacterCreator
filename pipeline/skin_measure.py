@@ -13,6 +13,9 @@ import numpy as np
 from photo_beard import LUM, blur, membrane
 
 LOW = 9.0                      # texels of the 1024 atlas; ~3 mm
+CENTRE = 0.4985                # the middle of the face in the atlas (skin_generate.CENTRE)
+ASYMMETRY = 0.2                # share of the left-right difference that is taken as skin, not light
+SOCKET = 0.22                                        # log units
 
 
 def read_skin(obj):
@@ -73,6 +76,13 @@ def shading(lum, normals, ok):
     return np.clip(s, 0.45 * m, 1.6 * m)
 
 
+def mirror(q):
+    """the other side of the face, at this side's texels"""
+    n = q.shape[1]
+    m = np.float32([[-1, 0, 2 * CENTRE * n - 1], [0, 1, 0]])
+    return cv2.warpAffine(q, m, (n, q.shape[0]), flags=cv2.INTER_LINEAR)
+
+
 def regional(lin, normals, ok, tone, strength=0.95):
     """log colour offset from the person's tone, low-passed; ok: plain skin that a photo saw, up to the lid edge"""
     lum = lin @ LUM
@@ -83,16 +93,36 @@ def regional(lin, normals, ok, tone, strength=0.95):
     mean = lambda q: blur(q * use, LOW) / np.maximum(w, 1e-3)    # noqa: E731
     g = np.log(np.maximum(lin, 2e-3))
     q = np.stack([mean(rel), mean(g[..., 0] - g[..., 1]), mean(g[..., 2] - g[..., 1])], -1).astype(np.float32)
+    # light that differs between the two sides (sun here, sky there) is as slow as the skin's own colour and stays in the
+    # shading's remainder; faces are nearly mirror images, so what the sides do not share is mostly that light
+    qm, wm = mirror(q * w[..., None]), mirror(w)
+    both = (q * w[..., None] + qm) / np.maximum(w + wm, 1e-3)[..., None]
+    q = both + ASYMMETRY * np.where((np.minimum(w, wm) > 0.25)[..., None], q - both, 0)
+    w = np.maximum(w, wm)
     known = (w > 0.25).astype(np.float32)
     q = q * known[..., None] + membrane(q, known) * (1 - known[..., None])
     face = known > 0
     q -= np.median(q[face], 0) if face.any() else 0
-    dy = np.where(q[..., 0] < 0, 0.80 * np.tanh(q[..., 0] / 0.80), 0.10 * np.tanh(q[..., 0] / 0.10))
-    rg, bg = 0.20 * np.tanh(q[..., 1] / 0.20), 0.30 * np.tanh(q[..., 2] / 0.30)
+    # in the eye socket more than a little darkness is its shadow, which the renderer casts itself
+    yy, xx = (np.mgrid[0:len(q), 0:q.shape[1]].astype(np.float32) + 0.5) / len(q)
+    socket = np.clip(1.6 - 0.8 * (((np.abs(xx - CENTRE) - 0.115) / 0.125) ** 2 + ((yy - 0.400) / 0.095) ** 2), 0, 1)
+    deep = 0.80 - (0.80 - SOCKET) * socket
+    dy = np.where(q[..., 0] < 0, deep * np.tanh(q[..., 0] / deep), 0.10 * np.tanh(q[..., 0] / 0.10))
+    # more than this is coloured light, not skin; skin hardly ever turns greener than its own tone, shadows in a garden do
+    rg, bg = np.maximum(0.10 * np.tanh(q[..., 1] / 0.10), -0.035), 0.11 * np.tanh(q[..., 2] / 0.11)
     off = np.stack([dy + rg, dy, dy + bg], -1)
     off -= ((rg * LUM[0] * tone[0] + bg * LUM[2] * tone[2]) / float(tone @ LUM))[..., None]          # hue moves, brightness is dy's
     reach = blur(cv2.dilate(known, np.ones((41, 41), np.uint8)), 22.0)      # ends softly where no photo tells anything
     return (strength * off * reach[..., None]).astype(np.float32)
+
+
+def lined(size):
+    """1 where skin folds in most faces (around the eyes, beside the nose and mouth), 0 on forehead, cheeks and nose"""
+    y, x = (np.mgrid[0:size, 0:size].astype(np.float32) + 0.5) / size
+    d = np.abs(x - CENTRE)
+    eyes = ((d - 0.107) / 0.105) ** 2 + ((y - 0.402) / 0.085) ** 2
+    mouth = ((d - 0.095) / 0.045) ** 2 + ((y - 0.545) / 0.095) ** 2
+    return np.clip(2.2 - 1.6 * np.minimum(eyes, mouth), 0, 1)
 
 
 def folds(lin, ok):
@@ -106,9 +136,11 @@ def folds(lin, ok):
     a, b, c = blur(gx * gx, 4.0), blur(gy * gy, 4.0), blur(gx * gy, 4.0)
     line = np.hypot(a - b, 2 * c) / np.maximum(a + b, 1e-7)
     h = np.clip(fine, -0.20, 0.06) * np.clip(line * 1.8 - 0.55, 0, 1) + 0.8 * np.clip(broad, -0.22, 0.10)
-    h = np.sign(h) * np.maximum(np.abs(h) - 0.016, 0)            # the unevenness of plain skin is the pore map's part
+    # the unevenness of plain skin is the pore map's part; away from the usual folds only a deep line is one, the rest is
+    # noise and seams of the photos, which show as scratches in the shine
+    h = np.sign(h) * np.maximum(np.abs(h) - (0.016 + 0.060 * (1 - lined(len(h)))), 0)
     inner = cv2.erode(ok, np.ones((13, 13), np.uint8))
-    return blur(h * blur(inner, 4.0), 0.8).astype(np.float32)
+    return blur(h * blur(inner, 4.0), 1.2).astype(np.float32)
 
 
 def relief_normal(h, texel_mm, depth_mm):
