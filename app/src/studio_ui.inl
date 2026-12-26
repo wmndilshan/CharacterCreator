@@ -649,6 +649,8 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
             anyCommit = true;
         }
     }
+    ImGui::Checkbox("Refine when still", &ui.stillView);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows the High quality picture while nothing moves; the live tier returns as soon as you do something");
     studioSectionHeader("Lighting", ctx.fontBold);
     if (ctx.lightPresetIdx && ImGui::BeginTable("##lights", 2, ImGuiTableFlags_SizingStretchSame)) {
         for (int li = 0; li < int(kLightNames.size()); ++li) {

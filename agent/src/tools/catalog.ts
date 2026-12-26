@@ -255,6 +255,12 @@ const characterTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "face.look_at", risk: "edit", scopes: ["Character", "Animation", "Scene"],
+    description: "Keep the eyes on the viewer (each eye aims at the camera, also while the camera or the head turns), or let go: off puts back the gaze from before.",
+    schema: z.object({ target: z.enum(["viewer", "off"]) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "face.look_at", { target: a.target }); return ok(a.target === "viewer" ? "eyes on the viewer" : "gaze released", ctx, "command"); }),
+  }),
+  defineTool({
     name: "face.control", risk: "edit", scopes: ["Character", "Animation"],
     description: "The full face rig: set any control of the HD Face Control board to a value, both sides or one (side is the CHARACTER's side). Weights run 0..1 (signed controls -1..1); jaw.open 0..24, " +
       "eye.look.side -24..24, eye.look.up -16..16, head.turn -60..60, head.nod -35..35 and head.tilt -30..30 are degrees; + is the character's left / up. mouth.together keeps the lips closed while the jaw opens. " +
@@ -1104,6 +1110,12 @@ const renderTools: ToolDef[] = [
     description: "Render quality tier (Interactive is fastest; Still capture is highest).",
     schema: z.object({ quality: z.enum(QUALITY) }),
     run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.quality", { name: a.quality }); await ctx.studio.idle(60000); return ok(`quality ${a.quality}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.still_view", risk: "edit", scopes: ["Scene"],
+    description: "Refine when still: the viewport shows the High quality picture while nothing moves and returns to the live tier on any change.",
+    schema: z.object({ on: z.boolean() }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.still_view", { on: a.on }); return ok(`refine when still ${a.on ? "on" : "off"}`, ctx, "command"); }),
   }),
   defineTool({
     name: "render.features", risk: "read", scopes: ["*"],

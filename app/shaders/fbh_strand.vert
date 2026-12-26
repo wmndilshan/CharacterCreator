@@ -335,6 +335,9 @@ void main() {
     ks *= ks; ks *= ks; ks *= ks; ks *= ks; ks *= 0.65;
     vec3 skyTint = mix(vec3(0.86, 0.82, 0.78), albedoMS * 1.40 + vec3(0.08, 0.06, 0.05), 0.58);
     spec += skyTint * (uEnvSpec * (ownT ? 0.76 : 0.50) * uAmbient * ks * mix(1.0, lv.b, uShadowStrength)) * specAO;
+    // weak shine on every hair adds up to a grey veil over dark hair: there only the bright bands are kept
+    float shine = max(spec.r, max(spec.g, spec.b)) * uSpecScale;
+    spec *= mix(shine / (shine + 0.10), 1.0, smoothstep(0.02, 0.22, albedoMS.r));
     vec3 totLin = (spec * uSpecScale + diff + amb) * rootOcc * strandVar;
     vColAlpha = vec4(toSRGBFast(totLin), aOut);
 }

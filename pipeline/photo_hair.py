@@ -602,6 +602,13 @@ def colour_map(head, views, obs, height):
     return np.exp(smooth(L, 2.0))[::FINE, ::FINE] - 0.002
 
 
+def pigment_share(lin_rgb):
+    """0..1: how much of a lighter spot in the photographed hair (linear RGB, white balanced) is hair colour and not shine:
+    pigmented hair stays about twice as red as blue at any lightness, white hair is far brighter than shine on dark hair"""
+    c = np.maximum(np.asarray(lin_rgb, np.float64), 1e-4)
+    return np.maximum(smoothstep(1.4, 1.9, c[..., 0] / c[..., 2]), smoothstep(0.12, 0.28, c @ [0.2126, 0.7152, 0.0722]))
+
+
 def tinted(m, sigma, gain=(1.0, 1.0, 1.0)):
     """the style text with the colour map, as absorption relative to the style's own (sigma: rgb, Melanin.hpp melaninSigma):
     changing the hair colour in the editor shifts the whole map"""
@@ -609,13 +616,16 @@ def tinted(m, sigma, gain=(1.0, 1.0, 1.0)):
         return m["fields"]["photoHair"]
     base = -1.6 * np.asarray(sigma, np.float64)
     from hair_analysis import fibre_colour
-    d = np.log(np.clip(fibre_colour(m["colour"] * np.asarray(gain, np.float64)), 0.004, 0.85)) - base
+    seen = m["colour"] * np.asarray(gain, np.float64)
+    d = np.log(np.clip(fibre_colour(seen), 0.004, 0.85)) - base
     # shine and shadow change the brightness a little everywhere and the renderer makes its own: only clear differences count.
     # Between clipped hairs the photo shows skin, which is no hair colour
     lum = d @ [0.2126, 0.7152, 0.0722]
     keep = np.sign(lum) * np.clip(np.abs(lum) - 0.25, 0, 1.1) / np.maximum(np.abs(lum), 1e-6)
     thick = smoothstep(0.75, 0.98, m["map"][7] / 255.0) * smoothstep(0.002, 0.006, m["map"][2] * 0.4e-3)
-    d = d * (np.abs(keep) * thick)[..., None]
+    # a lamp's shine on dark hair is lighter too, but colourless: hair with less pigment is lighter but keeps its warmth, and
+    # white hair is far lighter than any shine. Taking shine for pigment turned black hair grey on top
+    d = d * (np.abs(keep) * thick * np.where(lum > 0, pigment_share(seen), 1.0))[..., None]
     ratio = np.clip((base + d) / base, 0.35, 2.2)
     ch = np.clip(np.round(128 + 64 * np.log2(ratio)), 0, 255).astype(np.uint8).transpose(2, 0, 1)
     return encode(m["head"].C, m["map"], ch, m.get("rows"))

@@ -95,6 +95,7 @@ struct CharacterCreatorUIState {
     bool showLicences = false;        // Help > Licences & Asset Terms
     int wardrobeCat = 0;
     int renderTier = 0;
+    bool stillView = true;            // refine the picture while nothing moves (StillView.hpp)
     int pendingWorkspace = -1;   // applied at the next UI frame (CLI --ws)
     // Phase 16 layout: user panel sizes (<= 0 = automatic), persisted per workspace in layoutPath
     float leftWUser = -1.0f, rightWUser = -1.0f, animHUser = -1.0f;
@@ -231,6 +232,7 @@ struct CharacterCreatorUIState {
     int mixerWheelPreset = 0;  // 0=Universal, 1=Male, 2=Female
     int mixerSlots[6] = {2, 1, 3, 5, 4, 6};
     bool mixerBlendSkin = true;
+    bool lookAtViewer = false;  // the eyes stay on the viewer while the camera or the head turns (GazeTarget.hpp)
     int autoBlinkMode = 0;     // 0=Off, 1=Natural(4s), 2=Frequent(2.5s), 3=Slow(6s)
 
     // Headshot Refine Face (68-point manual landmark editor) & Direct 3D Sculpt Morph
