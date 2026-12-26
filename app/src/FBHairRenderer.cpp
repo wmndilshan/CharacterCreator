@@ -845,6 +845,12 @@ void FBHairRenderer::buildCards(const fbh::Groom& g) {
 void FBHairRenderer::updateGuides(const std::vector<glm::vec3>& pos, const std::vector<glm::quat>& frames,
                                   const std::vector<glm::vec4>& contact) {
     curGuidePos_ = pos;
+    bool moved = serialGuidePos_.size() != pos.size();   // 0.05 mm against the last step, so slow drift counts too
+    for (size_t i = 0; i < pos.size() && !moved; ++i) {
+        const glm::vec3 d = pos[i] - serialGuidePos_[i];
+        moved = glm::dot(d, d) > 2.5e-9f;
+    }
+    if (moved) { serialGuidePos_ = pos; ++contentSerial_; }
     tboStage_.assign(pos.size() * 8 + 8, 0.0f);
     for (size_t i = 0; i < pos.size(); ++i) {
         float* o = &tboStage_[i * 8];
@@ -870,6 +876,9 @@ void FBHairRenderer::updateLightVolume(const std::vector<glm::vec3>& gp, const g
 void FBHairRenderer::uploadLightVolume() {
     if (volN_ <= 0) return;
     volMin_ = volMinPending_; volMax_ = volMaxPending_;
+    uint64_t vh = 1469598103934665603ull;
+    for (size_t i = 0; i + 8 <= volBytes_.size(); i += 8) { uint64_t w; std::memcpy(&w, &volBytes_[i], 8); vh = (vh ^ w) * 1099511628211ull; }
+    if (vh != serialVolHash_) { serialVolHash_ = vh; ++contentSerial_; }
     const int dst = (volAllocN_[0] == 0) ? 0 : (1 - volPing_);
     glBindTexture(GL_TEXTURE_3D, volTex_[dst]);
     if (volAllocN_[dst] == volN_) {

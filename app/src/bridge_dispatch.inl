@@ -709,7 +709,7 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"}},
+                             "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"}},
                     {"groom", {{"ops", fb::groomOpNames()}, {"kinds", {"scalp", "brows", "lashes", "custom"}},
                                {"areas", {"surface", "near_guides", "along_guides"}}, {"modifiers", {"clump", "noise", "cut", "curl", "frizz"}},
                                {"render", {"specular", "roughness", "cuticle_tilt_deg", "self_shadow", "width_scale", "sky_sheen", "lock_opacity",
@@ -1021,6 +1021,11 @@
                         res["applied"] = applied;
                         res["enabled"] = nb.enabled;
                         res["preset"] = fb::FBBeardRenderer::presetName(nb.preset);
+                    } else if (op == "face.look_at") {   // the eyes stay on the viewer (camera) while it or the head turns, or let go
+                        const std::string t = v.value("target", std::string());
+                        if (t != "viewer" && t != "off") { bad("INVALID_ARGUMENTS", "target must be viewer | off"); return; }
+                        ccUi.lookAtViewer = t == "viewer";
+                        res["target"] = t;
                     } else if (op == "face.rig") {   // any face control by name, one side or both; the same table as the board and the map
                         if (!ctx.expr) { bad("UNAVAILABLE", "no head"); return; }
                         const auto& T = fb::faceControls();
@@ -1811,6 +1816,13 @@
                         if (ctx.body) ctx.body->fastShading = (i == 0);
                         if (ctx.studioHD) *ctx.studioHD = (i >= 1);
                         cc::rendering::features().shadow.resolution = cc::rendering::shadowResolutionForTier(i);
+                    } else if (op == "render.still_view") {   // the High picture while nothing moves (Render tab "Refine when still")
+                        if (v.contains("on")) {
+                            if (!v["on"].is_boolean()) { bad("INVALID_ARGUMENTS", "on must be true or false"); return; }
+                            ccUi.stillView = v["on"].get<bool>();
+                        }
+                        res["on"] = ccUi.stillView; res["refined"] = stillView.refined(); res["refines"] = stillView.refines();
+                        res["last_refine_ms"] = stillView.lastRefineMs;
                     } else if (op == "render.debug_view") {
                         // colour-pipeline stages of the head shader for calibration (same renderer, same frame state):
                         // the stage replaces the viewport shading until "final" is set again
@@ -2879,7 +2891,10 @@
         }
         fb::BridgeRequest rq;
         int n = 0;
-        while (n++ < 32 && bridge.pop(rq)) bridgeDispatch(rq);
+        while (n++ < 32 && bridge.pop(rq)) {
+            if (!kReadOnly.count(rq.method)) stillTouched = true;   // may change what the scene hash does not see
+            bridgeDispatch(rq);
+        }
         for (size_t i = 0; i < bridgeDeferred.size();) {
             const int st = bridgeReqDead(bridgeDeferred[i].req) ? -1 : bridgeDeferred[i].attempt();
             if (st != 0) bridgeDeferred.erase(bridgeDeferred.begin() + long(i)); else ++i;

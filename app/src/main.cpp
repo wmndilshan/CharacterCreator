@@ -18,6 +18,8 @@
 #include "FBBeardRenderer.hpp"
 #include "HairRenderer.hpp"
 #include "FBHairStudio.hpp"
+#include "StillView.hpp"
+#include "GazeTarget.hpp"
 #include "GroomOps.hpp"
 #include "HairProductionEngine.hpp"
 #include "Mesh.hpp"
@@ -305,6 +307,7 @@ fb::GarmentEngine* gGarmentEngine = nullptr;   // in-app clo3d garment engine (t
 std::string gHeadObjPath;                      // OBJ of the loaded head (Face Mesh editor region map)
 fb::MeshEditor* gMeshEd = nullptr;             // Phase 20 Face Mesh editor (owned by main)
 bool gMeshEditOverlay = false;                 // draw its overlay this frame
+uint64_t gSceneSerial = 0;                      // grows when the head, body or garment geometry changes (StillView)
 int gDisplayMode = 0;                          // 0 shaded, 1 clay, 2 shaded + wire, 3 split clay | wire
 struct PreviewStatus { int pending = 0, hairPending = 0, rendered = 0, diskHits = 0; size_t gpuBytes = 0; bool hairBatch = false; std::string dir; };
 PreviewStatus gPreviewStatus;                  // preview service progress for studio.get_state
@@ -4124,6 +4127,7 @@ int main(int argc, char** argv) {
     syncMouthOpenQ0();
     auto evaluateAndUpload = [&](double& outDeformMs, double& outUploadMs) {
         CC_PERF_SCOPE("face.evaluate_upload");
+        ++gSceneSerial;
         auto td0 = std::chrono::high_resolution_clock::now();
         syncMouthOpenQ0();
         {
@@ -4264,6 +4268,7 @@ int main(int argc, char** argv) {
             if (gFBH) gFBH->anim.externalDriven = false;
             else gResearch.headModel = glm::mat4(1.0f);
         }
+        if (changed || on != bodyWasOn) ++gSceneSerial;
         bodyWasOn = on;
         return changed;
     };

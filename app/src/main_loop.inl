@@ -80,6 +80,9 @@
     }
     // full character state for GUI test assertions (replay op "dump <name>")
     fb::CharacterCreatorUIState* ccUiForDump = nullptr;   // set once the studio UI state exists (declared below)
+    fb::GazeTarget gazeTarget;    // eyes on the viewer (ccUi.lookAtViewer)
+    fb::StillView stillView;      // the refined picture shown while nothing moves
+    bool stillTouched = false;    // a command arrived this frame
     auto buildState = [&]() {
         using SC = std::chrono::steady_clock;
         const auto tBs0 = SC::now();
@@ -181,6 +184,8 @@
         }
         st["light"] = {{"preset", light.presetIdx}, {"key", light.keyIntensity}, {"keyAz", light.keyAzimuthDeg}};
         st["history"] = {{"depth", fb::studioHistoryDepth()}, {"cursor", fb::studioHistoryCursor()}};
+        if (ccUiForDump) st["look_at_viewer"] = ccUiForDump->lookAtViewer;
+        if (ccUiForDump) st["still_view"] = {{"on", ccUiForDump->stillView}, {"refined", stillView.refined()}, {"refines", stillView.refines()}, {"last_refine_ms", stillView.lastRefineMs}};
         st["camera"] = {{"yaw", camera.yawDeg()}, {"pitch", camera.pitchDeg()}, {"dist", camera.distance()},
                         {"target", {camera.target().x, camera.target().y, camera.target().z}}};
         st["version"] = fb::studioHistoryVersion();
@@ -607,6 +612,7 @@
     std::map<std::string, double> liveCpu;
     std::vector<double> liveFrameMs;
     int liveN = 0;
+    if (const char* e = std::getenv("FB_STILL_VIEW")) ccUi.stillView = std::atoi(e) != 0;   // 0 in the test suites: one quality per picture
 #include "bridge_dispatch.inl"
     cc::platform::installTerminationHandler(fbOnTermSignal);   // SIGTERM/SIGINT, or Ctrl+C / console close on Windows
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
@@ -1017,6 +1023,11 @@
             dirtyGeometry = true;
         }
 
+        {   // keyed gaze wins while the timeline plays
+            const glm::vec3 eye = glm::vec3(glm::inverse(gResearch.headModel) * glm::vec4(camera.position(), 1.0f));
+            if (gazeTarget.step(ccUi.lookAtViewer && !timeline.playing, exprParams, controller.leftEyeCenter(), controller.rightEyeCenter(), eye, float(std::min(dtSec, 0.1))))
+                dirtyGeometry = true;
+        }
         if (dirtyGeometry) {
             evaluateAndUpload(lastDeformMs, lastUploadMs);
             dirtyGeometry = false;
@@ -1145,7 +1156,9 @@
             const bool hairBatchRunning = gPreviewStatus.hairBatch;
             if (!istate.hideUi && !useLegacyUiGlobal && camera.photoAspect() <= 0.0f &&
                 (hairBatchRunning || (nowT - lastBusyT > 0.35 && nowT - lastPreviewT > 0.4))) {
+                const uint64_t serial = gSceneSerial;
                 processPreviews();
+                if (!hairBatchRunning && !gPreviewStatus.hairBatch) gSceneSerial = serial;   // it put the character back as it was
                 lastPreviewT = nowT;
             }
         }
@@ -1191,7 +1204,31 @@
         }
         const bool armHairQ = istate.showHair && gResearch.isolateMask == 0 &&
                               (gResearch.hairBsdfMode == 9 || hairRenderer.isLoaded());
-        const bool armSlot = (!qHeadArmed[qRingIdx] && !qHairArmed[qRingIdx]);
+        fb::StillView::Step still = fb::StillView::Step::Live;
+        {
+            const ImGuiIO& io = ImGui::GetIO();
+            const auto& R = cc::rendering::features();
+            bool touched = stillTouched || io.MouseWheel != 0.0f || io.MouseReleased[0] || io.MouseReleased[1] || io.MouseReleased[2] || !io.InputQueueCharacters.empty();
+            for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END && !touched; ++k)
+                touched = (k < ImGuiKey_MouseLeft || k > ImGuiKey_MouseWheelY) && ImGui::IsKeyPressed(ImGuiKey(k), false);
+            stillTouched = false;
+            const bool allowed = ccUi.stillView && ccUiActive && !ccUi.adaptivePerf && cfg.fboWidth == 0 && !guiBenchActive && !liveProf &&
+                                 cfg.uiReplayPath.empty() && cfg.screenshotWithUiPath.empty() && camera.photoAspect() <= 0.0f &&
+                                 istate.renderMode == 0 && !istate.wireframeOverlay && gDisplayMode == 0 && !gMeshEditOverlay && !ccUi.meshEdit &&
+                                 !timeline.playing && !(gBody && gBody->motion.playing) && ccUi.autoBlinkMode == 0 && !ccUi.timelinePlaying &&
+                                 vw > 64 && vh > 64 && !(gFBH && gFBH->busy()) && !dirtyGeometry;
+            const bool held = std::max({io.MouseDownDuration[0], io.MouseDownDuration[1], io.MouseDownDuration[2]}) > 0.12f;   // a click keeps the picture
+            fb::StateHash H;
+            H << camera.viewMatrix() << camera.projectionMatrix(float(vw) / float(std::max(vh, 1))) << vx << vy << vw << vh << fbw << fbh
+              << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.headModel
+              << istate.showHair << ccUi.backdropMode << ccUi.renderTier << gSceneSerial << fb::studioHistoryVersion()
+              << R.shadow.enabled << R.shadow.lightSize << R.shadow.maxPenumbraMm << R.shadow.strength << R.skin.model << R.skin.penumbraScatter
+              << R.colour.exactSrgb << R.colour.toneMap;
+            if (gFBH) H << gFBH->renderer().contentSerial() << gFBH->quality();
+            if (gBody) H << gBody->enabled << gBody->showFloor;
+            still = stillView.step(allowed, H.h, held, touched, glfwGetTime());
+        }
+        const bool armSlot = still == fb::StillView::Step::Live && (!qHeadArmed[qRingIdx] && !qHairArmed[qRingIdx]);
         const GLuint curAsyncHeadQ = armSlot ? qHeadRing[qRingIdx] : 0;
         const GLuint curAsyncHairQ = (armSlot && armHairQ) ? qHairRing[qRingIdx] : 0;
         if (armSlot) {
@@ -1200,6 +1237,26 @@
             qRingIdx = (qRingIdx + 1) % 3;
         }
         const bool sampleGpuTimers = gotAsyncGpuSample;
+        auto blitToViewport = [&](GLuint tex) {
+            glDisable(GL_SCISSOR_TEST);
+            glViewport(vx, vy, vw, vh);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_BLEND);
+            if (gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0) {
+                if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, tex);
+                gResearch.ccBackdropShader->use();
+                gResearch.ccBackdropShader->setInt("uBackdropMode", 4);
+                gResearch.ccBackdropShader->setInt("uBlitTex", 0);
+                glBindVertexArray(gResearch.ccBackdropVao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindVertexArray(0);
+            }
+            glDepthMask(GL_TRUE);
+            glEnable(GL_DEPTH_TEST);
+        };
         int renderW = vw, renderH = vh;
         bool useAdapFbo = ccUi.adaptivePerf && vw > 64 && vh > 64 && cfg.fboWidth == 0;
         if (useAdapFbo) {
@@ -1244,25 +1301,39 @@
                       nullptr, nullptr, 0, 0, curAsyncHeadQ, curAsyncHairQ);
             drawOverlays(renderW, renderH);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glDisable(GL_SCISSOR_TEST);
-            glViewport(vx, vy, vw, vh);
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-            glDisable(GL_BLEND);
-            if (gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0) {
-                if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, adapColor);
-                gResearch.ccBackdropShader->use();
-                gResearch.ccBackdropShader->setInt("uBackdropMode", 4);
-                gResearch.ccBackdropShader->setInt("uBlitTex", 0);
-                glBindVertexArray(gResearch.ccBackdropVao);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
-                glBindVertexArray(0);
-            }
-            glDepthMask(GL_TRUE);
-            glEnable(GL_DEPTH_TEST);
+            blitToViewport(adapColor);
             glEnable(GL_MULTISAMPLE);
+        } else if (still == fb::StillView::Step::Keep) {
+            glDisable(GL_SCISSOR_TEST);
+            glViewport(0, 0, fbw, fbh);
+            glClearColor(0.067f, 0.075f, 0.094f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            blitToViewport(stillView.texture());
+        } else if (still == fb::StillView::Step::Refine) {   // one High preview frame, then the live tier's settings back
+            const auto t0 = std::chrono::high_resolution_clock::now();
+            auto& R = cc::rendering::features();
+            const int tier = std::max(ccUi.renderTier, 2), savedRes = R.shadow.resolution;
+            const bool savedHD = gResearch.studioHD, savedFastHead = gResearch.useFastHeadShader, savedFastBody = gBody && gBody->fastShading;
+            fb::FBHairRenderer::Detail savedHair{};
+            if (gFBH) { savedHair = gFBH->renderer().detail(); gFBH->renderer().setDetail(fb::FBHairRenderer::fullDetail()); }
+            gResearch.studioHD = true;
+            gResearch.useFastHeadShader = false;
+            if (gBody) gBody->fastShading = false;
+            R.shadow.resolution = std::max(savedRes, cc::rendering::shadowResolutionForTier(tier));
+            double ms = 0.0;
+            drawScene(vw, vh, faceShader, eyeShader, hairShader, camera, meshData, gpuMesh, activeHair,
+                      controller, textures, poreNormalTex.get(), light, matTuning,
+                      istate.renderMode, istate.wireframeOverlay, cfg.showHead, cfg.showOral,
+                      cfg.showEyes, cfg.showLashes, istate.showHair, ms, istate.hairPreviewLod,
+                      nullptr, nullptr, vx, vy, 0, 0);
+            stillView.store(vx, vy, vw, vh);
+            if (gFBH) gFBH->renderer().setDetail(savedHair);
+            gResearch.studioHD = savedHD;
+            gResearch.useFastHeadShader = savedFastHead;
+            if (gBody) gBody->fastShading = savedFastBody;
+            R.shadow.resolution = savedRes;
+            glFinish();
+            stillView.lastRefineMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
         } else {
             drawScene(vw, vh, faceShader, eyeShader, hairShader, camera, meshData, gpuMesh, activeHair,
                       controller, textures, poreNormalTex.get(), light, matTuning,
@@ -2891,6 +2962,7 @@
     if (pvDep) glDeleteRenderbuffers(1, &pvDep);
     previewSvc.releaseGL();
     if (gMeshEd) gMeshEd->releaseGL();
+    stillView.destroy();
     bridgeCaptureShutdown();   // drain the capture worker, free PBOs/fences while the context exists
     bridge.stop();
     fb::destroyCharacterCreatorUI();

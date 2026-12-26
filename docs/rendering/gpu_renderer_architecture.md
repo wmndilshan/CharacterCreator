@@ -59,9 +59,23 @@ Every control changes the renderer state that the shaders read on the next frame
 | `render.light_rig {yaw_deg}` | `render.rotate_light_rig` | Rig rotation |
 | `render.features` (read) | `render.features` | stats line (map size, mm/texel, GPU ms) |
 | `render.quality` (also sets the shadow resolution by tier) | `render.set_quality` | tier buttons |
+| `render.still_view {on}` | `render.still_view` | Refine when still |
 
 `render.features` returns measured values: last shadow-pass GPU and CPU time, caster batches, mm per texel and the
 depth texture's memory.
+
+## Refine when still
+
+The interactive tier draws a small, budgeted share of the hair so that the view stays fluid. Once nothing has changed for
+0.45 s, [StillView](../../app/include/StillView.hpp) draws the scene once with the High preview settings (all strands as
+ribbons, the full skin shaders, the larger shadow map), keeps that picture in a texture, and only the UI is drawn over it.
+A hash of everything the picture depends on (camera, lights, materials, geometry and hair serials, undo version) brings the
+live tier back in the same frame; clicks, keys and commands that the hash cannot see make it draw a new picture. The live
+hair budget is put back as it was. Playback, automatic blinking, mesh editing, wireframe and photo views are never refined.
+`FB_STILL_VIEW=0` turns it off at launch; the test drivers do that, so that every capture has one known quality.
+
+The soft shadow filter compares depths in the shader: Mesa's driver for the Intel HD 2000 returns 0 for every hardware
+depth comparison, which made faces dark with bright squares in the higher tiers.
 
 ## What was not changed, and why
 

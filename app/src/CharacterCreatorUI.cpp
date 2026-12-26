@@ -2704,6 +2704,8 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                         trackSlider("Blink Both (AU43)", &ctx.expr->eyelidBlink, 0.0f, 1.0f, 0.0f, "%.2f", ctx.dirtyGeometry);
                         trackSlider("Blink Left", &ctx.expr->eyelidBlinkL, 0.0f, 1.0f, 0.0f, "%.2f", ctx.dirtyGeometry);
                         trackSlider("Blink Right", &ctx.expr->eyelidBlinkR, 0.0f, 1.0f, 0.0f, "%.2f", ctx.dirtyGeometry);
+                        ImGui::Checkbox("Look at the viewer", &ui.lookAtViewer);
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The eyes stay on you while the camera or the head turns");
                         trackSlider("Gaze Yaw (deg)", &ctx.expr->eyeYawDeg, -24.0f, 24.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
                         trackSlider("Gaze Pitch (deg)", &ctx.expr->eyePitchDeg, -16.0f, 16.0f, 0.0f, "%.1f", ctx.dirtyGeometry);
 

@@ -89,6 +89,17 @@ public:
     float coverageExp_ = 0.5f;
     float wispWidthM = 0.0018f;
     void resetBudgetControl() { frameHistory_.clear(); framePeriods_.clear(); pendingBudget_ = 0; framesSinceBudgetApply_ = 0; lineShareApplied_ = 0; }
+    // the level of detail as one value: a single frame can be drawn at full quality and the live tier (its budget control
+    // included) put back exactly as it was
+    struct Detail { float lodFraction; uint32_t indexBudget, pendingBudget, lineShare; bool autoBudget, useLines; int pointStride; };
+    Detail detail() const { return {lodFraction, indexBudget, pendingBudget_, lineShareApplied_, autoBudget, useLines, pointStride}; }
+    void setDetail(const Detail& d) {
+        lodFraction = d.lodFraction; indexBudget = d.indexBudget; pendingBudget_ = d.pendingBudget; lineShareApplied_ = d.lineShare;
+        autoBudget = d.autoBudget; useLines = d.useLines; pointStride = d.pointStride;
+        lastDraw_ = {};   // the time of a full-quality frame is no sample for the live budget
+    }
+    static Detail fullDetail() { return {1.0f, 0u, 0u, 0u, false, false, 1}; }
+    uint64_t contentSerial() const { return contentSerial_; }   // grows when the drawn hair moves, is replaced or is relit
     uint32_t pendingBudget_ = 0;
     int framesSinceBudgetApply_ = 0;
     float tailTargetMs = 28.2f;
@@ -252,6 +263,8 @@ private:
     std::vector<int> shellGuide_;
     std::vector<float> shellGParam_;
     std::vector<glm::vec3> curGuidePos_;
+    std::vector<glm::vec3> serialGuidePos_;   // guide positions at the last contentSerial_ step
+    uint64_t contentSerial_ = 0, serialVolHash_ = 0;
     std::vector<float> tboStage_;
     std::vector<uint32_t> cpuRibbonIdx_, cpuLineIdx_, cpuLineIdx2_, sortedIdx_;
     std::vector<int> order_;

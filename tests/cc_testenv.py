@@ -69,4 +69,7 @@ class EditorProcess(subprocess.Popen):
 
 def popen_editor(args, **kw) -> EditorProcess:
     kw.setdefault("cwd", ROOT)
+    # one render quality per picture: the refined still view (test_still_view.py) would come in at a moment of its own
+    env = kw.setdefault("env", dict(os.environ))
+    env.setdefault("FB_STILL_VIEW", "0")
     return EditorProcess(list(args), **kw)
