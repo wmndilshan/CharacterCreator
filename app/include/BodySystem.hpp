@@ -397,7 +397,8 @@ public:
 
     // ---- accessories ----
     // FLAME-local anchors measured on the loaded head (main.cpp): eye centres, ear lobes, skull half-width in front of the ears
-    void setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW);
+    void setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW,
+                        const glm::vec3& studL, const glm::vec3& studR);
     std::vector<HeadAccessory>& headAccessories() { return headAcc_; }
     // fit of the worn body accessories against the posed body surface (nearest posed body vertex, mm)
     struct AccessoryFit { std::string name; int verts = 0; float meanMm = 0, p95Mm = 0, maxMm = 0, floatingFrac = 0, halfWidthMm = 0; glm::vec3 farCentroid{0.0f}; glm::vec3 farthest{0.0f}, farthestBody{0.0f}; int farthestBodyIdx = -1; int farthestAnchorTri = -1; glm::vec3 anchorTriPosed{0.0f}; glm::vec3 anchorLocal{0.0f}; };

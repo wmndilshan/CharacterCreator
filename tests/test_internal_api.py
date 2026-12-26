@@ -120,6 +120,19 @@ def main():
         # no UI events were needed: the trace contains only command/read paths
         tr = [json.loads(l) for l in open(os.path.join(OUT, "bridge_trace.jsonl"))]
         ui = [t for t in tr if t.get("path") == "ui_event"]
+        # lamps: the soft presets are large lamps with little contrast, the raking one is small and hard; the sliders by name
+        light = {}
+        for n in ("Neutral Daylight", "Raking Light"):
+            ap("render.lighting", name=n); light[n] = dict(ap("render.light"), size=ap("render.features")["shadows"]["light_size"])
+        soft, hard = light["Neutral Daylight"], light["Raking Light"]
+        check("Neutral Daylight is softer than Raking Light", soft["size"] > 2 * hard["size"] and soft["ambient"] > 3 * hard["ambient"] and soft["fill"] > 3 * hard["fill"], light)
+        r = ap("render.light", key=1.5, key_azimuth_deg=-20)
+        check("render.light sets what is named and leaves the rest", abs(r["key"] - 1.5) < 1e-4 and abs(r["key_azimuth_deg"] + 20) < 1e-3 and r["fill"] == hard["fill"], r)
+        try:
+            ap("render.light", key=2.0, fill=99); refused = False
+        except BridgeError as e:
+            refused = "INVALID_ARGUMENTS" in str(e)
+        check("render.light refuses a value out of range and changes nothing", refused and abs(ap("render.light")["key"] - 1.5) < 1e-4)
         check("no UI events in the whole session (internal API only)", not ui, [t.get("method") for t in ui][:10])
         b.call("session.close")
     except Exception as ex:

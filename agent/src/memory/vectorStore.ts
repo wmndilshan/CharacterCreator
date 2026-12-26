@@ -190,7 +190,7 @@ const DOMAIN_KNOWLEDGE: { id: string; text: string; tags: string }[] = [
   {
     id: "garments_clo3d",
     tags: "garment",
-    text: "clo3d garments: styles jeans, shorts, boxer_shorts, briefs, boxer_briefs, blouse, setin_tee, revised_skirt, aline_skirt, fitted_tee, pattern. Fabrics: cotton_jersey, denim, woven_blouse, silk_like, cotton_saree, synthetic_saree. Innerwear/trousers layer 0, tops layer 1.",
+    text: "clo3d garments: styles jeans, shorts, boxer_shorts, briefs, boxer_briefs, blouse, setin_tee, revised_skirt, aline_skirt, fitted_tee, pattern. Fabrics: cotton_jersey, denim, woven_blouse, silk_like, cotton_saree, synthetic_saree. Underwear layer 0, trousers and skirts 1, tops 2, an open shirt or jacket 3. A tee tucked into trousers: tuckedIn. A shirt worn open over a tee: blouse with openFront, collarHeight 0.045 and layer 3.",
   },
   {
     id: "body_shapes_poses",
@@ -200,7 +200,7 @@ const DOMAIN_KNOWLEDGE: { id: string; text: string; tags: string }[] = [
   {
     id: "lighting_views",
     tags: "render",
-    text: "Lighting: Studio Key, Soft Portrait, Beauty Softbox, Dramatic Rim, Editorial Cool, Golden Hour, Neutral Daylight. Camera views: Full, Upper, Back, Face, 3/4. Quality: Interactive, Balanced, High preview, Still capture.",
+    text: "Lighting: Studio Key, Soft Portrait, Beauty Softbox, Neutral Daylight, Golden Hour, Editorial Cool, Dramatic Rim, Side Key, Raking Light (hard, for inspection). Camera views: Full, Upper, Back, Face, 3/4. Quality: Interactive, Balanced, High preview, Still capture.",
   },
 ];
 

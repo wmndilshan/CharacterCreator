@@ -176,7 +176,7 @@ static const char* garmentLabel(const std::string& n) {
         {"tee", "Set-in sleeve T-shirt"}, {"blouse", "Blouse"}, {"jeans", "Jeans"}, {"denim_shorts", "Denim shorts"},
         {"boxer_shorts", "Boxer shorts"}, {"briefs", "Briefs"}, {"circle_skirt", "Half-circle skirt"},
         {"school_uniform", "School uniform (frock)"}, {"necklace", "Necklace"}, {"belt", "Leather belt"}, {"shoes", "Shoes"},
-        {"glasses", "Glasses"}, {"earrings", "Hoop earrings"}};
+        {"glasses", "Glasses"}, {"earrings", "Hoop earrings"}, {"studs", "Stud earrings"}};
     auto it = k.find(n);
     return it != k.end() ? it->second.c_str() : n.c_str();
 }
@@ -381,26 +381,26 @@ static void drawWardrobeTab(CharacterCreatorContext& ctx, CharacterCreatorAction
         ImGui::SameLine();
         ImGui::Checkbox("R##fwR", &we.showRightFootwear());
         if (we.hasFootwear()) {
-            auto& upSlot = fdef.slot(clo3d::FootwearRegion::Upper);
-            auto upMat = upSlot.resolve();
-            float upCol[3] = {upMat.color.x, upMat.color.y, upMat.color.z};
-            if (ui20::colorProperty("Upper Colour##fw", upCol)) {
-                upSlot.overrideColor = true;
-                upSlot.color = clo3d::Vec3(upCol[0], upCol[1], upCol[2]);
-                fdef.slot(clo3d::FootwearRegion::HeelCounter).overrideColor = true;
-                fdef.slot(clo3d::FootwearRegion::HeelCounter).color = upSlot.color;
-                fdef.slot(clo3d::FootwearRegion::Strap).overrideColor = true;
-                fdef.slot(clo3d::FootwearRegion::Strap).color = upSlot.color;
+            using R = clo3d::FootwearRegion;
+            struct Part { const char* label; const char* id; R shown; bool on; };
+            const bool laced = fdef.design.laceRows > 0 && !clo3d::footwearIsHeeled(fdef.kind);
+            for (const Part& q : {Part{"Upper Colour##fw", "upper", R::Upper, true}, Part{"Toe Colour##fw", "toe", R::ToeCap, laced},
+                                  Part{"Lace Colour##fw", "laces", R::Lace, laced}, Part{"Sole Colour##fw", "sole", R::Outsole, true}}) {
+                if (!q.on) continue;
+                const auto m = fdef.slot(q.shown).resolve();
+                float c[3] = {m.color.x, m.color.y, m.color.z};
+                if (ui20::colorProperty(q.label, c)) fb::tintFootwear(fdef, q.id, clo3d::Vec3(c[0], c[1], c[2]));
+                if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
             }
-            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
-            auto& soleSlot = fdef.slot(clo3d::FootwearRegion::Outsole);
-            auto soleMat = soleSlot.resolve();
-            float soleCol[3] = {soleMat.color.x, soleMat.color.y, soleMat.color.z};
-            if (ui20::colorProperty("Sole Colour##fw", soleCol)) {
-                soleSlot.overrideColor = true;
-                soleSlot.color = clo3d::Vec3(soleCol[0], soleCol[1], soleCol[2]);
+            if (!clo3d::footwearIsHeeled(fdef.kind)) {
+                float mm = fdef.fit.soleThickness * 1000.0f;
+                if (studioSlider("Sole Height (mm)##fw", &mm, 8.0f, 55.0f, 20.0f, "%.0f", flt, ctx.fontMono)) {
+                    fdef.fit.soleThickness = mm * 0.001f;
+                    we.applyFootwearDefinition(fdef);
+                    body.markPoseDirty();
+                    anyCommit = true;
+                }
             }
-            if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
             if (clo3d::footwearIsHeeled(fdef.kind)) {
                 float hMm = fdef.heel.heelHeight * 1000.0f;
                 if (studioSlider("Heel Height (mm)##fw", &hMm, 25.0f, 110.0f, 65.0f, "%.0f", flt, ctx.fontMono)) {

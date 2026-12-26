@@ -35,12 +35,12 @@ const MOTIONS = ["Static pose", "Idle (breathing)", "Walk (procedural)", "Walk (
   "Jumping jacks", "Stretch", "Turntable", "Wave", "Turn 180", "Jump", "Mandiya Dance", "Dance Turn", "Dance Freeze", "Moonwalk", "Pop Hits"] as const;
 // clothing comes from the in-app clo3d garment engine (garment.* tools); the wardrobe tools keep the
 // procedural accessories only.
-const ACCESSORIES = ["Glasses", "Hoop earrings", "Leather belt", "Necklace", "Shoes"] as const;
+const ACCESSORIES = ["Glasses", "Hoop earrings", "Stud earrings", "Leather belt", "Necklace", "Shoes"] as const;
 const GARMENT_STYLES = ["jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "aline_skirt",
   "fitted_tee", "pattern"] as const;
 const FABRIC_PRESETS = ["cotton_jersey", "denim", "woven_blouse", "silk_like", "cotton_saree", "synthetic_saree", "cotton_petticoat",
   "zari_border", "school_cotton", "tie_woven"] as const;
-const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Dramatic Rim", "Editorial Cool", "Golden Hour", "Neutral Daylight"] as const;
+const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Neutral Daylight", "Golden Hour", "Editorial Cool", "Dramatic Rim", "Side Key", "Raking Light"] as const;
 const QUALITY = ["Interactive", "Balanced", "High preview", "Still capture"] as const;
 const VIEWS = ["Full", "Upper", "Back", "Face", "3/4"] as const;
 
@@ -716,7 +716,7 @@ const hairTools: ToolDef[] = [
 const wardrobeTools: ToolDef[] = [
   defineTool({
     name: "wardrobe.list", risk: "read", scopes: ["Wardrobe"],
-    description: "Accessories (procedural: glasses, earrings, belt, necklace, shoes) and the garments currently displayed. Garment design is garment.*.",
+    description: "Accessories (procedural: glasses, hoop and stud earrings, belt, necklace, shoes) and the garments currently displayed. Garment design is garment.*.",
     schema: z.object({}),
     run: (_a, ctx) => guard(ctx, async () => {
       const h = await ctx.studio.call("studio.get_scene_hierarchy");
@@ -729,9 +729,24 @@ const wardrobeTools: ToolDef[] = [
     description: "Put on (or take off with on=false) a procedural accessory. Clothing is designed with garment.add / garment.fit.",
     schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true) }),
     run: (a, ctx) => guard(ctx, async () => {
-      const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
+      const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Stud earrings": "studs", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
       await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on });
       return ok(`${a.accessory} ${a.on ? "worn" : "removed"}`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "wardrobe.footwear", risk: "edit", scopes: ["Wardrobe"],
+    description: "Put on shoes and socks, with their own colours and sole height, or go barefoot (kind none). colors: upper, toe, laces, sole.",
+    schema: z.object({
+      kind: z.enum(["none", "flipflop", "slipper", "sandal", "school_shoe", "casual_shoe", "sneaker", "roman", "gladiator", "roman_ankle", "gladiator_calf",
+        "loafer", "mary_jane", "stiletto", "block_heel", "wedge", "platform", "ankle_strap_heel"]),
+      sock: z.enum(["none", "no_show", "ankle", "crew", "knee_high"]).default("none"),
+      heel_mm: z.number().min(15).max(120).optional(), sole_mm: z.number().min(8).max(55).optional(),
+      colors: z.partialRecord(z.enum(["upper", "toe", "laces", "sole"]), z.array(z.number().min(0).max(1)).length(3)).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await apply(ctx, "footwear.set", a.kind === "none" ? { clear: true } : { kind: a.kind, sock: a.sock, ...(a.heel_mm !== undefined ? { heelHeightMm: a.heel_mm } : {}), ...(a.sole_mm !== undefined ? { sole_mm: a.sole_mm } : {}), ...(a.colors ? { colors: a.colors } : {}) });
+      return ok(a.kind === "none" ? "barefoot" : `${a.kind} worn`, ctx, "command");
     }),
   }),
   defineTool({
@@ -818,7 +833,7 @@ const garmentTools: ToolDef[] = [
   }),
   defineTool({
     name: "garment.add", risk: "edit", scopes: ["Wardrobe"],
-    description: "Add a garment built by the clo3d engine from a style (parametric generator) or style 'pattern' (free-form 2D pattern; template blank|aline_skirt). Optional style parameters, library fabric id, layer (0 = innermost). The engine refits automatically (preview); call garment.fit for the final fit.",
+    description: "Add a garment built by the clo3d engine from a style (parametric generator) or style 'pattern' (free-form 2D pattern; template blank|aline_skirt). Optional style parameters, library fabric id, layer (0 = innermost). Useful parameters: setin_tee tuckedIn (into the trousers or skirt), neckHalfWidth, frontNeckDepth, sleeveLength; blouse openFront (worn open over a top), collarHeight, elbowOvershoot (0.25: to the wrist), sleeveTaper, capEase (0 flat sleeve head, 0.15 puffed). The engine refits automatically (preview); call garment.fit for the final fit.",
     schema: z.object({
       style: z.enum(GARMENT_STYLES), name: z.string().optional(), fabric: z.string().optional(), layer: z.number().int().min(0).max(8).optional(),
       parameters: z.record(z.string(), valueSchema).optional(), template: z.enum(["blank", "aline_skirt"]).optional()
@@ -1123,9 +1138,18 @@ const renderTools: ToolDef[] = [
   }),
   defineTool({
     name: "render.set_lighting", risk: "edit", scopes: ["Scene"],
-    description: "Lighting preset.",
+    description: "Lighting preset. Neutral Daylight and Beauty Softbox are large soft lamps and flatter skin; Raking Light is a hard inspection light that shows every defect.",
     schema: z.object({ preset: z.enum(LIGHTS) }),
     run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.lighting", { name: a.preset }); return ok(`lighting ${a.preset}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.set_light", risk: "edit", scopes: ["Scene"],
+    description: "Move and dim the lamps of the current lighting: key light direction (degrees) and the strength of key, fill, rim and ambient light. Fields left out stay as they are.",
+    schema: z.object({
+      key_azimuth_deg: z.number().min(-180).max(180).optional(), key_elevation_deg: z.number().min(-30).max(80).optional(),
+      key: z.number().min(0).max(6).optional(), fill: z.number().min(0).max(3).optional(), rim: z.number().min(0).max(3).optional(), ambient: z.number().min(0).max(1.5).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "render.light", a); return ok(`key ${Number(r.key).toFixed(2)}, fill ${Number(r.fill).toFixed(2)}, ambient ${Number(r.ambient).toFixed(2)}`, ctx, "command", { data: r }); }),
   }),
   defineTool({
     name: "render.set_quality", risk: "edit", scopes: ["Scene"],
@@ -2038,7 +2062,7 @@ export const detailTools: ToolDef[] = [
   }),
   defineTool({
     name: "garment.set_fabric_look", risk: "edit", scopes: ["Wardrobe"],
-    description: "Look of a worn garment's cloth, for the whole garment or one region (pattern piece). preset: cotton, denim, jersey, wool, satin, silk, chiffon, velvet, corduroy, leather, net, lame. values: opacity, roughness, metalness, sheen, grain_deg, thread_mm, contrast, relief, pattern_scale_cm, pattern_angle_deg. weave and print by name (studio.catalog section=detail). color is the dye. Changes the look only; how the cloth hangs is garment physics.",
+    description: "Look of a worn garment's cloth, for the whole garment or one region (pattern piece). preset: cotton, denim, jersey, wool, satin, silk, chiffon, velvet, corduroy, leather, net, lame. values: opacity, roughness, metalness, sheen, grain_deg, thread_mm, contrast, relief, pattern_scale_cm, pattern_angle_deg. weave and print by name (studio.catalog section=detail; print plaid: color and print_color are the two checks). color is the dye. Changes the look only; how the cloth hangs is garment physics.",
     schema: z.object({ garment: z.string().max(80).optional().describe("garment name; may be left out when only one is worn"), region: z.string().max(80).optional().describe("whole (default) or a region from garment.fabric_state"),
       preset: z.string().max(24).optional(), values: nums.optional(), weave: z.string().max(24).optional(), print: z.string().max(24).optional(), color: rgb.optional(), print_color: rgb.optional(),
       reset: z.boolean().optional(), reset_all: z.boolean().optional() }),

@@ -1628,6 +1628,11 @@
                 };
                 ccAct.applyLightingPreset = [&](int idx) {
                     applyLightingPreset(idx, light);
+                    // the soft presets are large lamps: their shadows have wide edges
+                    auto& sh = cc::rendering::features().shadow;
+                    const cc::rendering::ShadowSettings hard;
+                    sh.lightSize = idx >= 7 ? 0.40f : hard.lightSize;
+                    sh.maxPenumbraMm = idx >= 7 ? 9.0f : hard.maxPenumbraMm;
                 };
                 ccAct.setDentalCandidate = [&](int idx) {
                     setDentalCandidate(idx);

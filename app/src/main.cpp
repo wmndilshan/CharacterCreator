@@ -23,6 +23,7 @@
 #include "GazeTarget.hpp"
 #include "LivePose.hpp"
 #include "DetailOps.hpp"
+#include "FootwearLook.hpp"
 #include "GroomOps.hpp"
 #include "HairProductionEngine.hpp"
 #include "Mesh.hpp"
@@ -104,12 +105,12 @@ struct LightingConfig {
     float ambientStrength = 0.34f;
     glm::vec3 keyTint{1.0f, 0.96f, 0.92f};
     glm::vec3 fillTint{0.76f, 0.84f, 0.98f};
-    int presetIdx = 0; // 0=L0 Neutral Studio .. 6=L6 Low-Ambient Directional
+    int presetIdx = 0; // 0=L0 Neutral Studio .. 6=L6 Low-Ambient Directional, 7 and 8 the wide soft lamps
     float rigYawDeg = 0.0f; // whole key/fill/rim rig rotated about the vertical axis (camera-relative lighting)
 };
 
 void applyLightingPreset(int presetIdx, LightingConfig& l) {
-    l.presetIdx = std::clamp(presetIdx, 0, 6);
+    l.presetIdx = std::clamp(presetIdx, 0, 8);
     l.fillTint = glm::vec3(0.76f, 0.84f, 0.98f);
     switch (l.presetIdx) {
         case 0: // L0: Neutral Studio
@@ -148,6 +149,18 @@ void applyLightingPreset(int presetIdx, LightingConfig& l) {
             l.keyAzimuthDeg = 52.0f; l.keyElevationDeg = 18.0f;
             l.keyIntensity = 3.25f; l.fillIntensity = 0.20f; l.rimIntensity = 1.35f; l.ambientStrength = 0.12f;
             l.keyTint = glm::vec3(1.0f, 0.97f, 0.94f);
+            break;
+        case 7: // Beauty softbox: a wide lamp near the camera and a strong fill, shadows barely drawn
+            l.keyAzimuthDeg = 18.0f; l.keyElevationDeg = 30.0f;
+            l.keyIntensity = 2.00f; l.fillIntensity = 1.15f; l.rimIntensity = 0.80f; l.ambientStrength = 0.62f;
+            l.keyTint = glm::vec3(1.0f, 0.975f, 0.95f);
+            l.fillTint = glm::vec3(0.95f, 0.96f, 1.0f);
+            break;
+        case 8: // Neutral daylight: a bright sky, the sun behind thin cloud
+            l.keyAzimuthDeg = 32.0f; l.keyElevationDeg = 38.0f;
+            l.keyIntensity = 2.05f; l.fillIntensity = 0.90f; l.rimIntensity = 0.65f; l.ambientStrength = 0.72f;
+            l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
+            l.fillTint = glm::vec3(0.88f, 0.94f, 1.0f);
             break;
     }
 }
@@ -4023,9 +4036,17 @@ int main(int argc, char** argv) {
             }
             if (std::abs(p.y - 0.025f) < 0.008f && p.z > -0.03f && p.z < 0.0f) temple = std::max(temple, std::abs(p.x));
         }
+        // where a stud sits: the outermost skin a few millimetres above the bottom of the lobe
+        glm::vec3 stud[2] = {lobe[0] + glm::vec3(0, 0.006f, 0), lobe[1] + glm::vec3(0, 0.006f, 0)};
+        for (size_t i = 0; i < skin.size(); ++i) {
+            if (!skin[i]) continue;
+            const glm::vec3& p = meshData.restPositions[i];
+            const int s = p.x > 0 ? 0 : 1;
+            if (p.y > lobe[s].y + 0.0035f && p.y < lobe[s].y + 0.009f && std::abs(p.z - lobe[s].z) < 0.005f && std::abs(p.x) > std::abs(stud[s].x)) stud[s] = p;
+        }
         glm::vec3 eL = controller.leftEyeCenter(), eR = controller.rightEyeCenter();
         if (eL.x < eR.x) std::swap(eL, eR);
-        gBody->setHeadAnchors(eL, eR, lobe[0], lobe[1], temple > 0.05f ? temple : 0.075f);
+        gBody->setHeadAnchors(eL, eR, lobe[0], lobe[1], temple > 0.05f ? temple : 0.075f, stud[0], stud[1]);
         static bool cliApplied = false;
         if (!cliApplied && !cfg.bodyAccessories.empty()) {
             cliApplied = true;

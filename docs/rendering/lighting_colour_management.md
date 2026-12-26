@@ -80,7 +80,7 @@ With a 3 mm cap, `light_size` above about 0.10 changes little at portrait distan
 `tests/render_matrix.py` uses fixed presets, so before/after renders are comparable:
 - `studio`: "Studio Key". Key at azimuth 32°, elevation 28°.
 - `side`: "Dramatic Rim". Key at azimuth −68°, elevation 22°, low fill.
-- `raking`: "Neutral Daylight". Key at azimuth 52°, elevation 18°, low ambient.
+- `raking`: "Raking Light" (called "Neutral Daylight" before 2026-12-27; that name is now a soft daylight). Key at azimuth 52°, elevation 18°, low ambient.
 - `back`: "Studio Key" with the whole rig rotated 180° (`render.light_rig yaw_deg=180`).
 
 These are **presentation and inspection lights**. They make shape and material defects visible. They are not

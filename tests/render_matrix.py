@@ -40,7 +40,7 @@ VIEWS = {
     "full_head":       (-25.0, 4.0, 0.95, 34.0, (0.0, 0.03, 0.0)),
     "full_body":       None,   # the app's own full-body camera preset (cmd.camera view=full), identical in every binary
 }
-LIGHTS = {"studio": ("Studio Key", 0.0), "side": ("Dramatic Rim", 0.0), "raking": ("Neutral Daylight", 0.0), "back": ("Studio Key", 180.0)}
+LIGHTS = {"studio": ("Studio Key", 0.0), "side": ("Dramatic Rim", 0.0), "raking": ("Raking Light", 0.0), "back": ("Studio Key", 180.0)}
 
 
 def sha256(path, limit=1 << 26):

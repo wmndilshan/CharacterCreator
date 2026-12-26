@@ -12,6 +12,7 @@
 #include "cc/rendering/RenderFeatures.hpp"
 #include "fitting/BodyColliderSetup.h"
 #include "fitting/GarmentSimulation.h"
+#include "footwear/FootwearSerializer.h"
 
 #include <nlohmann/json.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -4015,7 +4016,8 @@ void BodySystem::buildProceduralAccessories() {
     }
 }
 
-void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW) {
+void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW,
+                                const glm::vec3& studL, const glm::vec3& studR) {
     std::vector<bool> vis;
     std::vector<glm::vec3> cols;
     for (const auto& a : headAcc_) { vis.push_back(a.visible); cols.push_back(a.color); }
@@ -4081,6 +4083,33 @@ void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, co
                 hoop.push_back(*l + glm::vec3(s * 0.002f, -0.010f + 0.010f * std::cos(a), 0.010f * std::sin(a)));
             }
             makeTube(hoop, true, 0.0011f, 6, g.p, g.n, g.idx);
+        }
+        headAcc_.push_back(std::move(g));
+    }
+    // small round studs on the front of the lobes
+    {
+        HeadAccessory g;
+        g.name = "studs";
+        g.color = g.presetColor = {0.90f, 0.89f, 0.86f};
+        g.roughness = 0.12f;
+        g.metallic = 1.0f;
+        const int rings = 8, segs = 14;
+        const float r = 0.0021f;
+        for (const glm::vec3* a : {&studL, &studR}) {
+            const glm::vec3 c = *a + glm::vec3(a->x > 0.0f ? 0.0008f : -0.0008f, 0.0f, 0.0004f);
+            const uint32_t base = uint32_t(g.p.size());
+            for (int i = 0; i <= rings; ++i)
+                for (int k = 0; k < segs; ++k) {
+                    const float th = 3.14159265f * float(i) / float(rings), ph = 6.2831853f * float(k) / float(segs);
+                    const glm::vec3 n(std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph));
+                    g.p.push_back(c + r * n);
+                    g.n.push_back(n);
+                }
+            for (int i = 0; i < rings; ++i)
+                for (int k = 0; k < segs; ++k) {
+                    const uint32_t p0 = base + uint32_t(i * segs + k), p1 = base + uint32_t(i * segs + (k + 1) % segs);
+                    g.idx.insert(g.idx.end(), {p0, p1, p0 + uint32_t(segs), p1, p1 + uint32_t(segs), p0 + uint32_t(segs)});
+                }
         }
         headAcc_.push_back(std::move(g));
     }
@@ -4535,6 +4564,7 @@ void BodySystem::toJson(std::string& out) const {
                  {"back_hair", k.backHair}, {"vellus", k.vellusSheen}, {"hair_mel", k.hairMelanin}, {"hair_coarse", k.hairCoarse},
                  {"apparel", k.apparel}, {"apparel_color", {k.apparelColor.r, k.apparelColor.g, k.apparelColor.b}},
                  {"exposure", k.exposure}, {"photo_detail", k.photoDetail}};
+    if (wearables_ && wearables_->footwearDef().kind != clo3d::FootwearKind::None) j["footwear"] = clo3d::FootwearSerializer::toJson(wearables_->footwearDef());
     {
         nlohmann::json gj = nlohmann::json::array();
         for (const BodyGarment& g : garments_)
@@ -4565,6 +4595,11 @@ bool BodySystem::fromJson(const std::string& text) {
     for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = 0.0f;
     if (j.contains("region_morphs_mm"))
         for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = j["region_morphs_mm"].value(regionMorphDefs()[size_t(r)].id, 0.0f);
+    if (j.contains("footwear")) {
+        clo3d::FootwearDefinition d;
+        std::string why;
+        if (clo3d::FootwearSerializer::fromJson(j["footwear"], d, why)) wearables().applyFootwearDefinition(d);
+    } else if (wearables_) wearables_->clearFootwear();
     limbs = restingLimbs();
     if (j.contains("limbs") && j["limbs"].is_object()) {
         const auto& lj = j["limbs"];

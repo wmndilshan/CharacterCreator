@@ -16,6 +16,7 @@
 #include "cc/assets/AssetResolver.hpp"
 #include "cc/platform/Platform.hpp"
 #include "DetailOps.hpp"
+#include "FootwearLook.hpp"
 #include "cc/platform/ProjectPaths.hpp"
 #include "cc/rendering/RenderFeatures.hpp"
 
@@ -1047,9 +1048,9 @@ static constexpr std::array<const char*, 5> kBrowNames{{
     "Natural Arch", "High Arch", "Straight", "Full Natural", "Soft Tapered"
 }};
 
-static constexpr std::array<const char*, 7> kLightNames{{
-    "Studio Key", "Soft Portrait", "Dramatic Rim", "Editorial Cool",
-    "Golden Hour", "Beauty Softbox", "Neutral Daylight"
+static constexpr std::array<const char*, 9> kLightNames{{   // the order of applyLightingPreset (main.cpp)
+    "Studio Key", "Soft Portrait", "Dramatic Rim", "Side Key", "Golden Hour",
+    "Editorial Cool", "Raking Light", "Beauty Softbox", "Neutral Daylight"
 }};
 
 struct ExprPresetItem {
