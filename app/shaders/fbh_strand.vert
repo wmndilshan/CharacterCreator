@@ -323,7 +323,7 @@ void main() {
     vec3 Ts = normalize(mix(T, Tg * inversesqrt(max(dot(Tg, Tg), 1e-12)) * sign(dot(Tg, T) + 1e-6), ownT ? 0.0 : uSpecCoh));
     hairLobes2(Ts, V, uKeyDir, uRimDir, sigma, tilt, bR, glint, lobeKey, lobeRim);
     // light from behind reaches the eye through many fibres, not one: at full strength the crown of dark hair turned grey
-    lobeRim *= 1.0 - 0.62 * smoothstep(0.15, 0.90, -dot(V, uRimDir));
+    lobeRim *= 1.0 - 0.82 * smoothstep(0.10, 0.75, -dot(V, uRimDir));
     vec3 spec = (lobeKey * uKeyColor * sKey + lobeRim * uRimColor * sRim) * specAO;
     // dark fibres absorb what bounces between them: their lit side is not brighter in proportion, else black hair greys on top
     vec3 diff = albedoMS * (uKeyColor * sinKey * sKey * (1.0 - 0.75 * sKey * (1.0 - albedoMS.r)) * 0.30 * microAO + uFillColor * sinFill * 0.20 * ao + vec3(0.14 * uAmbient * ao));

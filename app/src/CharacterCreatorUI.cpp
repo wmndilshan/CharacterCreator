@@ -391,7 +391,7 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
         !feq(ka.underEyeConcealer, kb.underEyeConcealer) || !feq(ka.blushStrength, kb.blushStrength) ||
         !veq(ka.blushColor, kb.blushColor) || !feq(ka.noseRedness, kb.noseRedness) ||
         !feq(ka.earToneMatch, kb.earToneMatch) || !feq(ka.earTranslucency, kb.earTranslucency) ||
-        !feq(ka.earCavityAO, kb.earCavityAO)) return false;
+        !feq(ka.earCavityAO, kb.earCavityAO) || !feq(ka.photoMarks, kb.photoMarks) || !feq(ka.photoSkin, kb.photoSkin)) return false;
 
     const auto& ea = a.eye; const auto& eb = b.eye;
     if (!veq(ea.irisTint, eb.irisTint) || !feq(ea.irisBrightness, eb.irisBrightness) ||

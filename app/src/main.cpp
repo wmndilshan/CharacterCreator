@@ -298,6 +298,44 @@ static void syncShavenSkin(const fb::FaceMeshData& mesh) {
     if (active != gShavenSkinPath && fs::path(active).lexically_normal() != fs::path(gBeardedSkinPath).lexically_normal()) return;
     a = gResearch.beardParams.photoSkin < 0.5f ? gShavenSkinPath : gBeardedSkinPath;
 }
+// Generated skin of a photo head: skin_base.png is the plain skin, skin.png the same with the marks found on the photo and
+// skin_photo.png the projected photograph. The two skin settings blend them into the texture that is already bound.
+struct GeneratedSkin {
+    std::string skin, base, photo;       // empty skin: this head has none
+    float marks = 1.0f;                  // what the texture holds now
+    bool photographed = false;
+};
+static GeneratedSkin gGenSkin;
+static void clearGeneratedSkin() {       // another head: neither its skin nor its brows are this one's
+    gGenSkin = GeneratedSkin{};
+    if (gResearch.beardRenderer) gResearch.beardRenderer->cleanSkin = false;
+    if (gResearch.browRenderer) gResearch.browRenderer->setMap({}, 0, 0);
+}
+static void syncGeneratedSkin(std::unordered_map<std::string, std::unique_ptr<fb::Texture2D>>& textures) {
+    if (gGenSkin.skin.empty()) return;
+    const float marks = std::clamp(gResearch.skinGrade.photoMarks, 0.0f, 2.0f);
+    const bool photographed = gResearch.skinGrade.photoSkin >= 0.5f && !gGenSkin.photo.empty();
+    if (photographed == gGenSkin.photographed && (photographed || std::abs(marks - gGenSkin.marks) < 0.02f)) return;
+    if (gResearch.browRenderer && photographed != gGenSkin.photographed) gResearch.browParams.enabled = !photographed;   // the photograph has its own
+    if (gResearch.beardRenderer) gResearch.beardRenderer->cleanSkin = !photographed;
+    gGenSkin.marks = marks;
+    gGenSkin.photographed = photographed;
+    int w = 0, h = 0, bw = 0, bh = 0, n = 0;
+    stbi_set_flip_vertically_on_load(1);         // rows as Texture.cpp uploads them; icon and map loaders leave the switch off
+    unsigned char* a = stbi_load((photographed ? gGenSkin.photo : gGenSkin.skin).c_str(), &w, &h, &n, 4);
+    if (!a) return;
+    if (!photographed && std::abs(marks - 1.0f) > 0.02f) {
+        if (unsigned char* b = stbi_load(gGenSkin.base.c_str(), &bw, &bh, &n, 4)) {
+            if (bw == w && bh == h)
+                for (size_t i = 0; i < size_t(w) * size_t(h) * 4; ++i)
+                    if (a[i] != b[i]) a[i] = uint8_t(std::clamp(float(b[i]) + (float(a[i]) - float(b[i])) * marks, 0.0f, 255.0f));
+            stbi_image_free(b);
+        }
+    }
+    auto tex = std::make_unique<fb::Texture2D>();
+    if (tex->loadFromRGBA8(w, h, a, true)) textures[gGenSkin.skin] = std::move(tex);
+    stbi_image_free(a);
+}
 static bool photoSkinActive(const fb::FaceMeshData& mesh) {
     if (gPhotoSkinPath.empty()) return false;
     std::string active = gResearch.skinAtlasOverride;      // empty: the head's own material, as when it was opened at launch
@@ -2605,6 +2643,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!gFBH->loadSubjectHead(targetSub.headPath, lerr, cfg.allowResearchAssets)) return false;
+        clearGeneratedSkin();
         loadBasisInto(newCtrl);
         meshData = std::move(newMesh);
         loadHeadNormalMaps(meshData, textures);
@@ -2715,6 +2754,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (!gFBH->loadSubjectHead(neutralObj, lerr, true)) return false;
+            clearGeneratedSkin();
             meshData = std::move(newMesh);
             controller = std::move(newCtrl);
             cfg.objPath = neutralObj;
@@ -2893,7 +2933,7 @@ int main(int argc, char** argv) {
                 }
                 jm["face_detail_dir"] = "face_detail";
             }
-            for (const char* k : {"head_obj", "rig_json", "skin_png", "skin_shaven_png", "eye_png"}) {
+            for (const char* k : {"head_obj", "rig_json", "skin_png", "skin_shaven_png", "skin_base_png", "skin_photo_png", "brow_map_png", "eye_png"}) {
                 const std::string v = jm.value(k, std::string());
                 if (!v.empty()) jm[k] = (dst / fs::path(v).filename()).string();
             }
@@ -3035,6 +3075,7 @@ int main(int argc, char** argv) {
             gPhotoSkinPath.clear();                    // the previous head's
             gShavenSkinPath.clear();
             gBeardedSkinPath.clear();
+            clearGeneratedSkin();
             syncSubjectAppearance();
             if (!sPng.empty() && fs::exists(sPng)) {
                 if (textures.find(sPng) == textures.end()) {
@@ -3044,6 +3085,14 @@ int main(int argc, char** argv) {
                 }
                 gResearch.skinAtlasOverride = sPng;
                 gResearch.skinGrade.skinAtlasPreset = 4;
+                gResearch.skinGrade.photoMarks = 1.0f;
+                gResearch.skinGrade.photoSkin = 0.0f;
+                if (jm.contains("skin_generated")) {
+                    gGenSkin.skin = sPng;
+                    gGenSkin.base = jm.value("skin_base_png", std::string());
+                    gGenSkin.photo = jm.value("skin_photo_png", std::string());
+                    beardRenderer.cleanSkin = true;
+                }
                 const std::string shaved = jm.value("skin_shaven_png", std::string());
                 if (!shaved.empty() && fs::exists(shaved)) {
                     auto tex = std::make_unique<fb::Texture2D>();
@@ -4268,6 +4317,7 @@ int main(int argc, char** argv) {
             }
         }
         syncShavenSkin(meshData);
+        syncGeneratedSkin(textures);
         if (on) {
             syncBodyToneToFace();
             const bool plainNeck = gBody->neckOverwritten(meshData);

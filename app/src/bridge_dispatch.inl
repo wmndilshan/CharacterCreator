@@ -680,7 +680,10 @@
                 if (gMeshEd && gMeshEd->ready())
                     for (int rr = 1; rr < gMeshEd->regionCount(); ++rr) if (gMeshEd->regionIsSkin(rr)) meshRegions.push_back(gMeshEd->regionName(rr));
                 ok({{"hair_styles", hair}, {"hair_fields", hf}, {"morphs", mf}, {"expressions", ex}, {"visemes", {"AA", "EE", "IH", "OH", "OO", "FV", "MBP", "SH"}},
-                    {"mesh_regions", meshRegions}, {"brow_fields", [&]() {
+                    {"mesh_regions", meshRegions}, {"skin_fields", [&]() {
+                        nlohmann::json a = nlohmann::json::array();
+                        for (const auto& x : fb::skinFields()) a.push_back({{"name", x.name}, {"min", x.lo}, {"max", x.hi}, {"label", x.label}, {"value", gResearch.skinGrade.*(x.ptr)}});
+                        return a; }()}, {"brow_fields", [&]() {
                         nlohmann::json bf = nlohmann::json::array();
                         for (const auto& x : fb::browFields()) bf.push_back({{"name", x.name}, {"lo", x.lo}, {"hi", x.hi}, {"unit", x.unit}});
                         return bf; }()}, {"beard_fields", [&]() {
@@ -710,7 +713,7 @@
                              "body.ik", "body.grab", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
-                             "skin.layer", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
+                             "skin.layer", "skin.look", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
                              "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
                         n.insert(n.end(), fb::detailOpNames().begin(), fb::detailOpNames().end());
                         return n;
@@ -2326,6 +2329,24 @@
                         res["name"] = found->name;
                         res["kind"] = found->kind;
                         res["target_model"] = found->targetModel;
+                    } else if (op == "skin.look") {   // the Skin tab's surface and tone sliders (shared table)
+                        if (!ctx.skin || !v.contains("values") || !v["values"].is_object()) { bad("INVALID_PARAMS", "skin.look needs values {field: number}"); return; }
+                        fb::SkinGradingParams next = *ctx.skin;
+                        nlohmann::json applied = nlohmann::json::object();
+                        for (const auto& [k, val] : v["values"].items()) {
+                            const fb::SkinField* sf = nullptr;
+                            for (const auto& x : fb::skinFields()) if (k == x.name) sf = &x;
+                            if (!sf || !val.is_number()) { bad("UNKNOWN_FIELD", "'" + k + "' is not a skin field (cmd.catalog skin_fields)"); return; }
+                            const float x = val.get<float>();
+                            if (!(x >= sf->lo - 1e-4f && x <= sf->hi + 1e-4f)) { bad("OUT_OF_RANGE", k + " range is [" + std::to_string(sf->lo) + ", " + std::to_string(sf->hi) + "]"); return; }
+                            if ((sf->ptr == &fb::SkinGradingParams::photoMarks || sf->ptr == &fb::SkinGradingParams::photoSkin) && !ctx.generatedSkin) {
+                                bad("UNAVAILABLE", "this head has no generated skin from photos"); return;
+                            }
+                            applied[k] = {{"before", next.*(sf->ptr)}, {"after", x}};
+                            next.*(sf->ptr) = x;
+                        }
+                        *ctx.skin = next;
+                        res["applied"] = applied;
                     } else if (op == "skin.layer") {
                         if (!ctx.skinBuilder) { bad("UNAVAILABLE", "SkinGen builder unavailable"); return; }
                         auto& sb = *ctx.skinBuilder;

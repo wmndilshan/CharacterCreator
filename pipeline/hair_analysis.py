@@ -186,6 +186,13 @@ def fibre_colour(lin_rgb):
     return a * np.minimum(1.0, 0.80 / np.maximum(a.max(-1, keepdims=True), 1e-6))
 
 
+def black_hair(eu, pheo):
+    """eumelanin of dark hair without warmth. Black hair reflects no colour of its own: the light a photo shows on it is gloss,
+    which fibre_colour takes for a lighter pigment. The strands add that gloss again, so they need the pigment of black hair"""
+    k = float(np.clip((eu - 5.0) / 1.5, 0, 1) * np.clip((0.45 - pheo) / 0.25, 0, 1))
+    return float(eu + k * (max(eu, 10.5) - eu))
+
+
 def gray_share(lin_rgb) -> float:
     """share of white hairs that explains a hair colour (linear RGB) lighter than dark hair but without its warmth: pigmented
     hair is at least twice as red as blue at any lightness, white hair is neutral. Ash blond photographed in cool light comes

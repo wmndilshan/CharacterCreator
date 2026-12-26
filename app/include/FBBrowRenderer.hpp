@@ -30,6 +30,10 @@ struct FBBrowParams {
     float pheomelanin = 0.4f;       // [0.0, 6.0]
     glm::vec3 tintColor{0.08f, 0.05f, 0.04f};
     float tintMix = 0.0f;           // [0.0, 1.0]
+    float photoShape = 1.0f;        // [0.0, 1.0] 1: hairs where the photo shows them, 0: the generic arch (no map: always generic)
+    float curve = 0.5f;             // [0.0, 1.0] how much a hair bends into the flow of the brow
+    float lift = 0.35f;             // [0.0, 1.0] how far the hairs stand off the skin
+    float strays = 0.25f;           // [0.0, 1.0] short fine hairs around the outline
 };
 
 struct FBBrowLights {
@@ -64,6 +68,11 @@ public:
               const glm::vec3& camPos, const glm::vec2& viewport,
               const FBBrowLights& lights, const FBBrowParams& params, bool fastLod = false);
 
+    // Brows measured on the subject's photo, in the head's UV space (pipeline/skin_generate.py brow_map.png; RGBA8, row 0 = v 1):
+    // r coverage, g/b cos and sin of twice the hair direction, a confidence of the direction. Empty: no map.
+    void setMap(std::vector<uint8_t> rgba, int w, int h);
+    bool hasMap() const { return mapW_ > 0; }
+
     bool ready() const { return loaded_ && indexCount_ > 0; }
     int hairCount() const { return int(follicles_.size()); }
 
@@ -76,6 +85,9 @@ private:
         float archV = 0.0f;    // [-1..1] lower->upper
         float seed = 0.5f;
         float r0 = 0.5f, r1 = 0.5f, r2 = 0.5f;
+        float len = 1.0f, wid = 1.0f;             // fringe and stray hairs are shorter and finer
+        glm::vec3 dir{0.0f}; float dirW = 0.0f;   // direction read from the photo (rest pose, unit) and how far to trust it
+        float slope = 0.0f;                       // rise of the brow's middle line here (dy per dx towards the temple)
     };
 
     struct Vertex {
@@ -86,7 +98,10 @@ private:
 
     struct BrowTri {
         uint32_t v0 = 0, v1 = 0, v2 = 0;
+        glm::vec2 uv[3]{glm::vec2(-1.0f), glm::vec2(-1.0f), glm::vec2(-1.0f)};
     };
+    glm::vec4 sampleMap(const glm::vec2& uv) const;
+    bool placeFromMap(const FaceMeshData& m, const FBBrowParams& p, int perSide);
 
     std::vector<BrowTri> browTris_;
     std::vector<Follicle> follicles_;
@@ -104,6 +119,9 @@ private:
     float lastPeakBuilt_ = -1.0f;
     float lastTailBuilt_ = -1.0f;
     float lastVertOffBuilt_ = 999.0f;
+    float lastPhotoBuilt_ = -1.0f, lastStraysBuilt_ = -1.0f;
+    std::vector<uint8_t> map_;
+    int mapW_ = 0, mapH_ = 0;
 };
 
 } // namespace fb

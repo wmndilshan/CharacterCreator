@@ -2563,7 +2563,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 uvs, tris_v, tris_vt, V_neutral_5023, np.r_[masks["left_ear"], masks["right_ear"]],
                 ears_fitted=bool(ears_report and ears_report["accepted"]))}
             # brows and short stubble are in the skin now; strands on top would draw them twice
-            if fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
+            # (a generated skin has no hair in it: there every beard, short stubble too, grows as strands)
+            import skin_generate
+            if skin_generate.MODE == "generated":
+                pass
+            elif fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
                 fh_meta.update(detected=False, in_skin=True)
             elif fh_meta.get("detected"):
                 photo_refine.dense_beard_only(out_dir / "beard_coverage.png")
@@ -2573,9 +2577,17 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     if (out_dir / "beard_coverage.png").exists() and fh_meta.get("detected"):
         fh_meta["beard_coverage_png"] = str((out_dir / "beard_coverage.png").resolve())
     shaved = {}
-    if skin_report["mode"] == "full" and fh_meta.get("detected"):      # the skin under the beard, for another beard or none
+    dense = fh_meta.get("peak_region_coverage", 0.0) >= BEARD_STRANDS_MIN
+    if skin_report["mode"] == "full" and fh_meta.get("detected") and dense:      # the skin under the beard, for another beard or none
         import photo_beard
         shaved = photo_beard.build(out_dir)
+    if skin_report["mode"] == "full" and skin_generate.MODE == "generated":
+        try:                                                           # the projected photo is measured, the skin is generated
+            made = skin_generate.build(out_dir, fresh=True)
+            made.pop("skin_png")
+            shaved = made
+        except (cv2.error, OSError, ValueError, KeyError) as e:
+            print(f"Warning: no generated skin, the photographed one is kept ({type(e).__name__}: {e})", file=sys.stderr)
     fh_meta["skin_provenance_png"] = str((out_dir / "skin_provenance.png").resolve())
 
     tq_parses = []
@@ -2618,6 +2630,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                            and not (around and (hair_photo.get("measured") or {}).get("clipped_share", 1.0) < 0.3))
         if colour is not None:
             hair_eu, hair_pheo = melanin_from_colour(hair_analysis.fibre_colour(colour))
+            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo)
             hair_colour_measured = True
             if hair_measured is not None and around:             # seen from all sides: the colour as a map over the head
                 gain = np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0)

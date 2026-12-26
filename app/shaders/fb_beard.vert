@@ -108,7 +108,7 @@ void main() {
     vec3 Hk = normalize(uKeyDir + V);
     float th1 = dot(normalize(Ts - N * 0.05), Hk), th2 = dot(normalize(Ts + N * 0.10), Hk);
     float s1 = pow(max(0.0, 1.0 - th1 * th1), 45.0), s2 = pow(max(0.0, 1.0 - th2 * th2), 12.0);
-    vec3 spec = vec3(0.055) * s1 + sqrt(albedo) * 0.10 * s2;
+    vec3 spec = vec3(0.055) * s1 + mix(sqrt(albedo), vec3(dot(sqrt(albedo), vec3(0.333))), 0.7) * 0.075 * s2;      // gloss of dark hair is grey, not red
 
     vec3 lin = albedo * (uKeyColor * sinK * wrapK * 0.36 + uFillColor * sinF * wrapF * 0.22 + vec3(uAmbient * 0.38))
              + uKeyColor * spec * wrapK * (0.45 + 0.9 * seed)

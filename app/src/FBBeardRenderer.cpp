@@ -426,9 +426,11 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         ar = areaAt(p, q);
         if (ar.tt > 1.6f || q.z < zEar) return false;
         const float y = ar.y, a = ar.a, ax = std::abs(ar.ax), tt = ar.tt;
+        float underLip = 1.0f;          // below the lower lip the hair starts thin, not on a line
         if (a < 34.0f) {   // lips stay bare
             const float ex = ax / mw, ey = (y - 0.5f * (lipTop + lipBot)) / (0.5f * (lipTop - lipBot));
             if (ex * ex + ey * ey < 1.0f) return false;
+            if (ey < 0.0f) underLip = smooth(1.0f, 1.55f, std::sqrt(ex * ex + ey * ey));
         }
         float bare = 1.0f;
         if (earDist_) bare = smooth(0.0010f, 0.0035f, earDist_(q)) * (1.0f - smooth(1.0f, 1.12f, tt) * smooth(yEarBot + 0.004f, yEarBot - 0.004f, y));   // not behind the angle of the jaw
@@ -438,7 +440,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         const float yTop = p.jawBandMm > 0.01f ? std::min(yTopFree, ar.yJaw + p.jawBandMm * 0.001f * glm::mix(1.0f, 0.75f, std::clamp(tt, 0.0f, 1.0f))) : yTopFree;
         // the moustache reaches around the mouth corners and joins the chin beard there
         const float corner = smooth(0.016f * s, 0.027f * s, ax);
-        w[0] = p.moustache * band(y, glm::mix(lipTop - 0.0005f, yMouth - glm::mix(0.001f, 0.006f, std::clamp(p.chin, 0.0f, 1.0f)) * s, corner), yTopFree, std::min(soft, 0.0022f)) * (1.0f - smooth(0.030f * s, 0.035f * s, ax));
+        w[0] = p.moustache * band(y, glm::mix(lipTop - 0.0005f, yMouth - glm::mix(0.001f, 0.006f, std::clamp(p.chin, 0.0f, 1.0f)) * s, corner), yTopFree, std::min(soft, glm::mix(0.0022f, 0.0045f, corner))) * (1.0f - smooth(0.030f * s, 0.035f * s, ax));
         const float chinTop = p.jawBandMm > 0.01f ? std::min(yMouth + 0.002f * s, ar.yJaw + p.jawBandMm * 0.001f) : yMouth + 0.002f * s;
         // outside the mouth corners, narrowing toward the chin: a goatee is a rounded shield, not a box
         const float side1 = glm::mix(0.022f, 0.031f, smooth(yMen, yMouth - 0.004f * s, y)) * s;
@@ -446,6 +448,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
         // soul patch: full in the middle below the lip, nearly bare on both sides of it
         const float bx = (ax - 0.0145f * s) / (0.0085f * s), by = (y - (lipBot - 0.0045f * s)) / (0.0075f * s);
         w[1] *= 1.0f - 0.24f * (1.0f - smooth(0.1f, 1.0f, std::sqrt(bx * bx + by * by)));
+        w[1] *= underLip;
         w[2] = p.cheeks * band(y, ar.yJaw, yTop, soft) * glm::mix(smooth(0.0f, 0.12f, tt), smooth(side1 - soft, side1 + 0.0035f * s, ax), std::clamp(p.chin, 0.0f, 1.0f)) *
                (1.0f - smooth(0.74f, 0.86f, tt));   // takes over where the chin ends
         w[3] = p.sideburns * band(y, ar.yJaw, yTopFree, soft) * smooth(0.72f, 0.84f, tt);
@@ -655,7 +658,7 @@ void FBBeardRenderer::rebuild(const FaceMeshData& m, const glm::vec3& eyeL, cons
             r.len = lengthAt(q, wz, ar);
             r.comb = combAt(q, wz);
             if (zone == 0) {   // trimmed to the lip: the hair ends about where the lip starts
-                const float room = std::max(0.0f, q.y - lipTop) * 1.5f + 0.0015f;
+                const float room = std::max(0.0f, q.y - lipTop) * 1.5f + (pc > 0.0f ? 0.0042f : 0.0015f) * s;   // a real one hangs over the edge of the lip
                 r.len = glm::mix(std::min(r.len, room), r.len, smooth(1.0f, 2.0f, p.moustacheLength));
             }
             if (paint) r.len = std::clamp(r.len * std::pow(4.0f, paint->sample(q).y), 0.0003f, 0.08f);
@@ -1022,7 +1025,7 @@ void FBBeardRenderer::draw(const glm::mat4& model, const glm::mat4& view, const 
     //    pigment's own transmittance (display encoded), so dark hair darkens toward brown-black, never a fixed grey.
     const float pigment = smooth(0.3f, 5.0f, p.eumelanin + p.pheomelanin) * (1.0f - 0.75f * std::clamp(p.gray, 0.0f, 1.0f));
     const float photo = covW_ > 0 ? std::clamp(p.photoCoverage, 0.0f, 1.0f) : 0.0f;   // that beard's shade is in the photographed skin already
-    const float under = 2.0f * (1.0f - 0.75f * photo) * std::clamp(p.shadow, 0.0f, 1.0f) * pigment * std::clamp(p.density, 0.2f, 1.6f) *
+    const float under = 2.0f * (1.0f - (cleanSkin ? 0.22f : 0.75f) * photo) * std::clamp(p.shadow, 0.0f, 1.0f) * pigment * std::clamp(p.density, 0.2f, 1.6f) *
                         glm::mix(0.26f, 1.7f, smooth(0.5f, 11.0f, L * std::sqrt(p.widthScale)));   // optical depth over a fully covered patch
     if (under > 0.01f && !undercoat_.empty()) {
         glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);

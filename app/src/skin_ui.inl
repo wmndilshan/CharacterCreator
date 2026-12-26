@@ -326,6 +326,12 @@ static void drawSkinGenTab(CharacterCreatorContext& ctx, CharacterCreatorActions
             ImGui::SameLine(0.0f, 12.0f);
             if (ctx.enableSSS) ImGui::Checkbox("Subsurface", ctx.enableSSS);
         }
+        if (ctx.generatedSkin) {
+            trackSkin("Photo Marks",          &sg.photoMarks,         0.0f, 2.0f, 1.0f,  "%.2f");
+            bool ph = sg.photoSkin >= 0.5f;
+            if (!searching && ImGui::Checkbox("Use the photograph as skin", &ph)) { sg.photoSkin = ph ? 1.0f : 0.0f; anyCommit = true; }
+            if (!searching) ui20::tip("Use the photograph as skin", nullptr, "Off: clean generated skin with this person's tone, moles and marks. On: the photograph projected on the head");
+        }
         trackSkin("Melanin Tone Shift",       &sg.melaninShift,      -0.5f, 0.5f, 0.0f,  "%.2f");
         trackSkin("Hemoglobin Warmth",        &sg.hemoglobinWarmth,  -0.5f, 0.5f, 0.02f, "%.2f");
         trackSkin("Undertone (Olive..Gold)",  &sg.undertoneShift,    -0.5f, 0.5f, 0.0f,  "%.2f");

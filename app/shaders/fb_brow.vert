@@ -26,6 +26,7 @@ uniform float uTintMix;
 
 out vec4 vColAlpha;
 out float vCross;
+flat out float vShade;
 
 vec3 fastExpNeg3(vec3 z) {
     vec3 t = vec3(1.0) - clamp(z * 0.0625, vec3(0.0), vec3(1.0));
@@ -61,20 +62,26 @@ void main() {
 
     float wPx = (aData.w * uWidthMul * uFocalY) / max(cp.w, 1e-4);
     float wDrawPx = max(wPx, 0.90);
-    float coverage = clamp((wPx / wDrawPx) * 1.45, 0.0, 1.0);
+    float coverage = clamp((wPx / wDrawPx) * 1.25, 0.0, 1.0);
 
     cp.xy += nrm * aData.x * (0.5 * wDrawPx) * (2.0 / uViewport) * cp.w;
     gl_Position = cp;
 
     float u = aData.y;
-    float seed = aData.z;
-    float rootEnv = mix(0.28, 1.0, smoothstep(0.0, 0.28, u));
-    float tipFade = 1.0 - 0.85 * smoothstep(0.35, 1.0, u);
-    float aOut = clamp(coverage * 0.82 * rootEnv * tipFade, 0.0, 0.66);
+    // Seeds from 2 up mark the soft shade between the hairs. No branch here: Mesa's compiler for the HD 2000 loses the
+    // hairs' alpha when it is written inside an if.
+    float shade = step(1.5, aData.z);
+    float seed = aData.z - 2.0 * shade;
+    float rootEnv = mix(0.45, 1.0, smoothstep(0.0, 0.16, u));       // the root is under the skin's surface: it fades in
+    float tipFade = 1.0 - 0.80 * smoothstep(0.62, 1.0, u);
+    float hairA = clamp(coverage * 0.95 * rootEnv * tipFade, 0.0, 0.93);
+    float shadeA = 0.115 * smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.55, 1.0, u)) * min(1.0, wPx * 0.5);
+    float aOut = mix(hairA, shadeA, shade);
     vCross = aData.x;
+    vShade = shade;
 
     vec3 V = normalize(uCamPos - P);
-    vec3 albedo = mix(fastExpNeg3(uSigma * (1.15 + 0.30 * seed)), uTintColor, uTintMix);
+    vec3 albedo = mix(fastExpNeg3(uSigma * (1.95 + 0.50 * seed)), uTintColor, uTintMix);
 
     float tk = dot(T, uKeyDir), tf = dot(T, uFillDir);
     float sinK = sqrt(max(0.0, 1.0 - tk * tk));
