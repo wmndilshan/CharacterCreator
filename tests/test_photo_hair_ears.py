@@ -200,5 +200,6 @@ def test_loose_strands_before_the_ear_are_no_sideburn():
     got = np.frombuffer(base64.b64decode(p.without_sideburns(text)[6:]), np.uint8)[12:].reshape(8, p.EL, p.AZ)
     at = lambda el, az: int(got[0, round((el + 90) / p.STEP), round((az + 180) / p.STEP) % p.AZ])    # noqa: E731
     assert at(-30, 64) < 128 and at(-30, -64) < 128                      # the cheek before both ears
-    assert at(0, 64) == at(-30, 120) == at(-30, 180) == at(20, 0) == 150  # temple, behind the ear, nape, forehead
+    assert at(8, 64) == at(-30, 120) == at(-30, 180) == at(20, 0) == 150  # temple, behind the ear, nape, forehead
+    assert at(-6, 52) < 128 and at(-6, 84) == 150                        # the edge falls towards the ear, no tuft at its front corner
     assert (got[1:] == 150).all() and p.without_sideburns("") == ""

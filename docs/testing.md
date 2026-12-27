@@ -45,6 +45,7 @@ The allowlist:
 - `test_identity_prior`
 - `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
 - `test_skin_generate` (round spots are copied as marks, creases, shade and covered skin are not; tone stays human under coloured light; brows are followed with their hair direction; the photo's light is divided out of the regional colour, creases become relief; a smile leaves no folds on the resting face; glossy black hair is black; a stated skin colour is used; a mole opposite a shadow is kept, pimples stand up, small spots stay faint; a dark iris has no coloured rings)
+- `test_ear_surface` (smoothing the ears of photo heads removes jagged edges, keeps their size and moves nothing else; skin patterns keep their proportions where the texture layout is stretched)
 - `test_profile_refine` (a side photo whose face parse loses the nose is parsed again on crops; nothing better changes nothing)
 - `test_photo_beard` (the shaved skin: a painted beard is replaced by skin tone while lips, nose and upper face stay; a beardless skin is left alone; an unseen patch under the chin is continued)
 - `test_photo_expression`

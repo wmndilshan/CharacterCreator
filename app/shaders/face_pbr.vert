@@ -6,6 +6,8 @@ layout(location = 2) in vec2 aTexCoord;
 layout(location = 3) in float aSubunitId;
 layout(location = 4) in float aResearch;
 layout(location = 5) in float aAO;
+layout(location = 6) in vec4 aRest;        // head at rest, metres; w: ear thinness (-1: not measured)
+layout(location = 7) in vec3 aRestNormal;
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -19,6 +21,8 @@ out float vSubunitId;
 out float vViewDepth;
 out float vResearch;
 out float vAO;
+out vec4 vRest;
+out vec3 vRestN;
 
 void main() {
     vec4 worldPos = uModel * vec4(aPos, 1.0);
@@ -28,6 +32,8 @@ void main() {
     vSubunitId = aSubunitId;
     vResearch = aResearch;
     vAO = aAO;
+    vRest = aRest;
+    vRestN = aRestNormal;
 
     vec4 viewPos = uView * worldPos;
     vViewDepth = -viewPos.z;

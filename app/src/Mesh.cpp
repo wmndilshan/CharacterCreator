@@ -54,6 +54,7 @@ GPUMesh::~GPUMesh() {
     if (ebo_ != 0) glDeleteBuffers(1, &ebo_);
     if (backEbo_ != 0) glDeleteBuffers(1, &backEbo_);
     if (vbo_ != 0) glDeleteBuffers(1, &vbo_);
+    if (restVbo_ != 0) glDeleteBuffers(1, &restVbo_);
     if (vao_ != 0) glDeleteVertexArrays(1, &vao_);
 }
 
@@ -109,6 +110,7 @@ bool GPUMesh::upload(const FaceMeshData& data) {
     glEnableVertexAttribArray(5);
     glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(RenderVertex),
                           reinterpret_cast<const void*>(offsetof(RenderVertex, ao)));
+    uploadRest(data);
 
     glBindVertexArray(0);
 
@@ -131,6 +133,47 @@ bool GPUMesh::upload(const FaceMeshData& data) {
     indexCount_ = static_cast<uint32_t>(data.gpuIndices.size());
     vertexCount_ = static_cast<uint32_t>(data.gpuVertices.size());
     return true;
+}
+
+void GPUMesh::uploadRest(const FaceMeshData& data) {
+    const auto& P = data.restPositions;
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull; };
+    const size_t sizes[3] = {P.size(), data.gpuVertices.size(), data.vertexThin.size()};
+    mix(sizes, sizeof(sizes));
+    for (size_t i = 0; i < P.size(); i += 5) mix(&P[i], sizeof(glm::vec3));
+    for (size_t i = 0; i < data.vertexThin.size(); i += 5) mix(&data.vertexThin[i], sizeof(float));
+    const GLsizei stride = 7 * sizeof(float);
+    if (restVbo_ == 0) glGenBuffers(1, &restVbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, restVbo_);
+    if (h != restHash_) {
+        std::vector<glm::vec3> nrm(P.size(), glm::vec3(0.0f));
+        for (const auto& f : data.sourceFaces) {
+            const size_t a = size_t(f.corners[0].vIdx), b = size_t(f.corners[1].vIdx), c = size_t(f.corners[2].vIdx);
+            if (a >= P.size() || b >= P.size() || c >= P.size()) continue;
+            const glm::vec3 n = glm::cross(P[b] - P[a], P[c] - P[a]);
+            nrm[a] += n; nrm[b] += n; nrm[c] += n;
+        }
+        std::vector<float> buf(data.gpuVertices.size() * 7, 0.0f);
+        for (size_t i = 0; i < data.gpuVertices.size(); ++i) {
+            const size_t v = (i < data.gpuToSourceVertex.size()) ? data.gpuToSourceVertex[i] : P.size();
+            float* o = &buf[i * 7];
+            o[3] = -1.0f; o[6] = 1.0f;
+            if (v >= P.size()) continue;
+            const float l = glm::length(nrm[v]);
+            const glm::vec3 n = (l > 1e-12f) ? nrm[v] / l : glm::vec3(0.0f, 0.0f, 1.0f);
+            o[0] = P[v].x; o[1] = P[v].y; o[2] = P[v].z;
+            if (v < data.vertexThin.size()) o[3] = data.vertexThin[v];
+            o[4] = n.x; o[5] = n.y; o[6] = n.z;
+        }
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(buf.size() * sizeof(float)), buf.data(), GL_STATIC_DRAW);
+        restHash_ = h;
+    }
+    // layout(location = 6): vec4 aRest, layout(location = 7): vec3 aRestNormal
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, nullptr);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(4 * sizeof(float)));
 }
 
 void GPUMesh::updateDynamicVertices(const FaceMeshData& data) {

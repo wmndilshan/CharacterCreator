@@ -2479,6 +2479,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                    np.r_[masks["left_eyeball"], masks["right_eyeball"]])
     V_obj = settle.place(V_obj, V_obj[:5023])
     V_obj_posed = settle.place(V_obj_posed, V_obj_posed[:5023])
+    if (ears_report or {}).get("accepted"):
+        import ear_surface
+        head = ear_surface.read_skin(NEUTRAL_OBJ)
+        auricles = ear_surface.ear_points(V_obj, head[1], head[2], head[3])
+        V_obj, V_obj_posed = (ear_surface.smooth(q, head[2], auricles) for q in (V_obj, V_obj_posed))
 
     # Measure post-RBF landmark RMS including the independent silhouette correction
     L_warped = L_p_5023 + (K_ll @ W_rbf)
@@ -2712,6 +2717,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "photo_skin": skin_report,
         "eyelid_opening": lids_report,
         "photo_ears": ears_report,
+        "ears_smoothed": bool((ears_report or {}).get("accepted")),
         "photos_around": around_report,
         "brows_in_skin": skin_report["mode"] == "full",
         "face_outline": outline_report,

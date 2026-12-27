@@ -2644,9 +2644,11 @@ int main(int argc, char** argv) {
     // Baked geometric AO for the loaded head (same OBJ as the hair head model, identical vertex order)
     auto applyBakedAO = [&](bool upload) {
         meshData.vertexAO.clear();
+        meshData.vertexThin.clear();
         if (gFBH && gFBH->head().bvh.V.size() == meshData.restPositions.size() && !std::getenv("FBH_NO_BAKED_AO")) {
             fs::create_directories(finalRoot / "cache");
             meshData.vertexAO = gFBH->head().computeVertexAO((finalRoot / "cache").string());
+            meshData.vertexThin = gFBH->head().computeEarThinness();
         }
         meshData.recomputeNormalsAndSyncGPUVertices();
         if (upload) gpuMesh.upload(meshData);

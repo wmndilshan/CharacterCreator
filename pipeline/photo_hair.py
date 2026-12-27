@@ -640,7 +640,9 @@ def without_sideburns(text):
     m = raw[12:12 + EL * AZ].reshape(EL, AZ)                              # channel 0: mm / 0.5 inside the hairline, + 128
     el, az = np.meshgrid(STEP * np.arange(EL) - 90.0, STEP * np.arange(AZ) - 180.0, indexing="ij")
     side = np.abs(az)                                                     # 0 the face, 90 an ear
-    cut = smoothstep(38, 46, side) * (1 - smoothstep(86, 94, side)) * (1 - smoothstep(-20, -12, el))
+    # the edge runs down from the temple to the top of the ear; a level one left a loose tuft standing at its front corner
+    edge = -12.0 + 0.7 * np.clip(84.0 - side, 0, 30)
+    cut = smoothstep(38, 46, side) * (1 - smoothstep(86, 94, side)) * (1 - smoothstep(edge - 8, edge, el))
     m[:] = np.clip(np.round(m - 100.0 * cut), 0, 255).astype(np.uint8)    # 50 mm outside where it is cut
     return text[:6] + base64.b64encode(raw.tobytes()).decode()
 

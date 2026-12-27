@@ -499,7 +499,7 @@ public:
     std::vector<float> computeVertexAO(const std::string& cacheDir) const {
         std::vector<float> ao(bvh.V.size(), 1.0f);
         char name[64];
-        std::snprintf(name, sizeof(name), "/ao_%016llx_v1.bin", (unsigned long long)meshHash);
+        std::snprintf(name, sizeof(name), "/ao_%016llx_v2.bin", (unsigned long long)meshHash);
         std::string path = cacheDir + name;
         if (FILE* f = std::fopen(path.c_str(), "rb")) {
             size_t n = std::fread(ao.data(), sizeof(float), ao.size(), f);
@@ -509,12 +509,16 @@ public:
         }
         std::vector<uint8_t> onSkin(bvh.V.size(), 0);
         for (const auto& t : bvh.tris) onSkin[size_t(t.i0)] = onSkin[size_t(t.i1)] = onSkin[size_t(t.i2)] = 1;
-        const int R = 32;
-        std::vector<glm::vec3> dirs(R); // cosine-weighted hemisphere about +z (Fibonacci spiral)
-        for (int k = 0; k < R; ++k) {
-            float r = std::sqrt((float(k) + 0.5f) / float(R)), ph = float(k) * 2.39996323f;
-            dirs[k] = glm::vec3(r * std::cos(ph), r * std::sin(ph), std::sqrt(std::max(0.0f, 1.0f - r * r)));
-        }
+        // cosine-weighted hemisphere about +z (Fibonacci spiral); the ear is a deep bowl with fine folds: more and longer rays there
+        auto hemisphere = [](int R) {
+            std::vector<glm::vec3> d(R);
+            for (int k = 0; k < R; ++k) {
+                float r = std::sqrt((float(k) + 0.5f) / float(R)), ph = float(k) * 2.39996323f;
+                d[size_t(k)] = glm::vec3(r * std::cos(ph), r * std::sin(ph), std::sqrt(std::max(0.0f, 1.0f - r * r)));
+            }
+            return d;
+        };
+        const std::vector<glm::vec3> skinDirs = hemisphere(32), earDirs = hemisphere(96);
         #pragma omp parallel for schedule(dynamic, 256)
         for (int i = 0; i < int(bvh.V.size()); ++i) {
             if (!onSkin[size_t(i)]) continue;
@@ -524,6 +528,10 @@ public:
             glm::vec3 t = glm::normalize(std::abs(n.x) < 0.9f ? glm::cross(n, glm::vec3(1, 0, 0)) : glm::cross(n, glm::vec3(0, 1, 0)));
             glm::vec3 b = glm::cross(n, t);
             glm::vec3 o = toGlm(bvh.V[size_t(i)]) + n * 0.0003f;
+            const bool ear = earMaskDist(o, true) < 0.004f;
+            const auto& dirs = ear ? earDirs : skinDirs;
+            const int R = int(dirs.size());
+            const float reach = ear ? 0.024f : 0.012f;
             float rot = float(i) * 0.618034f * 6.2831853f; // per-vertex rotation decorrelates the pattern
             float cr = std::cos(rot), sr = std::sin(rot);
             int hit = 0;
@@ -531,12 +539,43 @@ public:
                 glm::vec3 dl(dirs[k].x * cr - dirs[k].y * sr, dirs[k].x * sr + dirs[k].y * cr, dirs[k].z);
                 glm::vec3 d = t * dl.x + b * dl.y + n * dl.z;
                 v5h7::Vec3 nrm; double th = 0.0;
-                if (bvh.segmentCrosses(toV(o), toV(o + d * 0.012f), th, nrm, 1e-6)) hit++;
+                if (bvh.segmentCrosses(toV(o), toV(o + d * reach), th, nrm, 1e-6)) hit++;
             }
             ao[size_t(i)] = 1.0f - float(hit) / float(R);
         }
         if (FILE* f = std::fopen(path.c_str(), "wb")) { std::fwrite(ao.data(), sizeof(float), ao.size(), f); std::fclose(f); }
         return ao;
+    }
+
+    // How thin the auricle is at each vertex: 1 where light passes (rim, lobe: up to ~3 mm), 0 where flesh and skull lie behind.
+    // Smoothed over the surface, zero outside the ear.
+    std::vector<float> computeEarThinness() const {
+        std::vector<float> thin(bvh.V.size(), 0.0f);
+        std::vector<uint8_t> ear(bvh.V.size(), 0);
+        for (const auto& t : bvh.tris)
+            for (size_t i : {size_t(t.i0), size_t(t.i1), size_t(t.i2)}) ear[i] = earMaskDist(toGlm(bvh.V[i])) < 0.002f;
+        #pragma omp parallel for schedule(dynamic, 256)
+        for (int i = 0; i < int(bvh.V.size()); ++i) {
+            if (!ear[size_t(i)]) continue;
+            const glm::vec3 n = toGlm(bvh.vnorm[size_t(i)]);
+            if (glm::length(n) < 0.5f) continue;
+            const glm::vec3 d = -glm::normalize(n), o = toGlm(bvh.V[size_t(i)]) + d * 0.0003f;
+            v5h7::Vec3 nrm; double th = 1.0;
+            const float mm = bvh.segmentCrosses(toV(o), toV(o + d * 0.012f), th, nrm, 1e-6) ? float(th) * 12.0f : 12.0f;
+            thin[size_t(i)] = 1.0f - glm::smoothstep(2.5f, 8.0f, mm);
+        }
+        std::vector<float> sum(thin.size()), cnt(thin.size());
+        for (int pass = 0; pass < 4; ++pass) {
+            std::fill(sum.begin(), sum.end(), 0.0f); std::fill(cnt.begin(), cnt.end(), 0.0f);
+            for (const auto& t : bvh.tris) {
+                const size_t v[3] = {size_t(t.i0), size_t(t.i1), size_t(t.i2)};
+                if (!(ear[v[0]] || ear[v[1]] || ear[v[2]])) continue;
+                const float s = thin[v[0]] + thin[v[1]] + thin[v[2]];
+                for (size_t i : v) { sum[i] += s; cnt[i] += 3.0f; }
+            }
+            for (size_t i = 0; i < thin.size(); ++i) if (cnt[i] > 0.0f) thin[i] = sum[i] / cnt[i];
+        }
+        return thin;
     }
 
     // Moves p in (y,z) out of the auricle silhouette along the distance gradient until it is pad outside.

@@ -7,6 +7,8 @@ in float vSubunitId;
 in float vViewDepth;
 in float vResearch;
 in float vAO;
+in vec4 vRest;    // position on the head at rest (m); w: ear thinness, -1 when not measured
+in vec3 vRestN;
 uniform int uBakedAO; // 1 = per-vertex geometric AO replaces the world-space ear / ala / nostril boxes
 
 out vec4 FragColor;
@@ -236,6 +238,25 @@ vec3 perturbNormalFromPoreMap(vec3 N, vec3 pos, vec2 uv, vec3 mapN, float streng
     return nOut;
 }
 
+// Skin relief laid out in millimetres of the resting head, seen from its three sides. In texture coordinates the same pores came
+// out stretched wherever the layout is (side of the face, ears), like cracked leather. rgb: slope along the axes, a: cavity
+float gReliefLen = 1.0;   // how much of the relief the mip level averaged away
+vec4 skinRelief(vec3 p, vec3 w) {
+    vec4 x = texture(uPoreNormalTex, p.zy), y = texture(uPoreNormalTex, p.xz + 0.31), z = texture(uPoreNormalTex, p.xy + 0.67);
+    vec2 sx = x.xy * 2.0 - 1.0, sy = y.xy * 2.0 - 1.0, sz = z.xy * 2.0 - 1.0;
+    gReliefLen = dot(w, vec3(length(x.xyz * 2.0 - 1.0), length(y.xyz * 2.0 - 1.0), length(z.xyz * 2.0 - 1.0)));
+    return vec4(w.x * vec3(0.0, sx.y, sx.x) + w.y * vec3(sy.x, 0.0, sy.y) + w.z * vec3(sz.xy, 0.0), dot(w, vec3(x.a, y.a, z.a)));
+}
+// tilt N by a slope given in the axes of the resting head: works in any pose, since only its change across the screen is used
+vec3 tiltByRestSlope(vec3 N, vec3 slope) {
+    vec3 dpx = dFdx(vWorldPos) * 1000.0, dpy = dFdy(vWorldPos) * 1000.0;
+    float hx = dot(slope, dFdx(vRest.xyz)) * 1000.0, hy = dot(slope, dFdy(vRest.xyz)) * 1000.0;
+    vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+    float det = dot(dpx, r1);
+    vec3 n = normalize(abs(det) * N + sign(det) * (hx * r1 + hy * r2));
+    return (abs(det) < 1e-9 || any(isnan(n)) || dot(n, N) < 0.30) ? N : n;
+}
+
 vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thicknessMask, vec3 transTint) {
     if (thicknessMask <= 1e-4) return vec3(0.0);
     vec3 H = normalize(L + N * 0.45);
@@ -251,7 +272,7 @@ vec3 evalThinTransmission(vec3 L, vec3 lightCol, vec3 N, vec3 V, float thickness
 // harmonised to. A fixed pale pink made the ears of every tan or dark skinned head look like another person's.
 vec3 cheekChroma() {
     vec3 c = textureLod(uAlbedoTex, vec2(0.36, 0.49), 6.0).rgb + textureLod(uAlbedoTex, vec2(0.64, 0.49), 6.0).rgb;
-    return c / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-3) * vec3(1.03, 0.99, 0.97);
+    return c / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
 }
 float earMaskUV(vec2 uv) {
     const float f = 0.012;
@@ -430,9 +451,12 @@ void main() {
                 albedo = mix(albedo, mix(albedo * 0.45 + uLipColor.rgb * 0.55, uLipColor.rgb, 0.45), lipM * clamp(uLipColor.w, 0.0, 1.0));
                 float eM = (abs(vWorldPos.x - uHeadCenter.x) > 0.058) ? earMaskUV(vTexCoord) : 0.0;
                 if (eM > 0.02) {
-                    float el = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-                    vec3 ne = mix(albedo, vec3(el) * cheekChroma(), clamp(uEarCtrl.x * 2.0, 0.0, 1.0));
-                    ne *= vec3(1.0 + 0.20 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
+                    // the ear's average colour becomes the cheeks', its own unevenness stays
+                    vec3 own = textureLod(uAlbedoTex, vTexCoord, 5.0).rgb;
+                    own /= max(dot(own, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+                    vec3 ne = albedo * mix(vec3(1.0), cheekChroma() / max(own, vec3(1e-2)), clamp(uEarCtrl.x * 2.0, 0.0, 1.0));
+                    float red = uEarCtrl.y * 1.5 * (vRest.w < 0.0 ? 1.0 : vRest.w);      // blood shows where the ear is thin
+                    ne *= vec3(1.0 + 0.20 * red, 1.0 - 0.30 * red, 1.0 - 0.36 * red);
                     albedo = mix(albedo, ne, eM);
                 }
                 albedo = clamp(albedo, vec3(0.0), vec3(1.5));
@@ -497,7 +521,7 @@ void main() {
                 gOilMix = mix(0.04 + 0.26 * oil, 0.30, lipMask);
                 gOilRough = mix(0.74, 0.62, oil);
                 roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
-                specScale = mix(uSkinDetail.z * 0.68, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+                specScale = mix(uSkinDetail.z * 0.76, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
             } else {
                 specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
             }
@@ -529,7 +553,9 @@ void main() {
                                      * smoothstep(0.052, 0.060, vWorldPos.z)
                                      * clamp((-N.y - 0.25) / 0.55, 0.0, 1.0);
                 float nostrilAO = 1.0 - ((uSkinMode == 2) ? 0.38 : 0.52) * nostrilOpening;
-                thinTransMask = max(earMask * mix(0.22, 0.56, pinnaOuter), alaTipMask * 0.38) * sssMul;
+                float earThin = (vRest.w < 0.0) ? earMask * mix(0.22, 0.56, pinnaOuter) : 0.50 * vRest.w;
+                if (uStudioHD != 0) earThin *= uEarCtrl.z;
+                thinTransMask = max(earThin, alaTipMask * 0.38) * sssMul;
                 // baked geometric occlusion (concha, scapha, helix fold, alar crease, nostril rim, lid crease) from the
                 // head's own geometry; the fixed world-space boxes were tuned for one head and one pose
                 // Subtle inner oral pouch mucosal darkening on recessed inner-mouth wall behind lips
@@ -691,13 +717,25 @@ void main() {
         // Apply seamless pore detail normal across external facial/nasal skin AND 3D-scaled pore detail on Material_EarSkin!
         if (uRenderMode != 10 && uHasPoreNormal == 1 && uPoreStrength > 1e-3 && uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) {
             if (uMaterialId == 1) {
-                vec2 poreUV = vTexCoord * (uStudioHD != 0 ? uSkinDetail.y : 14.0);
-                vec4 mapSample = texture(uPoreNormalTex, poreUV);
-                vec3 mapN = mapSample.xyz * 2.0 - 1.0;
+                vec2 poreUV = vTexCoord * 14.0;
+                vec4 mapSample;
+                vec3 mapN;
                 // the grain between pores and folds, about a millimetre: all that is left of the relief at arm's length
                 // three times as large it is also the open pores one sees in a face, 0.3-0.5 mm wide and a good millimetre apart
-                vec4 wide = (uStudioHD != 0) ? texture(uPoreNormalTex, vTexCoord.yx * uSkinDetail.y * 0.31 + 0.37) : vec4(0.5, 0.5, 1.0, 1.0);
-                if (uStudioHD != 0) mapN.xy += 1.25 * (wide.xy * 2.0 - 1.0);
+                vec4 wide = vec4(0.0, 0.0, 0.0, 1.0);
+                float reliefLen = 1.0;
+                if (uStudioHD != 0) {
+                    vec3 w = pow(abs(vRestN) + 1e-4, vec3(6.0));
+                    w /= w.x + w.y + w.z;
+                    vec3 q = vRest.xyz * (uSkinDetail.y / 0.369);      // the texture layout spans 369 mm of face
+                    wide = skinRelief(q * 0.31 + 0.37, w);
+                    mapSample = skinRelief(q, w);
+                    reliefLen = gReliefLen;
+                    mapN = mapSample.xyz + 1.25 * wide.xyz;
+                } else {
+                    mapSample = texture(uPoreNormalTex, poreUV);
+                    mapN = mapSample.xyz * 2.0 - 1.0;
+                }
                 float sillFade = 1.0 - 0.80 * smoothstep(-0.010, -0.017, vWorldPos.y)
                                             * (1.0 - smoothstep(0.012, 0.018, abs(vWorldPos.x)))
                                             * smoothstep(0.050, 0.058, vWorldPos.z);
@@ -707,14 +745,15 @@ void main() {
                     vec2 ck = (vec2(abs(vTexCoord.x - 0.4985), vTexCoord.y) - vec2(0.100, 0.520)) / vec2(0.080, 0.065);
                     regionScale *= 0.75 + 0.75 * max(noseMask, 1.0 - smoothstep(0.35, 1.2, length(ck)));
                 }
-                N = perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
+                regionScale *= mix(1.0, 0.85, earMask);
+                N = (uStudioHD != 0) ? tiltByRestSlope(N, mapN * (pEff * regionScale)) : perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
                 if (uStudioHD != 0) {
                     ao *= mix(0.45, 1.0, mapSample.a);
                     float pit = (1.0 - wide.a) * clamp(uSkinDetail.x * 2.4, 0.0, 2.0) * regionScale;
                     albedo *= exp(-pit * vec3(0.55, 0.85, 1.0));          // what sits in a pore is darker and browner than the skin
                     gSpecAO = mix(1.0, smoothstep(0.55, 1.0, mapSample.a), 0.75 * clamp(pEff * 1.6, 0.0, 1.0));
                     // seen from afar the pores average out of the normal map; what they did to the highlight stays, as roughness
-                    float len = clamp(length(mapN), 0.70, 1.0);
+                    float len = clamp(reliefLen, 0.70, 1.0);
                     roughness = clamp(sqrt(roughness * roughness + (1.0 - len) * 0.55 * pEff * regionScale), 0.12, 0.90);
                 }
             } else {
@@ -826,7 +865,10 @@ void main() {
     float hemi = 0.5 * N.y + 0.5;
     vec3 occ = vec3(ao);
     if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) occ = ccSkinOcclusion(ao, albedo);
-    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
+    vec3 sky = vec3(0.32, 0.34, 0.38), ground = vec3(0.18, 0.16, 0.16);
+    // skin in shade is lit by the skin and hair around it as much as by the room: warm, not grey
+    if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) { sky = vec3(0.35, 0.335, 0.325); ground = vec3(0.20, 0.16, 0.14); }
+    vec3 ambient = mix(ground, sky, hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
     if (uRenderMode == 6) {
         ambient = vec3(0.18) * albedo * uAmbientStrength;
     }

@@ -1297,7 +1297,7 @@
                     } else if (op.rfind("body.", 0) == 0 || op == "accessory.wear" || op == "cloth.dynamics") {
                         if (!ctx.body || !ctx.body->ready()) { bad("UNAVAILABLE", "body not available"); return; }
                         fb::BodySystem& b = *ctx.body;
-                        if (op != "body.enable" && !b.enabled) b.enabled = true;
+                        if (op != "body.enable" && op != "accessory.wear" && !b.enabled) b.enabled = true;   // earrings and glasses need no body
                         if (op == "body.enable") b.enabled = v.value("on", true);
                         else if (op == "body.preset") {
                             const int i = apply19::indexOf(fb::BodySystem::bodyPresetNames(), v.value("name", std::string()));
@@ -1713,8 +1713,12 @@
                         } else if (op == "accessory.wear") {
                             const std::string n = apply19::lc(v.value("name", std::string()));
                             bool found = false;
-                            for (auto& g : b.garments()) if (g.procedural && apply19::lc(g.name) == n) { g.visible = v.value("on", true); found = true; }
-                            for (auto& h : b.headAccessories()) if (apply19::lc(h.name) == n) { h.visible = v.value("on", true); found = true; }
+                            for (auto& g : b.garments()) if (g.procedural && apply19::lc(g.name) == n) { g.visible = v.value("on", true); b.enabled = b.enabled || g.visible; found = true; }
+                            for (auto& h : b.headAccessories()) if (apply19::lc(h.name) == n) {
+                                h.visible = v.value("on", true); found = true;
+                                if (v.contains("color") && v["color"].is_array() && v["color"].size() == 3 && v["color"][0].is_number() && v["color"][1].is_number() && v["color"][2].is_number())
+                                    h.color = glm::clamp(glm::vec3(v["color"][0].get<float>(), v["color"][1].get<float>(), v["color"][2].get<float>()), 0.0f, 1.0f);
+                            }
                             if (!found) { bad("UNKNOWN_ACCESSORY", "unknown accessory (cmd.catalog body.accessories)"); return; }
                             b.markGarmentsDirty();
                         } else if (op == "cloth.dynamics") {

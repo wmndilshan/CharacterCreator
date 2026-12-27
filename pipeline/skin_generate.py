@@ -145,6 +145,37 @@ def value_noise(size, cell, seed):
 
 
 
+class Surface:
+    """patterns laid on the head from its three sides, in millimetres. Drawn straight into the texture they came out as streaks
+    where the layout is stretched: on the ears and the sides of the face"""
+
+    def __init__(self, mesh, size=SIZE):
+        from scipy.interpolate import LinearNDInterpolator
+        v, vt, fv, ft = mesh
+        fn = np.cross(v[fv[:, 1]] - v[fv[:, 0]], v[fv[:, 2]] - v[fv[:, 0]])
+        n = np.zeros_like(v)
+        for k in range(3):
+            np.add.at(n, fv[:, k], fn)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        at = np.full(len(vt), -1)
+        at[ft.ravel()] = fv.ravel()
+        used = np.flatnonzero(at >= 0)
+        c = (np.arange(size // 4, dtype=np.float32) + 0.5) / (size // 4)
+        u, w = np.meshgrid(c, 1 - c)
+        q = LinearNDInterpolator(vt[used], np.concatenate([(v - v[fv.ravel()].mean(0)) * 1000.0 / MM_TEXEL, n], 1)[at[used]].astype(np.float32), fill_value=0.0)(u, w)
+        q = cv2.resize(q.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)
+        side = np.abs(q[..., 3:]) ** 5 + 1e-6
+        side /= side.sum(-1, keepdims=True)
+        self.side = [side[..., k] for k in range(3)]
+        self.even = 1 / np.sqrt((side ** 2).sum(-1))                  # mixing independent patterns would flatten them
+        p = q[..., :3] + size / 2
+        self.maps = [(p[..., a], p[..., b]) for a, b in ((2, 1), (0, 2), (0, 1))]
+
+    def lay(self, field, signed=True):
+        out = sum(w * cv2.remap(field, a, b, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101) for w, (a, b) in zip(self.side, self.maps))
+        return out * self.even if signed else out
+
+
 def ellipse(x, y, cx, cy, rx, ry, soft=0.45):
     d = np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)
     return 1 - smooth(1 - soft, 1 + soft, d)
@@ -304,9 +335,10 @@ def marks_relief(marks, lin):
     return h
 
 
-def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None, uneven=(1.5, 1.7)):
+def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None, uneven=(1.5, 1.7), surface=None):
     """the skin without marks, linear, SIZE x SIZE x 3; tone and lip: linear colours, cheek and nose: redness; regional: the
-    person's own slow colour changes (skin_measure.regional), which take the place of most of the typical ones; uneven: unevenness()"""
+    person's own slow colour changes (skin_measure.regional), which take the place of most of the typical ones; uneven: unevenness(); surface: Surface of the head, or None
+    for patterns laid in the texture itself"""
     y, x = (np.mgrid[0:SIZE, 0:SIZE].astype(np.float32) + 0.5) / SIZE
     d = np.abs(x - CENTRE)
     blood = cheek * ellipse(d, y, 0.140, 0.480, 0.085, 0.075, 0.9)
@@ -321,12 +353,13 @@ def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None, uneven=(1.
     if regional is not None:
         blood *= 0.45; melanin *= 0.35
     # uneven the way skin is: broad fields, patches, and fine grain, each with its own pattern for the two pigments
-    n = lambda cell, k: value_noise(SIZE, cell, seed * 101 + k)    # noqa: E731
+    lay = surface.lay if surface is not None else (lambda f, signed=True: f)
+    n = lambda cell, k: lay(value_noise(SIZE, cell, seed * 101 + k))    # noqa: E731
     fine, patch = uneven
-    blood += 0.014 * n(260, 1) + 0.016 * n(95, 2) + patch * 0.013 * n(38, 3) + fine * 0.013 * n(15, 4)
+    blood += 0.010 * n(260, 1) + 0.012 * n(95, 2) + patch * 0.011 * n(38, 3) + fine * 0.013 * n(15, 4)
     melanin += 0.010 * n(300, 5) + 0.011 * n(110, 6) + patch * 0.010 * n(30, 7) + fine * (0.015 * n(10, 8) + 0.017 * n(4.2, 9))
     # blood shows through in separate small patches rather than as an even veil
-    blood += 0.017 * patch * (np.maximum(n(48, 10) - 0.7, 0) - 0.14) * (0.4 + np.clip(ellipse(d, y, 0.140, 0.500, 0.110, 0.100, 0.9), 0, 1))
+    blood += 0.013 * patch * (np.maximum(n(48, 10) - 0.7, 0) - 0.14) * (0.4 + np.clip(ellipse(d, y, 0.140, 0.500, 0.110, 0.100, 0.9), 0, 1))
     # pores: small dark dots, larger and denser on nose and inner cheeks; absent on lids and lips
     rng = np.random.default_rng(seed)
     zone = np.clip(ellipse(d, y, 0.0, 0.420, 0.062, 0.080, 0.5) + 0.8 * ellipse(d, y, 0.105, 0.480, 0.075, 0.060, 0.8)
@@ -338,7 +371,7 @@ def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None, uneven=(1.
     px = np.clip(((jx + rng.uniform(0.05, 0.95, jx.shape)) * cell).astype(int), 0, SIZE - 1)
     py = np.clip(((jy + rng.uniform(0.05, 0.95, jx.shape)) * cell).astype(int), 0, SIZE - 1)
     dots[py, px] = rng.uniform(0.2, 1.0, jx.shape) ** 2
-    pore = (blur(dots, 0.9) * 5.5 + blur(dots * (rng.random(dots.shape) < 0.25), 1.5) * 9.0) * zone * (1 - 0.8 * lids)
+    pore = lay(blur(dots, 0.9) * 5.5 + blur(dots * (rng.random(dots.shape) < 0.25), 1.5) * 9.0, False) * zone * (1 - 0.8 * lids)
     melanin += 0.110 * fine * (pore - float(pore.mean()))
     blood += 0.020 * pore
     out = np.empty((SIZE, SIZE, 3), np.float32)
@@ -425,7 +458,7 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True):
     mesh = read_skin(d / "head.obj")
     off = regional(lin, uv_normals(mesh, W), bare, seen_tone)
     uneven = unevenness(lin, plain * (donors > 0))
-    skin = generate(tone, lip, cheek, nose, regional=off, uneven=uneven)
+    skin = generate(tone, lip, cheek, nose, regional=off, uneven=uneven, surface=Surface(mesh))
     rest = resting_folds(psi)
     # marks: on the forehead, cheeks, nose and temples; the underside of the nose shows the edge of what the photo saw
     ok = cv2.erode((plain * (y < 0.72) * (y > 0.12) * (np.abs(x - CENTRE) < 0.27) * (1 - ellipse(x, y, CENTRE, 0.496, 0.07, 0.04, 0.1))).astype(np.float32), np.ones((5, 5), np.uint8))
