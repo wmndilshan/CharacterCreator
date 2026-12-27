@@ -168,7 +168,7 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
         // physical skin: pre-integrated diffusion replaces the wrap term and the terminator tint
         // red travels millimetres and leaves the skin smooth, blue hardly any and shows every pore
         vec3 sharp = ccSkinDiffuse(rawNdotL, gSkinCurvMm), soft = ccSkinDiffuse(dot(gSoftN, L), gSkinCurvMm);
-        diffuse = kD * (albedo / PI) * mix(sharp, soft, vec3(0.90, 0.60, 0.40));
+        diffuse = kD * (albedo / PI) * mix(sharp, soft, vec3(0.72, 0.42, 0.28));
         scatterTint = vec3(0.0);
     }
     return ((diffuse + scatterTint) * gLightShadowRGB + specular * gLightShadowSpec) * lightColor;
@@ -494,10 +494,10 @@ void main() {
                 float oil = clamp((0.30 + uSkinGradeB.w) * (0.35 + 1.15 * oilZone) * (1.0 + 0.45 * slow), 0.0, 1.0) * (1.0 - 0.8 * neckMask);
                 // the sharp edge of the brow ridge would collect the whole lamp in one line
                 oil *= 0.25 + 0.75 * smoothstep(0.4, 1.3, length((fUV - vec2(0.0, 0.330)) / vec2(0.075, 0.032)));
-                gOilMix = mix(0.06 + 0.46 * oil, 0.30, lipMask);
-                gOilRough = mix(0.66, 0.50, oil);
+                gOilMix = mix(0.04 + 0.26 * oil, 0.30, lipMask);
+                gOilRough = mix(0.74, 0.62, oil);
                 roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
-                specScale = mix(uSkinDetail.z * 0.74, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+                specScale = mix(uSkinDetail.z * 0.68, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
             } else {
                 specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
             }
@@ -695,19 +695,23 @@ void main() {
                 vec4 mapSample = texture(uPoreNormalTex, poreUV);
                 vec3 mapN = mapSample.xyz * 2.0 - 1.0;
                 // the grain between pores and folds, about a millimetre: all that is left of the relief at arm's length
-                if (uStudioHD != 0) mapN.xy += 0.55 * (texture(uPoreNormalTex, vTexCoord.yx * uSkinDetail.y * 0.31 + 0.37).xy * 2.0 - 1.0);
+                // three times as large it is also the open pores one sees in a face, 0.3-0.5 mm wide and a good millimetre apart
+                vec4 wide = (uStudioHD != 0) ? texture(uPoreNormalTex, vTexCoord.yx * uSkinDetail.y * 0.31 + 0.37) : vec4(0.5, 0.5, 1.0, 1.0);
+                if (uStudioHD != 0) mapN.xy += 1.25 * (wide.xy * 2.0 - 1.0);
                 float sillFade = 1.0 - 0.80 * smoothstep(-0.010, -0.017, vWorldPos.y)
                                             * (1.0 - smoothstep(0.012, 0.018, abs(vWorldPos.x)))
                                             * smoothstep(0.050, 0.058, vWorldPos.z);
                 float regionScale = mix(1.0, 0.12, lipMask) * mix(1.0, 0.55, neckMask) * sillFade;
-                float pEff = (uStudioHD != 0 ? uSkinDetail.x * 1.75 : uPoreStrength);
+                float pEff = (uStudioHD != 0 ? uSkinDetail.x * 2.6 : uPoreStrength);
                 if (uStudioHD != 0) {     // open pores on the nose and the inner cheeks, fine ones elsewhere
                     vec2 ck = (vec2(abs(vTexCoord.x - 0.4985), vTexCoord.y) - vec2(0.100, 0.520)) / vec2(0.080, 0.065);
                     regionScale *= 0.75 + 0.75 * max(noseMask, 1.0 - smoothstep(0.35, 1.2, length(ck)));
                 }
                 N = perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
                 if (uStudioHD != 0) {
-                    ao *= mix(0.68, 1.0, mapSample.a);
+                    ao *= mix(0.45, 1.0, mapSample.a);
+                    float pit = (1.0 - wide.a) * clamp(uSkinDetail.x * 2.4, 0.0, 2.0) * regionScale;
+                    albedo *= exp(-pit * vec3(0.55, 0.85, 1.0));          // what sits in a pore is darker and browner than the skin
                     gSpecAO = mix(1.0, smoothstep(0.55, 1.0, mapSample.a), 0.75 * clamp(pEff * 1.6, 0.0, 1.0));
                     // seen from afar the pores average out of the normal map; what they did to the highlight stays, as roughness
                     float len = clamp(length(mapN), 0.70, 1.0);
@@ -797,7 +801,7 @@ void main() {
         FragColor = vec4(ccLinearToSrgb(clamp(albedo, 0.0, 1.0)), 1.0);
         return;
     }
-    if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
+    if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.06 + 0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
     // enamel lets light through and the wet mouth passes it on: the shadow of the upper lip on the teeth is never deep
     if (isPbrFamily && uMaterialId == 3) keyVis = mix(0.80, 1.0, keyVis);

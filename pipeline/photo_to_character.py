@@ -2618,7 +2618,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         shaved = photo_beard.build(out_dir)
     if skin_report["mode"] == "full" and skin_generate.MODE == "generated":
         try:                                                           # the projected photo is measured, the skin is generated
-            made = skin_generate.build(out_dir, fresh=True, psi=psi)
+            made = skin_generate.build(out_dir, fresh=True, psi=psi, hairy=skin_generate.bearded(fh_meta))
             made.pop("skin_png")
             shaved = made
         except (cv2.error, OSError, ValueError, KeyError) as e:
@@ -2675,6 +2675,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 hair_eu, hair_pheo = max(hair_eu, 8.0), 0.2
                 if hair_photo.get("init"):
                     hair_photo["init"].setdefault("fields", {})["gray"] = round(gray, 2)
+
+    fields = (hair_photo.get("init") or {}).get("fields") or {}
+    if fields.get("photoHair") and not skin_generate.bearded(fh_meta):
+        fields["photoHair"] = photo_hair.without_sideburns(fields["photoHair"])
 
     import hair_analysis
     meta = {

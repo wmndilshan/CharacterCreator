@@ -631,6 +631,20 @@ def tinted(m, sigma, gain=(1.0, 1.0, 1.0)):
     return encode(m["head"].C, m["map"], ch, m.get("rows"))
 
 
+def without_sideburns(text):
+    """the style text without hair roots in front of the ears below their top: a person without facial hair has none there, and
+    loose strands hanging down before the ear were measured as hair that grows on the cheek"""
+    if text[:6] not in ("ccph1:", "ccph2:", "ccph3:"):
+        return text
+    raw = np.frombuffer(base64.b64decode(text[6:]), np.uint8).copy()
+    m = raw[12:12 + EL * AZ].reshape(EL, AZ)                              # channel 0: mm / 0.5 inside the hairline, + 128
+    el, az = np.meshgrid(STEP * np.arange(EL) - 90.0, STEP * np.arange(AZ) - 180.0, indexing="ij")
+    side = np.abs(az)                                                     # 0 the face, 90 an ear
+    cut = smoothstep(38, 46, side) * (1 - smoothstep(86, 94, side)) * (1 - smoothstep(-20, -12, el))
+    m[:] = np.clip(np.round(m - 100.0 * cut), 0, 255).astype(np.uint8)    # 50 mm outside where it is cut
+    return text[:6] + base64.b64encode(raw.tobytes()).decode()
+
+
 def _chin_y(head):
     """the chin's height as the groom generator finds it (HeadModel::chinY): the lowest point of the front of the face"""
     V, C = head.V, head.C

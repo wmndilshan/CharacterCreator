@@ -110,13 +110,14 @@ def test_regional_colour_keeps_pigment_and_drops_the_light():
     n, tone = ball(), np.float32([0.45, 0.24, 0.14])
     im = skin(tone) * (0.55 + 0.45 * n[..., 0] + 0.25 * n[..., 1])[..., None]            # lamp from one side
     y, x = np.mgrid[0:W, 0:W].astype(np.float32)
-    for cy in (400, 600):                                               # a dark patch in the eye socket and one on the cheek
-        im *= np.exp(-0.4 * np.exp(-((x - 400) ** 2 + (y - cy) ** 2) / (2 * 40.0 ** 2)))[..., None]
+    for cx, cy in ((400, 400), (270, 590), (400, 600)):                 # dark patches: eye socket, cheek, beside the mouth
+        im *= np.exp(-0.4 * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * 40.0 ** 2)))[..., None]
     off = m.regional(im, n, np.ones((W, W), np.float32), tone)
     lum = off @ g.LUM
     assert abs(lum[512, 200] - lum[512, 820]) < 0.08                    # the lamp made these differ by a factor of three
-    assert lum[600, 400] < lum[750, 650] - 0.2
-    assert lum[600, 400] < lum[400, 400] - 0.04                         # the socket's is mostly its shadow
+    assert lum[590, 270] < lum[750, 650] - 0.2
+    assert lum[590, 270] < lum[400, 400] - 0.04                         # the socket's is mostly its shadow
+    assert lum[590, 270] < lum[600, 400] - 0.04                         # and so is the smile line's
 
 
 def test_light_of_two_colours_is_not_skin():
@@ -194,3 +195,51 @@ def test_socket_shade_stays_light():
     im *= np.exp(-0.7 * eye)[..., None]
     off = g.regional(im, n, np.ones((W, W), np.float32), tone)
     assert off[int(0.40 * W), int(0.392 * W)].min() > -0.16
+
+
+def test_a_mole_opposite_a_shadow_is_kept():
+    """a broad faint spot with a twin across the face is a fold; a sharp one is a mole wherever its mirror image lies"""
+    im = skin()
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    mx, my = int(0.69 * W), int(0.56 * W)
+    im *= np.exp(-0.6 * np.exp(-((x - mx) ** 2 + (y - my) ** 2) / (2 * 2.6 ** 2)))[..., None]
+    im *= np.exp(-0.5 * np.exp(-((x - (2 * g.CENTRE * W - mx)) ** 2 + (y - my) ** 2) / (2 * 4.0 ** 2)))[..., None]
+    assert any(np.hypot(q[0] - mx, q[1] - my) < 3 for q in g.find_marks(im, np.ones((W, W), np.float32)))
+
+
+def test_pimples_stand_up_and_moles_hardly():
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    spot = lambda cx: np.exp(-((x - cx) ** 2 + (y - 300) ** 2) / (2 * 2.0 ** 2))[..., None]    # noqa: E731
+    im = skin() * np.exp(spot(300) * np.float32([-0.1, -0.6, -0.6]) + spot(600) * np.float32([-0.6, -0.6, -0.6]))
+    h = g.marks_relief([(300, 300, 2.0, 0.2), (600, 300, 2.0, 0.2)], im)
+    assert 0.15 < h[300, 300] < 0.35 and 0 < h[300, 600] < 0.10 and not h[:, 320:580].any()
+
+
+def test_unevenness_follows_the_person_within_limits():
+    ok = np.ones((W, W), np.float32)
+    flat = g.unevenness(np.ones((W, W, 3), np.float32) * 0.3, ok)
+    rng = np.random.default_rng(1)
+    n = g.blur(rng.standard_normal((W, W)).astype(np.float32), 5.0)
+    rough = g.unevenness(0.3 * np.exp(0.05 * n / n.std())[..., None] * np.ones(3, np.float32), ok)
+    assert flat == (pytest.approx(1.2), pytest.approx(1.3)) and flat[1] < rough[1] <= 2.4
+
+
+def test_small_spots_stay_faint():
+    s = g.blemishes(1, 1.0)
+    assert np.isfinite(s).all() and s.min() < -0.08 and s.min() > -0.75 and (np.abs(s).max(-1) > 0.03).mean() < 0.02
+    assert np.array_equal(s, g.blemishes(1, 1.0))
+
+
+def test_no_beard_is_assumed_only_after_a_search():
+    assert g.bearded(None) and g.bearded({"detected": True}) and g.bearded({"detected": False, "peak_region_coverage": 0.2})
+    assert not g.bearded({"detected": False, "skipped": "gender female"})
+
+
+def test_dark_iris_has_no_coloured_rings():
+    from eye_texture import plain_iris
+    c = np.linspace(0.25, 1.3, 8)
+    dark = np.float32([[.03, .03, .07], [.05, .05, .10], [.04, .04, .10], [.03, .03, .09], [.08, .09, .16], [.3, .3, .4], [.45, .47, .54], [.45, .47, .54]])
+    p = plain_iris(c, dark)
+    assert np.allclose(p[:, 1] / p[:, 2], p[0, 1] / p[0, 2]) and 0.6 < p[0, 1] / p[0, 2] < 0.8 and p[1:5, 2].min() > 0.12
+    blue = np.tile(np.float32([.55, .42, .30]), (8, 1))
+    assert np.allclose(plain_iris(c, blue)[3], blue[3], rtol=0.05)

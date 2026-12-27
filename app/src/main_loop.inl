@@ -621,7 +621,7 @@
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
-    constexpr const char* kPreviewRendererVer = "p20.preview.9";   // 8: lids of photo heads without the lining in front; makeup cards
+    constexpr const char* kPreviewRendererVer = "p20.preview.10";   // 8: lids of photo heads without the lining in front; makeup cards
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
     auto headSig = [&]() {

@@ -190,3 +190,15 @@ def test_brows_of_light_hair_are_not_black():
     assert hair_analysis.brow_shade(6.2, 1.0) == 3.0
     assert hair_analysis.brow_shade(2.0, 1.0) == 2.0        # already light
     assert hair_analysis.brow_shade(7.9, 10.5) == 7.9       # dark hair: as measured
+
+
+def test_loose_strands_before_the_ear_are_no_sideburn():
+    import base64
+    import photo_hair as p
+    ch = np.full((8, p.EL, p.AZ), 150, np.uint8)
+    text = p.encode((0.0, 0.0, 0.0), ch)
+    got = np.frombuffer(base64.b64decode(p.without_sideburns(text)[6:]), np.uint8)[12:].reshape(8, p.EL, p.AZ)
+    at = lambda el, az: int(got[0, round((el + 90) / p.STEP), round((az + 180) / p.STEP) % p.AZ])    # noqa: E731
+    assert at(-30, 64) < 128 and at(-30, -64) < 128                      # the cheek before both ears
+    assert at(0, 64) == at(-30, 120) == at(-30, 180) == at(20, 0) == 150  # temple, behind the ear, nape, forehead
+    assert (got[1:] == 150).all() and p.without_sideburns("") == ""

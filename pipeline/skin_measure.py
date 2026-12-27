@@ -15,6 +15,7 @@ from photo_beard import LUM, blur, membrane
 LOW = 9.0                      # texels of the 1024 atlas; ~3 mm
 CENTRE = 0.4985                # the middle of the face in the atlas (skin_generate.CENTRE)
 ASYMMETRY = 0.2                # share of the left-right difference that is taken as skin, not light
+MOUTH_SHADE = 0.07
 SOCKET = 0.15                                        # log units: darker skin there; the rest of the shade is the hollow's shadow
 
 
@@ -106,7 +107,10 @@ def regional(lin, normals, ok, tone, strength=0.95):
     # in the eye socket more than a little darkness is its shadow, which the renderer casts itself
     yy, xx = (np.mgrid[0:len(q), 0:q.shape[1]].astype(np.float32) + 0.5) / len(q)
     socket = np.clip(1.6 - 0.8 * (((np.abs(xx - CENTRE) - 0.115) / 0.125) ** 2 + ((yy - 0.400) / 0.095) ** 2), 0, 1)
+    # and so is the shade of the smile lines and below the lip
+    mouth = np.clip(2.2 - 1.4 * (((xx - CENTRE) / 0.150) ** 2 + ((yy - 0.580) / 0.105) ** 2), 0, 1)
     deep = 0.80 - (0.80 - SOCKET) * socket
+    deep -= (deep - MOUTH_SHADE) * mouth
     dy = np.where(q[..., 0] < 0, deep * np.tanh(q[..., 0] / deep), 0.10 * np.tanh(q[..., 0] / 0.10))
     # more than this is coloured light, not skin; skin hardly ever turns greener than its own tone, shadows in a garden do
     rg, bg = np.maximum(0.10 * np.tanh(q[..., 1] / 0.10), -0.035), 0.11 * np.tanh(q[..., 2] / 0.11)

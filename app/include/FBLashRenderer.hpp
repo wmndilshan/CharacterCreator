@@ -9,13 +9,13 @@ namespace fb {
 struct FBLashParams {
     bool enabled = true;
     int style = 1;                 // index into lashStyles()
-    float upperLengthMm = 8.0f;    // [2, 16]
-    float lowerLengthMm = 4.6f;    // [0, 10] 0 = none
-    float thickness = 1.0f;        // [0.4, 2.5]
-    float curl = 0.5f;             // [0, 1]
+    float upperLengthMm = 7.0f;    // [2, 16]
+    float lowerLengthMm = 3.4f;    // [0, 10] 0 = none
+    float thickness = 0.78f;       // [0.4, 2.5]
+    float curl = 0.46f;            // [0, 1]
     float sweep = 0.35f;           // [0, 1] outer hairs lean outwards
-    float clumping = 0.25f;        // [0, 1]
-    float density = 1.0f;          // [0.3, 2]
+    float clumping = 0.35f;        // [0, 1]
+    float density = 0.9f;          // [0.3, 2]
     float flare = 0.15f;           // [0, 1] the outer third is longer (cat eye)
     float melanin = 0.95f;         // [0, 1]
     float redness = 0.10f;         // [0, 1]
