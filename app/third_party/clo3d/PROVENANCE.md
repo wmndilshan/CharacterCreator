@@ -36,3 +36,8 @@ and still lists the same 8 headers. `D:\clo3d` was only read (no checkout, reset
 - `fitting/OutfitBuilder.h`: a tucked top and the bottoms that hold it do not collide.
 
 The defaults build the same garments as before. The patch above was regenerated against `8dc35d5` and lists 11 headers.
+
+## Change 2026-12-27 (sloped shoulders)
+
+- `fitting/BlouseGarments.h`, `fitting/GarmentDocument.h`: `shoulderSlope` (0 to 0.06 m) lowers the outer end of the shoulder seam. 0, the default,
+  builds the same shirt as before. The patch above does not contain these four lines.

@@ -39,6 +39,7 @@ struct BlouseStyle {
     float sleeveTaper = 0.05f;
     float capEase = 0.04f;          // sleeve head longer than its armhole: gathered (puffed) above ~0.05, flat at 0
     float shoulderExtend = 0.0f;    // the shoulder seam ends this much farther out (dropped) or in
+    float shoulderSlope = 0.0f;     // the outer end of the shoulder seam this much lower: sloping shoulders leave no corner
 };
 
 class BlouseGarments {
@@ -55,6 +56,7 @@ public:
         b.neckHalfWidth = st.neckHalfWidth;
         b.capEase = st.capEase;
         b.shoulderX += st.shoulderExtend;
+        b.shoulderY -= st.shoulderSlope;
         b.sleeveWidth = 2.0f * 3.14159265f * L.upperArmRadius * (1.0f + st.sleeveEase);
         b.sleeveHemWidth = b.sleeveWidth * (1.0f - std::clamp(st.sleeveTaper, 0.0f, 0.6f));
         p.frontNeckDepth = st.frontNeckDepth;

@@ -610,6 +610,7 @@ inline std::vector<ParameterSpec> listParameters(const GarmentDocument& doc) {
         addF("sleeveTaper", "Sleeve taper", "ratio", 0.0, 0.6, s.sleeveTaper);
         addF("capEase", "Sleeve head fullness", "ratio", -0.06, 0.25, s.capEase);
         addF("shoulderExtend", "Shoulder seam out / in", "m", -0.03, 0.05, s.shoulderExtend);
+        addF("shoulderSlope", "Shoulder slope", "m", 0.0, 0.06, s.shoulderSlope);
         addF("collarHeight", "Collar height (0 = no collar)", "m", 0.0, 0.08, s.collarHeight);
         addB("openFront", "Open front (worn as a jacket)", s.openFront);
         addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.12, s.neckHalfWidth);
@@ -1015,6 +1016,7 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
         else if (param == "collarHeight") s.collarHeight = nextVal.get<float>();
         else if (param == "capEase") s.capEase = nextVal.get<float>();
         else if (param == "shoulderExtend") s.shoulderExtend = nextVal.get<float>();
+        else if (param == "shoulderSlope") s.shoulderSlope = nextVal.get<float>();
         else if (param == "openFront") s.openFront = nextVal.get<bool>();
         else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
         else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
