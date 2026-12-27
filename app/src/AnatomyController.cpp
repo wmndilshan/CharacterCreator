@@ -67,13 +67,13 @@ std::atomic<uint64_t> gRigDataEpoch{1};
 static_assert(offsetof(HeadSculptParams, useParametricBase) == offsetof(HeadSculptParams, philtrumDepthMm) + sizeof(float), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, genderBlend) == offsetof(HeadSculptParams, useParametricBase) + sizeof(float), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, shapePC) == offsetof(HeadSculptParams, weightFactor) + sizeof(float), "update sameSculpt");
-static_assert(offsetof(HeadSculptParams, meshIdx) == (offsetof(HeadSculptParams, teethGumLineMm) + sizeof(float) + alignof(std::vector<uint32_t>) - 1)
+static_assert(offsetof(HeadSculptParams, meshIdx) == (offsetof(HeadSculptParams, teethUpperDropMm) + sizeof(float) + alignof(std::vector<uint32_t>) - 1)
                                                      / alignof(std::vector<uint32_t>) * alignof(std::vector<uint32_t>), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, meshDelta) == offsetof(HeadSculptParams, meshIdx) + sizeof(std::vector<uint32_t>), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, philtrumDepthMm) == 28 * sizeof(float), "HeadSculptParams changed: update sameSculpt");
 static_assert(offsetof(HeadSculptParams, weightFactor) == offsetof(HeadSculptParams, genderBlend) + 2 * sizeof(float), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, teethSizePct) == offsetof(HeadSculptParams, shapePC) + 24 * sizeof(float), "update sameSculpt");
-static_assert(offsetof(HeadSculptParams, teethGumLineMm) == offsetof(HeadSculptParams, teethSizePct) + 10 * sizeof(float), "update sameSculpt");
+static_assert(offsetof(HeadSculptParams, teethUpperDropMm) == offsetof(HeadSculptParams, teethSizePct) + 16 * sizeof(float), "update sameSculpt");
 static_assert(offsetof(HeadSculptParams, featurePresetW) == offsetof(HeadSculptParams, meshDelta) + sizeof(std::vector<glm::vec3>), "update sameSculpt");
 static_assert(sizeof(HeadSculptParams) == offsetof(HeadSculptParams, featurePresetW) + 16 * sizeof(float), "HeadSculptParams changed: update sameSculpt");
 #pragma GCC diagnostic pop
@@ -84,7 +84,7 @@ bool sameSculpt(const HeadSculptParams& a, const HeadSculptParams& b) {
     const auto floatsEqual = [](const float* x, const float* y, size_t n) { return std::memcmp(x, y, n * sizeof(float)) == 0; };
     return floatsEqual(&a.headWidthMm, &b.headWidthMm, 29) && a.useParametricBase == b.useParametricBase &&
            floatsEqual(&a.genderBlend, &b.genderBlend, 3) && floatsEqual(a.shapePC, b.shapePC, 24) &&
-           floatsEqual(&a.teethSizePct, &b.teethSizePct, 11) && a.meshIdx == b.meshIdx &&
+           floatsEqual(&a.teethSizePct, &b.teethSizePct, 17) && a.meshIdx == b.meshIdx &&
            a.meshDelta.size() == b.meshDelta.size() &&
            (a.meshDelta.empty() || std::memcmp(a.meshDelta.data(), b.meshDelta.data(), a.meshDelta.size() * sizeof(glm::vec3)) == 0) &&
            floatsEqual(a.featurePresetW, b.featurePresetW, 16);
@@ -94,7 +94,8 @@ bool sameSculpt(const HeadSculptParams& a, const HeadSculptParams& b) {
 // enamel is 32 closed shells of equal size, stored upper arch first, each from the character's right (-x) to the left.
 void shapeSingleTeeth(const HeadSculptParams& sc, FaceMeshData& mesh) {
     if (std::abs(sc.teethWorn) + std::abs(sc.teethLowerShiftMm) + std::abs(sc.teethGapMm) + std::abs(sc.teethCrowding) + std::abs(sc.teethCanineMm) +
-            std::abs(sc.teethGumLineMm) < 1e-4f || mesh.vertexSubunitIds.size() != mesh.currentPositions.size()) return;
+            std::abs(sc.teethGumLineMm) + std::abs(sc.teethSpacingMm) + std::abs(sc.teethFrontPairMm) + std::abs(sc.teethRoundness) +
+            std::abs(sc.teethOverbiteMm) + std::abs(sc.teethUpperShiftMm) + std::abs(sc.teethUpperDropMm) < 1e-4f || mesh.vertexSubunitIds.size() != mesh.currentPositions.size()) return;
     auto& P = mesh.currentPositions;
     std::vector<uint32_t> teeth, gums;
     for (size_t i = 0; i < P.size(); ++i) {
@@ -128,25 +129,36 @@ void shapeSingleTeeth(const HeadSculptParams& sc, FaceMeshData& mesh) {
         const float turn = glm::radians(15.0f) * sc.teethCrowding * kTurn[k] * even, in = 0.0012f * sc.teethCrowding * kPush[k] * (side > 0 ? 1.0f : 0.8f) * (up ? 1.0f : 1.15f);
         const glm::vec3 out = glm::normalize(glm::vec3(c.x, 0.0f, 0.55f * std::max(0.004f, c.z) + 0.004f));
         const float ct = std::cos(turn), st = std::sin(turn);
-        const float grow = k == 2 ? 0.001f * sc.teethCanineMm : 0.0f;
+        const glm::vec3 along0(out.z, 0.0f, -out.x);       // along the arch
+        float w1 = 0.0f;
+        for (size_t j = 0; j < per; ++j) w1 = std::max(w1, std::abs(glm::dot(P[teeth[size_t(t) * per + j]] - c, along0)));
+        const float narrow = std::min(0.4f, 0.0005f * sc.teethSpacingMm / std::max(w1, 0.0015f));
+        static const float kOver[8] = {1.0f, 0.95f, 0.8f, 0.4f, 0.15f, 0.0f, 0.0f, 0.0f};
+        const float pair = up && k == 0 ? 0.001f * sc.teethFrontPairMm : 0.0f;
+        const float grow = (k == 2 ? 0.001f * sc.teethCanineMm : 0.0f) + (up ? 0.001f * sc.teethOverbiteMm * kOver[k] : 0.0f) + pair;
         const float cut = 0.0018f * sc.teethWorn * kEdge[k];
         for (size_t j = 0; j < per; ++j) {
             glm::vec3& p = P[teeth[size_t(t) * per + j]];
             glm::vec3 d = p - c;
             const float along = std::clamp(std::abs(p.y - gumY) / H, 0.0f, 1.0f);    // 0 at the root, 1 at the edge
+            const float across = glm::dot(d, along0), corner = std::min(1.0f, std::abs(across) / std::max(w1, 1e-4f));
+            d -= along0 * (across * narrow);
             d.x *= squeeze;
             d = glm::vec3(ct * d.x + st * d.z, d.y, -st * d.x + ct * d.z);
             glm::vec3 q = c + d + out * in + glm::vec3(side * push, 0.0f, 0.0f);
             q.y += (up ? -1.0f : 1.0f) * grow * along * along;
+            q += out * (0.45f * pair * along);
+            q.y += (up ? 1.0f : -1.0f) * 0.001f * sc.teethRoundness * (sc.teethRoundness > 0.0f ? 1.5f : 0.6f) * corner * corner * corner * along * along * along;
             if (cut > 0.0f) {   // ground flat, with a soft shoulder
                 const float limit = edgeY + (up ? 1.0f : -1.0f) * cut, over = up ? limit - q.y : q.y - limit;
                 if (over > 0.0f) q.y = limit - (up ? 1.0f : -1.0f) * 0.12f * over;
             }
-            if (!up) q.x += 0.001f * sc.teethLowerShiftMm;
+            q.x += 0.001f * (up ? sc.teethUpperShiftMm : sc.teethLowerShiftMm);
+            if (up) q.y -= 0.001f * sc.teethUpperDropMm;
             p = q;
         }
     }
-    if (gums.empty() || (std::abs(sc.teethGumLineMm) < 1e-4f && std::abs(sc.teethLowerShiftMm) < 1e-4f)) return;
+    if (gums.empty() || (std::abs(sc.teethGumLineMm) < 1e-4f && std::abs(sc.teethLowerShiftMm) < 1e-4f && std::abs(sc.teethUpperShiftMm) < 1e-4f && std::abs(sc.teethUpperDropMm) < 1e-4f)) return;
     const float mid = 0.5f * (upperEdge + lowerEdge);
     float margin[2] = {1e9f, -1e9f};    // the rim of each gum that faces the teeth
     for (uint32_t v : gums) { const float y = P[v].y; if (y >= mid) margin[0] = std::min(margin[0], y); else margin[1] = std::max(margin[1], y); }
@@ -155,7 +167,8 @@ void shapeSingleTeeth(const HeadSculptParams& sc, FaceMeshData& mesh) {
         const bool up = p.y >= mid;
         const float d = std::abs(p.y - margin[up ? 0 : 1]), t = std::clamp(1.0f - d / 0.006f, 0.0f, 1.0f);
         p.y += (up ? -1.0f : 1.0f) * 0.001f * sc.teethGumLineMm * t * t * (3.0f - 2.0f * t);
-        if (!up) p.x += 0.001f * sc.teethLowerShiftMm;
+        p.x += 0.001f * (up ? sc.teethUpperShiftMm : sc.teethLowerShiftMm);
+        if (up) p.y -= 0.001f * sc.teethUpperDropMm;
     }
 }
 
@@ -325,6 +338,15 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
                 }
             }
             if (valid) {
+                // the fitted expression also bends the skull a little (up to 2 mm); an expression moves the face, not the
+                // scalp, and the hair that grows there would sink into it
+                const glm::vec3 mid = 0.5f * (leftEyeCenter_ + rightEyeCenter_);
+                for (size_t i = 0; i < nVerts; ++i) {
+                    const glm::vec3 q = meshData.restPositions[i] - mid;
+                    const float up = glm::smoothstep(0.045f, 0.070f, q.y);
+                    const float back = glm::smoothstep(0.075f, 0.105f, -q.z) * glm::smoothstep(-0.05f, -0.01f, q.y);
+                    delta[i] *= (1.0f - up) * (1.0f - back);
+                }
                 photoFlameDelta_.deltaPositions = std::move(delta);
                 hasPhotoFlame_ = true;
             }
@@ -546,6 +568,12 @@ bool AnatomyController::loadRigData(const std::string& jsonPath, const FaceMeshD
                         if (orb["orbital_guard_extra"].contains(key)) {
                             val = orb["orbital_guard_extra"][key].get<float>();
                         }
+                    }
+                    // The table belongs to the head the rig was made on. A head from photos has other lids and lies closer to
+                    // the eyeball: the guard may hold what is there at rest, never push it out (the lining came through the lid).
+                    if (hasEyeRig_ && vi >= 0 && static_cast<size_t>(vi) < nVerts) {
+                        const glm::vec3 rel = meshData.restPositions[static_cast<size_t>(vi)] - (s == 0 ? leftEyeCenter_ : rightEyeCenter_);
+                        val = std::min(val, glm::length(rel) - (s == 0 ? leftEyeRadiusM_ : rightEyeRadiusM_) - cornealBulge(rel, cornealBulgeM_, glm::vec3(0.0f, 0.0f, 1.0f)));
                     }
                     orbitalGuardExtra_[s][idx] = val;
                     if (vi >= 0 && static_cast<size_t>(vi) < nVerts) allGuardExtra_[static_cast<size_t>(vi)] = val;
