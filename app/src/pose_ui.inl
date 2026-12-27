@@ -226,6 +226,12 @@ static void drawPoseEditor(CharacterCreatorContext& ctx, CharacterCreatorActions
             body.pose = S.clip; body.markPoseDirty(); anyCommit = true; bodyCommit(act);
         }
         ui20::vsep(ui20::kTool);
+        if (ui20::iconButton(fbicon::kPersonStanding, "Untangle limbs", nullptr, "Hands and feet stay, elbows and knees leave the body and take a natural direction", false, ui20::kTool)) {
+            body.untangleLimbs(); anyCommit = true; bodyCommit(act);
+        }
+        ImGui::SameLine();
+        if (ui20::iconButton(fbicon::kLayers, "Limbs keep off the body", nullptr, "While you pull a hand or a foot it cannot go into the body", body.ikAvoidBody, ui20::kTool)) body.ikAvoidBody = !body.ikAvoidBody;
+        ui20::vsep(ui20::kTool);
         if (ui20::iconButton(fbicon::kRotateCcw, "Reset joint", nullptr, "Zero the selected joint", false, ui20::kTool, ui.selJoint >= 0)) {
             body.pose.e[ui.selJoint] = glm::vec3(0.0f); body.markPoseDirty(); anyCommit = true; bodyCommit(act);
         }

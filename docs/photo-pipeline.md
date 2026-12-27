@@ -26,7 +26,9 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | 2b. Multi-view fit | side-view profile points and silhouettes refine nose, chin and jaw depth; a quality gate drops profiles no camera can explain and reverts a fit that degrades the front or moves the face too far (see [Side profiles](#side-profiles-quality-gate)) | `photo_to_character.py` (`build_side_targets`), `profile_gate.py` |
 | 2d. Extra views (`--aux-view`, experimental) | extra photos of the same person (three-quarters, a second front) fitted as perspective cameras on the shared identity, with per-view expression and visibility; gated, else ignored | `aux_views.py`, `photo_to_character.py` (`fit_aux_stage`) |
 | 2f. Skin stereo | with one half-turned photo from each side, the skin detail the photos share measures the face shape ([below](#face-shape-from-skin-detail)); gated, else the stages above stand | `photo_stereo.py`, `photo_refine.py` |
-| 2g. Eyelids | the neutral head's eyelids are turned about the eyeball until the opening matches the front photo (at most 3 mm per lid; shut eyes are ignored); recorded as `eyelid_opening` | `photo_refine.py` (`fit_lids`) |
+| 2g. Dense front fit | without skin stereo, shape and expression are fitted together to 114 MediaPipe points (brows, lids, nose wings, lip outline) and the face edge. Each point's place on FLAME was measured by running the detector on rendered heads. Skipped for a photo turned more than 25° or hand-moved points; `dense_fit` in `character_meta.json`; `CC_PHOTO_DENSE=off` turns it off | `photo_dense.py` |
+| 2h. Surface | the studio mesh's extra points on open skin are placed on the person's own surface, so the base head's folds do not show | `studio_surface.py` |
+| 2i. Eyelids | the neutral head's eyelids are turned about the eyeball until the opening matches the front photo (at most 3 mm per lid; shut eyes are ignored); recorded as `eyelid_opening` | `photo_refine.py` (`fit_lids`) |
 | 3. Skin | every usable photo is projected onto the head and blended into one full-face skin map ([below](#full-face-skin)); if that fails, the older central-face bake stands | `photo_skin.py`, `photo_refine.py`, `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
 | 5. Real ears (`--ears real`) | AE-SSM real-scan auricles replace FLAME's ears; optional external code | `real_ears.py` |
@@ -57,10 +59,24 @@ The result is used only if all of these hold; otherwise the build continues with
 
 `CC_PHOTO_STEREO=off` disables the stage. It adds about 35–55 s.
 
-## Generated skin
+## Skin of a photo head
 
-The projected photograph (next section) is only measured, it is not worn. `pipeline/skin_generate.py` makes the skin that the
-head gets:
+The head wears the person's own skin, cleaned (`pipeline/skin_clean.py`), over a generated one (`pipeline/skin_generate.py`). A
+generated skin alone has the right statistics but nobody's face; the raw projection has the face and also painted brows, smeared
+lashes, stubble, glare and room light. What the cleaning does, in log colour on the projected photograph:
+
+| Step | What happens |
+|---|---|
+| Mask | brows, beard, mouth opening, thin hairs beside the hairline and unseen skin are left out |
+| Fill | these places continue the skin around them; under a brow 45 % of its darkness stays, as roots |
+| Lids | lashes are pressed down to the depth of a crease, the soft hollow of the eye stays |
+| Light | glare and deep shadows are limited, colour that is no skin colour too, slow left-right differences are mostly evened out |
+| Lips | the photographed outline and colour, without gloss |
+| Finish | grain and pores finer than the photo, the neck, the ears and what no photo saw come from the generated skin |
+
+`CC_SKIN_SOURCE` chooses: `clean` (default), `generated` (nothing but marks and slow colours from the photo), `photo` (raw).
+
+The generated skin, and what is measured for it:
 
 | Part | Source |
 |---|---|
@@ -76,7 +92,10 @@ head gets:
 Marks under a beard, a brow or on the lids are not found, and light scars are not copied. Files: `skin.png`, `skin_base.png`
 (without marks), `skin_photo.png` (the projected photograph). In the Skin tab, "Photo Marks" sets the strength of the marks and
 "Use the photograph as skin" goes back to the projection; the command is `skin.look {photo_marks, photo_skin}`.
-`CC_SKIN_SOURCE=photo` builds with the projection as before. An older build gets the generated skin with
+A character sheet that states its colours can set them: `CC_SKIN_TONE=#RRGGBB` and `CC_LIP_TONE=#RRGGBB`. The colours of the photos are
+used without them. The creases of a smiling photo are mostly left out of the relief, since the resting face does not have them.
+
+An older build gets the current skin with
 `python pipeline/skin_generate.py <build folder>` (about 0.7 GB, 10 s).
 
 ## Full-face skin
@@ -95,6 +114,22 @@ A colour cast is removed only when it is certain: no human skin reflects less re
 loose, in one photo only it is a tail. If no hair shows below the ears, short and tied-up hair look the same; a measured
 moustache or chin beard, or `--gender male`, then gives the short style, otherwise the tied one. That guess is marked
 `"certain": false` in `hair_photo.init.evidence`. Set the style by hand if it is wrong.
+
+With side and back photos a ponytail is measured, not guessed (`photo_hair.find_ponytail`): when the strands on the back and the
+sides of the head all point to one place, and both ears are free, the hair is tied there. It is then measured again as pulled hair
+and gets a tail as long as the photos show, 10 cm longer when the picture cuts it off. The limits were set on seven medium- and
+long-haired test heads (two tied, five not); they have not been checked on others.
+Tied hair that ends at the nape in all three photos is a low bun (`find_low_bun`); its height and size come from the side photos.
+Hair that falls past the cheeks beside the face is not a fringe.
+
+An overexposed photo makes skin look paler than any skin is. The tone is then held under the luminance of the lightest human skin and
+its hue comes from the parts that are not washed out. `CC_LIP_TONE` (#RRGGBB) still states a colour. `CC_SKIN_TONE` sets
+the brightness and 35 % of the hue; the rest of the hue comes from the photos, because printed swatches are often yellower than the
+photographs beside them (`skin_generate.agreed_tone`).
+
+A saved project holds its own copy of the skin and of the grown hair. After `skin_generate.py` has remade a build's skin, copy
+`skin.png`, `skin_base.png` and `skin_folds.png` into the project's `photo_head/` folder; the hair is grown again when any hair value
+changes.
 
 | Setting | Default | Effect |
 |---|---|---|

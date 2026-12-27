@@ -126,7 +126,7 @@ static void keyFaceNow(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui
 
 static void wrinkles(CharacterCreatorContext& ctx, bool& commit, const char* flt = nullptr) {
     ExpressionParams& ex = *ctx.expr;
-    if (studioSlider("Wrinkles from expression", &ex.wrinkleAuto, 0.0f, 2.0f, 1.0f, "%.2f", flt, ctx.fontMono)) ctx.dirtyGeometry = true;
+    if (studioSlider("Wrinkles from expression", &ex.wrinkleAuto, 0.0f, 2.0f, 0.4f, "%.2f", flt, ctx.fontMono)) ctx.dirtyGeometry = true;
     if (ImGui::IsItemDeactivatedAfterEdit()) commit = true;
     for (int i = 0; i < kWrinkleRegions; ++i) {
         if (studioSlider(kWrinkleRegion[i].label, &ex.wrinkle[i], 0.0f, 1.0f, 0.0f, "%.2f", flt, ctx.fontMono)) ctx.dirtyGeometry = true;

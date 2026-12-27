@@ -55,6 +55,13 @@ struct SewnGarment {
     GarmentMesh flatMesh;                 // pattern-space rest geometry (z = 0)
     GarmentMesh placedMesh;               // 3D arrangement (same topology)
     std::vector<SewingPair> sewing;
+    // CharacterCreator: tacking thread. Pairs held `bastingGap` metres apart while the seams close and gravity comes on, then cut (an open
+    // jacket front, which otherwise folds back over the shoulder while the sleeves are sewn). Empty = none.
+    std::vector<SewingPair> basting;
+    float bastingGap = 0.0f;
+    // Vertices an open garment hangs from (the back of the neck), held where they lie once the tacking is cut: with no closed
+    // front and little friction it otherwise slides off the shoulders when the arms come down.
+    std::vector<uint32_t> hangers;
     std::vector<uint32_t> vertexPanel;
     // Vertex indices along each semantic edge (keyed by panel index, edge id), in curve parameter order.
     std::map<std::pair<size_t, uint64_t>, std::vector<uint32_t>> edgeVertices;

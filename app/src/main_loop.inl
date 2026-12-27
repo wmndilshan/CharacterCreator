@@ -621,7 +621,7 @@
     // ---------------------------------------------------------------- Phase 20 character-specific preview renders
     static fb::PreviewService previewSvc;
     previewSvc.setCacheDir((finalRoot / "cache" / "previews").string());
-    constexpr const char* kPreviewRendererVer = "p20.preview.6";   // 6: perceptual melanin absorption (fbhair/Melanin.hpp)
+    constexpr const char* kPreviewRendererVer = "p20.preview.11";   // 8: lids of photo heads without the lining in front; makeup cards
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
     auto headSig = [&]() {
@@ -632,6 +632,12 @@
         // the skin and eye atlases decide whose face the preview shows as much as the mesh does
         h = fb::hashStr(h, gResearch.skinAtlasOverride);
         h = fb::hashStr(h, gResearch.eyeAtlasOverride);
+        // a head built again into the same folder keeps its names: the pictures of its skin and eyes tell the builds apart
+        for (const char* f : {"skin.png", "eye.png", "brow_map.png", "skin_folds.png"}) {
+            std::error_code ec;
+            const auto t = fs::last_write_time(fs::path(gHeadObjPath).parent_path() / f, ec);
+            if (!ec) h = fb::hashPod(h, (long long)(t.time_since_epoch().count()));
+        }
         return h;
     };
     auto identitySig = [&](uint64_t h) {
@@ -641,7 +647,8 @@
         h = fb::hashPod(h, sc.genderBlend); h = fb::hashPod(h, sc.ageFactor); h = fb::hashPod(h, sc.weightFactor);
         h = fb::hashBytes(h, sc.shapePC, sizeof(sc.shapePC));
         for (float f : {sc.teethSizePct, sc.teethLengthPct, sc.teethArchWidthMm, sc.teethUpperProtrusionMm, sc.teethLowerProtrusionMm,
-                        sc.teethWorn, sc.teethLowerShiftMm, sc.teethGapMm, sc.teethCrowding, sc.teethCanineMm, sc.teethGumLineMm}) h = fb::hashPod(h, f);
+                        sc.teethWorn, sc.teethLowerShiftMm, sc.teethGapMm, sc.teethCrowding, sc.teethCanineMm, sc.teethGumLineMm,
+                        sc.teethSpacingMm, sc.teethFrontPairMm, sc.teethRoundness, sc.teethOverbiteMm, sc.teethUpperShiftMm, sc.teethUpperDropMm}) h = fb::hashPod(h, f);
         h = fb::hashBytes(h, sc.meshIdx.data(), sc.meshIdx.size() * sizeof(uint32_t));
         h = fb::hashBytes(h, sc.meshDelta.data(), sc.meshDelta.size() * sizeof(glm::vec3));
         h = fb::hashPod(h, noseParams);
@@ -654,6 +661,22 @@
         h = fb::hashPod(h, headSig());
         if (slot.rfind("expr/", 0) == 0) h = fb::hashStr(h, "rig.3");   // 2: the FACS names reach the right muscles
         h = fb::hashPod(h, PW);
+        const bool lookCard = slot.rfind("skin/", 0) == 0 || slot.rfind("eyes/", 0) == 0 || slot.rfind("light/", 0) == 0;
+        if (lookCard) {     // what these cards show besides the head: the rest of the look
+            const auto& g = gResearch.skinGrade;
+            if (slot.rfind("skin/", 0) != 0) for (float f : {g.melaninShift, g.hemoglobinWarmth, g.undertoneShift, g.oiliness}) h = fb::hashPod(h, f);
+            for (float f : {g.contrast, g.brightness, g.roughnessScale, g.poreStrength}) h = fb::hashPod(h, f);
+            const auto& e = gResearch.eyeGrade;
+            if (slot.rfind("eyes/", 0) != 0) { h = fb::hashPod(h, e.irisTint); h = fb::hashPod(h, e.irisBrightness); }
+            if (gFBH && slot.rfind("eyes/", 0) != 0) { h = fb::hashStr(h, gFBH->spec.name); h = fb::hashPod(h, gFBH->spec.eumelanin); }
+        }
+        if (slot.rfind("makeup/", 0) == 0) {
+            const auto& m = gResearch.makeup;
+            for (const auto& f : fb::makeupFields()) if (slot.rfind(std::string("makeup/") + fb::makeupPartId(f.part), 0) == 0) h = fb::hashPod(h, m.*(f.ptr));
+            for (const auto& c : fb::makeupColours()) if (slot.rfind(std::string("makeup/") + fb::makeupPartId(c.part), 0) == 0) h = fb::hashPod(h, m.*(c.ptr));
+        } else if (slot.rfind("hair/", 0) != 0 && slot.rfind("body", 0) != 0 && slot.rfind("field", 0) != 0 && gResearch.makeup.any()) {
+            h = fb::hashPod(h, gResearch.makeup);      // the other face cards wear it too
+        }
         if (slot.rfind("hair/", 0) == 0) {
             if (gFBH) {
                 const auto& s = gFBH->spec;
@@ -742,6 +765,9 @@
         const auto savedExpr = exprParams;
         const auto savedNose = noseParams;
         const auto savedLight = light;
+        const auto savedSkinGrade = gResearch.skinGrade;
+        const auto savedEyeGrade = gResearch.eyeGrade;
+        const auto savedMakeup = gResearch.makeup;
         const int savedBd = gResearch.ccBackdropMode;
         const int savedDm = gDisplayMode;
         const bool savedShowHair = istate.showHair;
@@ -794,6 +820,39 @@
                 }
             }
             fr = faceFraming("Expr");
+            istate.showHair = true;
+            if (gBody) gBody->enabled = false;
+        } else if (slot.rfind("skin/", 0) == 0 || slot.rfind("eyes/", 0) == 0 || slot.rfind("light/", 0) == 0) {
+            const size_t i = size_t(std::max(0, std::atoi(slot.c_str() + slot.find('/') + 1)));
+            fr = faceFraming("Expr");
+            applyLightingPreset(1, light);
+            istate.showHair = true;
+            if (slot[0] == 's' && i < fb::kSkinPresets.size()) {
+                const auto& sp = fb::kSkinPresets[i];
+                auto& g = gResearch.skinGrade;
+                g.melaninShift = sp.melanin; g.hemoglobinWarmth = sp.warmth; g.undertoneShift = sp.undertone; g.oiliness = sp.oiliness;
+            } else if (slot[0] == 'e' && i < fb::kHDEyePresets.size()) {
+                const auto& ep = fb::kHDEyePresets[i];
+                auto& g = gResearch.eyeGrade;
+                g.irisTint = ep.tint; g.irisBrightness = ep.bright; g.limbusDarkness = ep.limbus; g.scleraWarmth = ep.warm; g.pupilScale = ep.pupilScale; g.corneaWetness = ep.wetness;
+                const glm::vec3 e = 0.5f * (lmLocal({36, 39}) + lmLocal({37, 41}));
+                fr = {worldOf(e), 0.105f, hy, 0.0f, 22.0f, false, 0};
+            } else if (slot[0] == 'l') applyLightingPreset(int(i), light);
+            if (gBody) gBody->enabled = false;
+        } else if (slot.rfind("makeup/", 0) == 0) {       // one style in the colours that are chosen now, the rest of the face bare
+            const size_t sl2 = slot.find('/', 7);
+            fb::MakeupParams m = gResearch.makeup;
+            m.foundation = m.eyes = m.blush = m.lips = 0;
+            for (int k = 0; k < int(fb::MakeupPart::Count) && sl2 != std::string::npos; ++k) {
+                const auto part = fb::MakeupPart(k);
+                if (slot.substr(7, sl2 - 7) != fb::makeupPartId(part)) continue;
+                fb::makeupStyle(m, part) = std::max(0, fb::makeupStyleIndex(part, slot.substr(sl2 + 1)));
+                if (part == fb::MakeupPart::Eyes) fr = {worldOf(0.5f * (lmLocal({36, 39}) + lmLocal({37, 41}))), 0.115f, hy, 0.0f, 22.0f, false, 0};
+                else if (part == fb::MakeupPart::Lips) fr = {worldOf(lmLocal({48, 54, 51, 57})), 0.17f, hy, 1.0f, 22.0f, false, 0};
+                else fr = {worldOf(lmLocal({1, 15, 30})), 0.36f, hy - 24.0f, 2.0f, 22.0f, false, 0};
+            }
+            gResearch.makeup = m;
+            applyLightingPreset(1, light);
             istate.showHair = true;
             if (gBody) gBody->enabled = false;
         } else if (slot.rfind("body/", 0) == 0 && gBody) {
@@ -873,6 +932,9 @@
         exprParams = savedExpr;
         noseParams = savedNose;
         light = savedLight;
+        gResearch.skinGrade = savedSkinGrade;
+        gResearch.eyeGrade = savedEyeGrade;
+        gResearch.makeup = savedMakeup;
         gResearch.ccBackdropMode = savedBd;
         gDisplayMode = savedDm;
         istate.showHair = savedShowHair;
@@ -1206,7 +1268,7 @@
         }
         perfLap.lap(kPsPreviews);
         const bool ccUiActive = !istate.hideUi && !useLegacyUiGlobal;
-        gResearch.ccBackdropMode = ccUiActive ? (ccUi.backdropMode + 1) : 0;
+        gResearch.ccBackdropMode = ccUiActive ? (ccUi.backdropMode == 4 ? 5 : ccUi.backdropMode + 1) : 0;   // 4 copies the still picture
         if (ccUiActive) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             if (camera.photoAspect() <= 0.0f) {
@@ -1262,7 +1324,7 @@
             const bool held = std::max({io.MouseDownDuration[0], io.MouseDownDuration[1], io.MouseDownDuration[2]}) > 0.12f;   // a click keeps the picture
             fb::StateHash H;
             H << camera.viewMatrix() << camera.projectionMatrix(float(vw) / float(std::max(vh, 1))) << vx << vy << vw << vh << fbw << fbh
-              << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.headModel << gResearch.lashSerial
+              << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.makeup << gResearch.headModel << gResearch.lashSerial
               << istate.showHair << ccUi.backdropMode << ccUi.renderTier << gSceneSerial << fb::studioHistoryVersion()
               << R.shadow.enabled << R.shadow.lightSize << R.shadow.maxPenumbraMm << R.shadow.strength << R.skin.model << R.skin.penumbraScatter
               << R.colour.exactSrgb << R.colour.toneMap;
@@ -1517,6 +1579,8 @@
                 ccCtx.skin = &gResearch.skinGrade;
                 ccCtx.eye = &gResearch.eyeGrade;
                 ccCtx.lipDental = &gResearch.lipDental;
+                ccCtx.makeup = &gResearch.makeup;
+                ccCtx.skinTone = gMakeup.skinTone();
                 ccCtx.brow = &gResearch.browParams;
                 ccCtx.lash = &gResearch.lashParams;
                 ccCtx.lashReady = lashRenderer.ready();
@@ -1628,6 +1692,11 @@
                 };
                 ccAct.applyLightingPreset = [&](int idx) {
                     applyLightingPreset(idx, light);
+                    // the soft presets are large lamps: their shadows have wide edges
+                    auto& sh = cc::rendering::features().shadow;
+                    const cc::rendering::ShadowSettings hard;
+                    sh.lightSize = idx >= 7 ? 0.40f : hard.lightSize;
+                    sh.maxPenumbraMm = idx >= 7 ? 9.0f : hard.maxPenumbraMm;
                 };
                 ccAct.setDentalCandidate = [&](int idx) {
                     setDentalCandidate(idx);
@@ -1650,6 +1719,7 @@
                     const auto& br = gResearch.browParams;
                     nlohmann::json app = {
                         {"light_preset", light.presetIdx},
+                        {"backdrop", ccUi.backdropMode},
                         {"head_export_obj", hExp.objPath},
                         {"skin_atlas_override", gResearch.skinAtlasOverride},
                         {"skin_atlas_preset", sg.skinAtlasPreset},
@@ -1692,8 +1762,9 @@
                             {"lipTintStrength", ld.lipTintStrength}, {"lipRoughness", ld.lipRoughness},
                             {"lipCreaseDepth", ld.lipCreaseDepth}, {"lipWetline", ld.lipWetline},
                             {"teethWhiteness", ld.teethWhiteness}, {"teethGloss", ld.teethGloss},
-                            {"gumPinkness", ld.gumPinkness}
+                            {"gumPinkness", ld.gumPinkness}, {"oral", fb::oralToJson(ld)}
                         }},
+                        {"makeup", fb::makeupToJson(gResearch.makeup)},
                         {"brow", {
                             {"enabled", br.enabled}, {"preset", br.preset}, {"density", br.density},
                             {"thickness", br.thickness}, {"archHeight", br.archHeight}, {"archPeakPos", br.archPeakPos},
@@ -1740,7 +1811,8 @@
                             {"philtrumDepthMm", sc.philtrumDepthMm},
                             {"teethSizePct", sc.teethSizePct}, {"teethLengthPct", sc.teethLengthPct}, {"teethArchWidthMm", sc.teethArchWidthMm},
                             {"teethUpperProtrusionMm", sc.teethUpperProtrusionMm}, {"teethLowerProtrusionMm", sc.teethLowerProtrusionMm},
-                            {"teethWorn", sc.teethWorn}, {"teethLowerShiftMm", sc.teethLowerShiftMm}, {"teethGapMm", sc.teethGapMm}, {"teethCrowding", sc.teethCrowding}, {"teethCanineMm", sc.teethCanineMm}, {"teethGumLineMm", sc.teethGumLineMm}
+                            {"teethWorn", sc.teethWorn}, {"teethLowerShiftMm", sc.teethLowerShiftMm}, {"teethGapMm", sc.teethGapMm}, {"teethCrowding", sc.teethCrowding}, {"teethCanineMm", sc.teethCanineMm}, {"teethGumLineMm", sc.teethGumLineMm},
+                            {"teethSpacingMm", sc.teethSpacingMm}, {"teethFrontPairMm", sc.teethFrontPairMm}, {"teethRoundness", sc.teethRoundness}, {"teethOverbiteMm", sc.teethOverbiteMm}, {"teethUpperShiftMm", sc.teethUpperShiftMm}, {"teethUpperDropMm", sc.teethUpperDropMm}
                         }},
                         {"nose", {
                             {"bridgeHeightMm", noseParams.bridgeHeightMm}, {"bridgeWidthMm", noseParams.bridgeWidthMm},
@@ -1818,7 +1890,8 @@
                         return p >= int(fb::ExpressionPreset::Neutral) && p <= int(fb::ExpressionPreset::PhotoMatchFLAME)
                              ? static_cast<fb::ExpressionPreset>(p) : fallback;
                     };
-                    applyLightingPreset(app.value("light_preset", light.presetIdx), light);
+                    ccAct.applyLightingPreset(app.value("light_preset", light.presetIdx));     // with the width of its shadows
+                    ccUi.backdropMode = std::clamp(app.value("backdrop", ccUi.backdropMode), 0, 4);
                     if (gBody && app.contains("body")) gBody->fromJson(app["body"].dump());
                     if (gGarmentEngine && app.contains("garment_document")) {
                         std::string ge;
@@ -1925,6 +1998,7 @@
                         ld.teethWhiteness = lj.value("teethWhiteness", ld.teethWhiteness);
                         ld.teethGloss = lj.value("teethGloss", ld.teethGloss);
                         ld.gumPinkness = lj.value("gumPinkness", ld.gumPinkness);
+                        fb::oralFromJson(lj.value("oral", nlohmann::json::object()), ld);
                     }
                     if (app.contains("brow")) {
                         const auto& bj = app["brow"];
@@ -2029,6 +2103,12 @@
                         sc.teethCrowding = scj.value("teethCrowding", 0.0f);
                         sc.teethCanineMm = scj.value("teethCanineMm", 0.0f);
                         sc.teethGumLineMm = scj.value("teethGumLineMm", 0.0f);
+                        sc.teethSpacingMm = scj.value("teethSpacingMm", 0.0f);
+                        sc.teethFrontPairMm = scj.value("teethFrontPairMm", 0.0f);
+                        sc.teethRoundness = scj.value("teethRoundness", 0.0f);
+                        sc.teethOverbiteMm = scj.value("teethOverbiteMm", 0.0f);
+                        sc.teethUpperShiftMm = scj.value("teethUpperShiftMm", 0.0f);
+                        sc.teethUpperDropMm = scj.value("teethUpperDropMm", 0.0f);
                     }
                     if (app.contains("lashes") && app["lashes"].is_object()) {
                         const auto& lj = app["lashes"];
@@ -2040,6 +2120,7 @@
                         if (lj.contains("dyeColor") && lj["dyeColor"].size() == 3) for (int k = 0; k < 3; ++k) lp.dyeColor[k] = std::clamp(lj["dyeColor"][size_t(k)].get<float>(), 0.0f, 1.0f);
                         gResearch.lashParams = lp;
                     }
+                    gResearch.makeup = fb::makeupFromJson(app.value("makeup", nlohmann::json::object()));   // none in files from before
                     if (app.contains("smile_style") && app["smile_style"].is_object())
                         for (const auto& f : fb::kSmileFields) gResearch.smile.*(f.ptr) = std::clamp(app["smile_style"].value(f.id, 0.0f), f.lo, f.hi);
                     if (app.contains("nose")) {
@@ -2210,6 +2291,7 @@
                     gResearch.skinGrade = fb::SkinGradingParams{};
                     gResearch.eyeGrade = fb::EyeGradingParams{};
                     gResearch.lipDental = fb::LipDentalParams{};
+                    gResearch.makeup = fb::MakeupParams{};
                     gResearch.browParams = fb::FBBrowParams{};
                     syncSubjectAppearance();
                     // a full reset also returns the body (shape, pose, motion, skin, outfit) and clears the keyframes
@@ -2379,7 +2461,14 @@
                 if (ccCtx.dirtyBrows) {
                     browRenderer.rebuildAndUpload(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.browParams);
                 }
-                if (gPhotoHairVisibleRequest >= 0) { istate.showHair = gPhotoHairVisibleRequest == 1; gPhotoHairVisibleRequest = -1; }
+                if (gPhotoHairVisibleRequest >= 0) {
+                    istate.showHair = gPhotoHairVisibleRequest == 1;
+                    if (light.presetIdx == 0 && ccUi.backdropMode == 0) {   // a head made from photos starts in the light photos are taken in
+                        ccAct.applyLightingPreset(9);
+                        ccUi.backdropMode = 4;
+                    }
+                    gPhotoHairVisibleRequest = -1;
+                }
                 // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
                 if (gFBH) {   // no follicles on the ears of this head
                     const fbh::HeadModel& hm = gFBH->head();

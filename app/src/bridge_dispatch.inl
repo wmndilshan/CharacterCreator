@@ -585,26 +585,8 @@
                         if (params.value("clear", false)) {
                             we.clearFootwear();
                         } else {
-                            const std::string kindStr = params.value("kind", std::string("sneaker"));
-                            const std::string sockStr = params.value("sock", std::string("none"));
-                            const auto fk = clo3d::footwearKindFromKey(kindStr);
-                            const auto sk = clo3d::sockStyleFromKey(sockStr);
-                            auto fdef = clo3d::FootwearDefinition::make(fk, sk);
-                            if (params.contains("heelHeightMm") && params["heelHeightMm"].is_number()) {
-                                fdef.heel.heelHeight = std::clamp(params["heelHeightMm"].get<float>(), 15.0f, 120.0f) * 0.001f;
-                            }
-                            if (params.contains("upperColor") && params["upperColor"].is_array() && params["upperColor"].size() >= 3) {
-                                const auto& c = params["upperColor"];
-                                fdef.slot(clo3d::FootwearRegion::Upper).overrideColor = true;
-                                fdef.slot(clo3d::FootwearRegion::Upper).color = clo3d::Vec3(c[0].get<float>(), c[1].get<float>(), c[2].get<float>());
-                                fdef.slot(clo3d::FootwearRegion::HeelCounter).overrideColor = true;
-                                fdef.slot(clo3d::FootwearRegion::HeelCounter).color = fdef.slot(clo3d::FootwearRegion::Upper).color;
-                            }
-                            if (params.contains("soleColor") && params["soleColor"].is_array() && params["soleColor"].size() >= 3) {
-                                const auto& c = params["soleColor"];
-                                fdef.slot(clo3d::FootwearRegion::Outsole).overrideColor = true;
-                                fdef.slot(clo3d::FootwearRegion::Outsole).color = clo3d::Vec3(c[0].get<float>(), c[1].get<float>(), c[2].get<float>());
-                            }
+                            clo3d::FootwearDefinition fdef;
+                            if (const std::string why = fb::readFootwear(params, fdef); !why.empty()) { bridgeFailReq(r, "INVALID_PARAMS", why); return; }
                             std::string err;
                             if (!we.applyFootwearDefinition(fdef, &err)) { bridgeFailReq(r, "FOOTWEAR_FAILED", err); return; }
                             if (!ctx.body->enabled) ctx.body->enabled = true;
@@ -710,11 +692,11 @@
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
                              "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video",
-                             "body.ik", "body.grab", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
+                             "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "skin.look", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
+                             "render.lighting", "render.backdrop", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
                         n.insert(n.end(), fb::detailOpNames().begin(), fb::detailOpNames().end());
                         return n;
                     }()},
@@ -1315,7 +1297,7 @@
                     } else if (op.rfind("body.", 0) == 0 || op == "accessory.wear" || op == "cloth.dynamics") {
                         if (!ctx.body || !ctx.body->ready()) { bad("UNAVAILABLE", "body not available"); return; }
                         fb::BodySystem& b = *ctx.body;
-                        if (op != "body.enable" && !b.enabled) b.enabled = true;
+                        if (op != "body.enable" && op != "accessory.wear" && !b.enabled) b.enabled = true;   // earrings and glasses need no body
                         if (op == "body.enable") b.enabled = v.value("on", true);
                         else if (op == "body.preset") {
                             const int i = apply19::indexOf(fb::BodySystem::bodyPresetNames(), v.value("name", std::string()));
@@ -1722,12 +1704,26 @@
                             const std::string c = v.value("chain", std::string());
                             if (!kChains.count(c) || !v.contains("target") || v["target"].size() != 3) { bad("INVALID_PARAMS", "body.ik needs chain (left_arm|right_arm|left_leg|right_leg) and target [x,y,z] (world m)"); return; }
                             const glm::vec3 t(v["target"][0].get<float>(), v["target"][1].get<float>(), v["target"][2].get<float>());
+                            const bool was = b.ikAvoidBody;
+                            b.ikAvoidBody = v.value("avoid_body", was);
                             res["error_m"] = b.solveIK(kChains.at(c), t, 8);
+                            b.ikAvoidBody = was;
+                        } else if (op == "body.untangle") {
+                            res["moved_cm"] = b.untangleLimbs() * 100.0f;
                         } else if (op == "accessory.wear") {
                             const std::string n = apply19::lc(v.value("name", std::string()));
                             bool found = false;
-                            for (auto& g : b.garments()) if (g.procedural && apply19::lc(g.name) == n) { g.visible = v.value("on", true); found = true; }
-                            for (auto& h : b.headAccessories()) if (apply19::lc(h.name) == n) { h.visible = v.value("on", true); found = true; }
+                            for (auto& g : b.garments()) if (g.procedural && apply19::lc(g.name) == n) { g.visible = v.value("on", true); b.enabled = b.enabled || g.visible; found = true; }
+                            for (auto& h : b.headAccessories()) if (apply19::lc(h.name) == n) {
+                                h.visible = v.value("on", true); found = true;
+                                if (v.contains("color") && v["color"].is_array() && v["color"].size() == 3 && v["color"][0].is_number() && v["color"][1].is_number() && v["color"][2].is_number())
+                                    h.color = glm::clamp(glm::vec3(v["color"][0].get<float>(), v["color"][1].get<float>(), v["color"][2].get<float>()), 0.0f, 1.0f);
+                                if (v.contains("material")) {
+                                    const std::string mt = v["material"].is_string() ? v["material"].get<std::string>() : std::string();
+                                    if (!h.canBePearl() || (mt != "metal" && mt != "pearl")) { bad("INVALID_PARAMS", "material is metal or pearl, for studs and earrings"); return; }
+                                    h.setMetal(mt == "metal");
+                                }
+                            }
                             if (!found) { bad("UNKNOWN_ACCESSORY", "unknown accessory (cmd.catalog body.accessories)"); return; }
                             b.markGarmentsDirty();
                         } else if (op == "cloth.dynamics") {
@@ -1844,6 +1840,12 @@
                         if (i < 0 || !act.applyLightingPreset) { bad("UNKNOWN_PRESET", "unknown lighting (cmd.catalog lighting)"); return; }
                         act.applyLightingPreset(i);
                         if (ctx.lightPresetIdx) *ctx.lightPresetIdx = i;
+                    } else if (op == "render.backdrop") {
+                        static const std::vector<std::string> kNames = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"};
+                        const int i = apply19::indexOf(kNames, v.value("name", std::string()));
+                        if (i < 0) { bad("UNKNOWN_PRESET", "backdrop: Dark Slate | Warm Portrait | Neutral Studio | Minimal Dark | Light Studio"); return; }
+                        ccUi.backdropMode = i;
+                        res["name"] = kNames[size_t(i)];
                     } else if (op == "render.quality") {
                         const int i = apply19::indexOf(apply19::qualityTiers(), v.value("name", std::string()));
                         if (i < 0) { bad("UNKNOWN_PRESET", "unknown quality tier (cmd.catalog quality)"); return; }
@@ -1875,6 +1877,19 @@
                         res["head_shader"] = (gResearch.useFastHeadShader && mode == 0) ? "face_pbr_fast" : "face_pbr";
                         if (mode == 31) res["scale"] = 0.5;
                         res["encoding"] = (mode >= 30) ? "exact sRGB" : (cc::rendering::features().colour.exactSrgb ? "exact sRGB" : "legacy");
+                    } else if (op == "render.light") {
+                        // the sliders of Scene > Lights
+                        const struct { const char* key; float* p; float lo, hi; } kF[] = {
+                            {"key_azimuth_deg", ctx.keyAzDeg, -180.0f, 180.0f}, {"key_elevation_deg", ctx.keyElDeg, -30.0f, 80.0f}, {"key", ctx.keyIntensity, 0.0f, 6.0f},
+                            {"fill", ctx.fillIntensity, 0.0f, 3.0f}, {"rim", ctx.rimIntensity, 0.0f, 3.0f}, {"ambient", ctx.ambientStrength, 0.0f, 1.5f}};
+                        for (const auto& f : kF)      // check everything before anything changes
+                            if (v.contains(f.key) && (!f.p || !v[f.key].is_number() || v[f.key].get<float>() < f.lo || v[f.key].get<float>() > f.hi)) {
+                                bad("INVALID_ARGUMENTS", std::string(f.key) + " must be in [" + std::to_string(int(f.lo)) + ", " + std::to_string(f.hi).substr(0, 5) + "]"); return;
+                            }
+                        for (const auto& f : kF) {
+                            if (f.p && v.contains(f.key)) *f.p = v[f.key].get<float>();
+                            if (f.p) res[f.key] = *f.p;
+                        }
                     } else if (op == "render.light_rig") {
                         // rotate the whole key/fill/rim rig about the vertical axis (the Render tab's "Rig rotation")
                         if (!v.contains("yaw_deg") || !v["yaw_deg"].is_number()) { bad("INVALID_ARGUMENTS", "render.light_rig needs yaw_deg"); return; }
@@ -2489,11 +2504,8 @@
                         if (v.value("clear", false)) {
                             we.clearFootwear();
                         } else {
-                            const auto fk = clo3d::footwearKindFromKey(v.value("kind", std::string("sneaker")));
-                            const auto sk = clo3d::sockStyleFromKey(v.value("sock", std::string("none")));
-                            auto fdef = clo3d::FootwearDefinition::make(fk, sk);
-                            if (v.contains("heelHeightMm") && v["heelHeightMm"].is_number())
-                                fdef.heel.heelHeight = std::clamp(v["heelHeightMm"].get<float>(), 15.0f, 120.0f) * 0.001f;
+                            clo3d::FootwearDefinition fdef;
+                            if (const std::string why = fb::readFootwear(v, fdef); !why.empty()) { bad("INVALID_PARAMS", why); return; }
                             std::string err;
                             if (!we.applyFootwearDefinition(fdef, &err)) { bad("FOOTWEAR_FAILED", err); return; }
                             if (!ctx.body->enabled) ctx.body->enabled = true;

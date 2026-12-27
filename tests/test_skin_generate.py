@@ -61,6 +61,15 @@ def test_tone_stays_human_under_coloured_light(light):
     assert abs(float(t @ g.LUM) - float(np.median(im @ g.LUM))) < 0.02
 
 
+def test_overexposed_photo_gives_no_paper_white_skin():
+    one = np.ones((W, W), np.float32)
+    im = skin()
+    y = float(np.median(im @ g.LUM))
+    lit = np.clip(im * (0.62 / y), 0, 1)
+    t = g.person_tone(lit, one, one)
+    assert g.Y_KNEE < float(t @ g.LUM) <= g.Y_TOP
+
+
 def test_generated_skin_keeps_the_tone_and_has_detail():
     tone = np.float32([0.45, 0.24, 0.14])
     s = g.generate(tone, tone * np.float32([0.8, 0.55, 0.65]))
@@ -110,11 +119,30 @@ def test_regional_colour_keeps_pigment_and_drops_the_light():
     n, tone = ball(), np.float32([0.45, 0.24, 0.14])
     im = skin(tone) * (0.55 + 0.45 * n[..., 0] + 0.25 * n[..., 1])[..., None]            # lamp from one side
     y, x = np.mgrid[0:W, 0:W].astype(np.float32)
-    im *= np.exp(-0.4 * np.exp(-((x - 400) ** 2 + (y - 400) ** 2) / (2 * 40.0 ** 2)))[..., None]      # a dark patch of skin
+    for cx, cy in ((400, 400), (270, 590), (400, 600)):                 # dark patches: eye socket, cheek, beside the mouth
+        im *= np.exp(-0.4 * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * 40.0 ** 2)))[..., None]
     off = m.regional(im, n, np.ones((W, W), np.float32), tone)
     lum = off @ g.LUM
     assert abs(lum[512, 200] - lum[512, 820]) < 0.08                    # the lamp made these differ by a factor of three
-    assert lum[400, 400] < lum[650, 650] - 0.2
+    assert lum[590, 270] < lum[750, 650] - 0.2
+    assert lum[590, 270] < lum[400, 400] - 0.04                         # the socket's is mostly its shadow
+    assert lum[590, 270] < lum[600, 400] - 0.04                         # and so is the smile line's
+
+
+def test_light_of_two_colours_is_not_skin():
+    """sun on one side and sky on the other: the generated face has the same colour left and right"""
+    tone = np.float32([0.45, 0.24, 0.14])
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    side = np.tanh((x / W - m.CENTRE) / 0.08)[..., None]
+    socket = g.ellipse(np.abs(x / W - m.CENTRE), y / W, 0.107, 0.40, 0.07, 0.05, 0.6)[..., None]      # on both sides: skin
+    im = skin(tuple(tone)) * np.exp(side * np.float32([0.10, 0.0, -0.18]) - 0.35 * socket)
+    n = np.dstack([np.zeros((W, W)), np.zeros((W, W)), np.ones((W, W))]).astype(np.float32)
+    off = m.regional(im, n, np.ones((W, W), np.float32), tone)
+    at = lambda u, v: off[int(v * W), int(u * W)]    # noqa: E731
+    left = np.abs(at(m.CENTRE - 0.15, 0.6) - at(m.CENTRE + 0.15, 0.6))
+    assert left[0] < 0.20 / 4 and left[2] < 0.36 / 4                    # of the light's difference (ASYMMETRY keeps a fifth)
+    assert at(m.CENTRE - 0.107, 0.40) @ g.LUM < at(m.CENTRE - 0.107, 0.60) @ g.LUM - 0.12
+    assert np.abs(off[..., 2] - off[..., 1]).max() < 0.16
 
 
 def test_regional_colour_shows_no_hair_or_edges():
@@ -144,3 +172,91 @@ def test_folds_become_relief_only_on_bare_skin():
 def test_black_hair_gets_black_pigment_and_brown_stays_brown():
     from hair_analysis import black_hair
     assert black_hair(6.5, 0.0) == 10.5 and black_hair(6.5, 0.8) == 6.5 and black_hair(3.0, 0.1) == 3.0
+
+
+def test_glossy_black_hair_under_dark_brows_is_black():
+    from hair_analysis import black_hair
+    assert black_hair(3.5, 0.0, 5.9, 0.185) == 10.5
+    assert black_hair(3.0, 0.0, 6.2, 0.48) == 3.0          # light in the picture: grey or bleached
+    assert black_hair(3.5, 0.0, 3.0, 0.185) == 3.5         # fair brows
+    assert black_hair(3.5, 0.6, 5.9, 0.185) == 3.5         # warm: brown
+
+
+def test_a_smile_does_not_wrinkle_the_resting_face():
+    assert g.resting_folds(None) == 1.0 and g.resting_folds([0.1] * 15) == 1.0
+    assert g.resting_folds([2.5, 0.3, 0.4, 2.7, 0.4, 0.3, 0.8, -2.9, -0.1, 0.8, 0, 0, 0, 0, 0]) == pytest.approx(0.2)
+
+
+def test_stated_colour(monkeypatch):
+    monkeypatch.setenv("CC_SKIN_TONE", "#D9A884")
+    t = g.stated_colour("CC_SKIN_TONE")
+    assert np.allclose(np.round(g.to_srgb(t) * 255), [0xD9, 0xA8, 0x84])
+    monkeypatch.setenv("CC_SKIN_TONE", "tan")
+    assert g.stated_colour("CC_SKIN_TONE") is None
+
+
+def test_socket_shade_stays_light():
+    """a shadow in the eye socket is not painted into the skin"""
+    n, tone = ball(), np.float32([0.45, 0.24, 0.14])
+    y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
+    im = np.ones((W, W, 3), np.float32) * tone
+    eye = np.maximum(g.ellipse(x, y, 0.392, 0.40, 0.08, 0.06), g.ellipse(x, y, 0.606, 0.40, 0.08, 0.06))
+    im *= np.exp(-0.7 * eye)[..., None]
+    off = g.regional(im, n, np.ones((W, W), np.float32), tone)
+    assert off[int(0.40 * W), int(0.392 * W)].min() > -0.16
+
+
+def test_a_mole_opposite_a_shadow_is_kept():
+    """a broad faint spot with a twin across the face is a fold; a sharp one is a mole wherever its mirror image lies"""
+    im = skin()
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    mx, my = int(0.69 * W), int(0.56 * W)
+    im *= np.exp(-0.6 * np.exp(-((x - mx) ** 2 + (y - my) ** 2) / (2 * 2.6 ** 2)))[..., None]
+    im *= np.exp(-0.5 * np.exp(-((x - (2 * g.CENTRE * W - mx)) ** 2 + (y - my) ** 2) / (2 * 4.0 ** 2)))[..., None]
+    assert any(np.hypot(q[0] - mx, q[1] - my) < 3 for q in g.find_marks(im, np.ones((W, W), np.float32)))
+
+
+def test_pimples_stand_up_and_moles_hardly():
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32)
+    spot = lambda cx: np.exp(-((x - cx) ** 2 + (y - 300) ** 2) / (2 * 2.0 ** 2))[..., None]    # noqa: E731
+    im = skin() * np.exp(spot(300) * np.float32([-0.1, -0.6, -0.6]) + spot(600) * np.float32([-0.6, -0.6, -0.6]))
+    h = g.marks_relief([(300, 300, 2.0, 0.2), (600, 300, 2.0, 0.2)], im)
+    assert 0.15 < h[300, 300] < 0.35 and 0 < h[300, 600] < 0.10 and not h[:, 320:580].any()
+
+
+def test_unevenness_follows_the_person_within_limits():
+    ok = np.ones((W, W), np.float32)
+    flat = g.unevenness(np.ones((W, W, 3), np.float32) * 0.3, ok)
+    rng = np.random.default_rng(1)
+    n = g.blur(rng.standard_normal((W, W)).astype(np.float32), 5.0)
+    rough = g.unevenness(0.3 * np.exp(0.05 * n / n.std())[..., None] * np.ones(3, np.float32), ok)
+    assert flat == (pytest.approx(1.2), pytest.approx(1.3)) and flat[1] < rough[1] <= 2.4
+
+
+def test_small_spots_stay_faint():
+    s = g.blemishes(1, 1.0)
+    assert np.isfinite(s).all() and s.min() < -0.08 and s.min() > -0.75 and (np.abs(s).max(-1) > 0.03).mean() < 0.02
+    assert np.array_equal(s, g.blemishes(1, 1.0))
+
+
+def test_no_beard_is_assumed_only_after_a_search():
+    assert g.bearded(None) and g.bearded({"detected": True}) and g.bearded({"detected": False, "peak_region_coverage": 0.2})
+    assert not g.bearded({"detected": False, "skipped": "gender female"})
+
+
+def test_dark_iris_has_no_coloured_rings():
+    from eye_texture import plain_iris
+    c = np.linspace(0.25, 1.3, 8)
+    dark = np.float32([[.03, .03, .07], [.05, .05, .10], [.04, .04, .10], [.03, .03, .09], [.08, .09, .16], [.3, .3, .4], [.45, .47, .54], [.45, .47, .54]])
+    p = plain_iris(c, dark)
+    assert np.allclose(p[:, 1] / p[:, 2], p[0, 1] / p[0, 2]) and 0.6 < p[0, 1] / p[0, 2] < 0.8 and p[1:5, 2].min() > 0.12
+    blue = np.tile(np.float32([.55, .42, .30]), (8, 1))
+    assert np.allclose(plain_iris(c, blue)[3], blue[3], rtol=0.05)
+
+
+def test_a_swatch_gives_brightness_and_the_photo_the_hue():
+    stated, seen = np.float32([0.716, 0.381, 0.216]), np.float32([0.70, 0.40, 0.31])
+    t = g.agreed_tone(stated, seen)
+    assert abs(float(t @ g.LUM) - float(stated @ g.LUM)) < 1e-4
+    assert stated[2] / stated[1] < t[2] / t[1] < seen[2] / seen[1]
+    assert abs(t[2] / t[1] - seen[2] / seen[1]) < abs(t[2] / t[1] - stated[2] / stated[1])

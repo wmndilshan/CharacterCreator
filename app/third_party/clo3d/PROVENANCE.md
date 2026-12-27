@@ -25,3 +25,19 @@ loops) and `updateArmFacing` run as OpenMP loops. Each iteration writes only its
 through `treeOverride` (no lazy refit), so results are identical for any thread count
 (`tests/native/body_collider_test.cpp`). Marked `CharacterCreator:` in the file; the patch above was regenerated
 and still lists the same 8 headers. `D:\clo3d` was only read (no checkout, reset or write).
+
+## Change 2026-12-27 (open shirt, tucked tee)
+
+- `fitting/BlouseGarments.h`, `pattern/BlousePatternGenerator.h`: a collar with pointed fronts (`collarHeight`), a front
+  that is not sewn shut (`openFront`), `sleeveTaper`, `capEase`, `shoulderExtend`, sleeves to the wrist.
+- `fitting/AvatarGarments.h`, `fitting/GarmentDocument.h`: neckline, sleeve length and `tuckedIn` for the set-in tee.
+- `garment/SewnGarmentBuilder.h`, `fitting/GarmentSimulation.h`: tacking thread (`SewnGarment::basting`). It holds the open
+  fronts together while the sleeves are sewn and is cut before the shirt hangs from the back and sides of its neck (`hangers`).
+- `fitting/OutfitBuilder.h`: a tucked top and the bottoms that hold it do not collide.
+
+The defaults build the same garments as before. The patch above was regenerated against `8dc35d5` and lists 11 headers.
+
+## Change 2026-12-27 (sloped shoulders)
+
+- `fitting/BlouseGarments.h`, `fitting/GarmentDocument.h`: `shoulderSlope` (0 to 0.06 m) lowers the outer end of the shoulder seam. 0, the default,
+  builds the same shirt as before. The patch above does not contain these four lines.

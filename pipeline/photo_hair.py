@@ -307,7 +307,83 @@ def length_field(f, az, el):
 
 
 # ---------------------------------------------------------------- all photos
-def measure(V, F, ear_ids, eyeballs, views, init, log=print):
+def find_ponytail(head, T, w):
+    """where the hair is tied: on hair combed into a tail the strands of the back and the sides all point to one place on the back
+    of the head; loose hair falls down instead. T: strand axes per cell (east, north), w: how sure. Returns (azimuth, elevation,
+    scores) or None. The limits stand between two tied and four loose or half-loose heads (docs/photo-pipeline.md)"""
+    el, az = head.el2, np.abs(head.az2)
+    back, side = (el > -15) & (az > 100) & (w > 0.15), (el > -15) & (np.abs(az - 90) < 35) & (w > 0.15)
+    if back.sum() < 200 or side.sum() < 200:
+        return None
+
+    def agree(a, e, m):
+        a, e = np.radians(a), np.radians(e)
+        g = np.array([np.sin(a) * np.cos(e), np.sin(e), np.cos(a) * np.cos(e)])
+        D = head.D[m]
+        t = g - (D @ g)[:, None] * D
+        x = np.stack([(t * head.east[m]).sum(1), (t * head.north[m]).sum(1)], -1)
+        n = np.linalg.norm(x, axis=1)
+        c = (x * T[m]).sum(1) / np.maximum(n, 1e-9)
+        k = (w * head.area)[m] * np.clip(n / 0.3, 0, 1)                             # next to the tie every direction points to it
+        return float((k * (2 * c * c - 1)).sum() / max(k.sum(), 1e-12))
+    best, a, e = max((agree(a, e, back), a, e) for a in range(150, 211, 6) for e in range(-54, 55, 6))
+    down, sides = agree(180, -85, back), max(agree(a, q, side) for q in range(e - 18, e + 19, 6))
+    if best < 0.85 or best - down < 0.6 or sides < 0.55 or not -36 <= e <= 48:
+        return None
+    return float(a if a <= 180 else a - 360), float(e), (round(best, 2), round(down, 2), round(sides, 2))
+
+
+def tail_of(pony, low_cm, cut):
+    """the style's tie for a found ponytail; low_cm: where the hair ends below the head centre, cut: the picture ends there first"""
+    length = float(np.clip(low_cm + (10.0 if cut else 0.0) + 14.0 * np.sin(np.radians(pony[1])) + 3.0, 12, 60))
+    return {"kind": "ponytail", "region": "all", "azimuthDeg": pony[0], "elevationDeg": pony[1], "tailLengthCm": round(length, 1), "tailSpread": 0.58}
+
+
+def hair_low(head, views, obs, wide=0.03):
+    """[(how far below the head centre a view shows hair at least this wide, metres, cut off by the picture)] of the side and back photos"""
+    out = []
+    for v, o in zip(views, obs):
+        ys = np.nonzero((o["hair"] > 0).sum(1) > wide * o["m_px"])[0] if v.get("around") else []
+        if len(ys):
+            p, _ = v["project"](np.stack([head.C, head.C - [0, 0.1, 0]]))
+            out.append((float((ys[-1] - p[0, 1]) / (p[1, 1] - p[0, 1]) * 0.1), bool(ys[-1] >= o["hair"].shape[0] - 3)))
+    return out
+
+
+def find_low_bun(head, views, obs):
+    """tied hair of which nothing hangs down is wound up at the back. Its height and size come from how it stands off the back of
+    the head in the side photos"""
+    low = hair_low(head, views, obs)
+    if len(low) < 3 or any(cut for _, cut in low) or max(a for a, _ in low) > 0.135:
+        return None
+    at, tall = [], []
+    ids = (head.P + head.n * 0.018)[head.el2 > -10]
+    for v, o in zip(views, obs):
+        if not v.get("around") or v["name"] == "back":
+            continue
+        q, _ = v["project"](ids.reshape(-1, 3))
+        m = np.zeros(o["hair"].shape, np.uint8)
+        cv2.fillConvexPoly(m, cv2.convexHull(np.round(q).astype(np.int32)), 1)
+        k = max(3, int(0.012 * o["m_px"])) | 1
+        blob = cv2.morphologyEx(((o["hair"] > 0) & (m == 0)).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        p, _ = v["project"](np.stack([head.C, head.C - [0, 0.1, 0], head.C - [0, 0, 0.1]]))
+        behind = np.sign(p[2, 0] - p[0, 0])
+        x = np.arange(m.shape[1])
+        blob[:, (x - p[0, 0]) * behind < 0.05 * o["m_px"]] = 0
+        blob[int(np.clip(p[0, 1] + 0.75 * (p[1, 1] - p[0, 1]), 0, len(blob))):] = 0                  # the hair of the nape
+        n, _, st, cen = cv2.connectedComponentsWithStats(blob)
+        if n < 2:
+            continue
+        i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+        at.append(-(cen[i][1] - p[0, 1]) / (p[1, 1] - p[0, 1]) * 0.1)
+        tall.append(st[i, cv2.CC_STAT_HEIGHT] / o["m_px"])
+    y = float(np.median(at)) if at else -0.02
+    radius = float(np.clip(0.5 * np.median(tall), 0.030, 0.050)) if tall else 0.038
+    return {"kind": "bun", "region": "all", "azimuthDeg": 180.0, "elevationDeg": round(float(np.degrees(np.arcsin(np.clip(y / 0.11, -0.45, 0.6)))), 1),
+            "liftMm": 8.0, "tailLengthCm": 0.0, "bunRadiusCm": round(100 * radius, 1)}
+
+
+def measure(V, F, ear_ids, eyeballs, views, init, log=print, tail=None):
     """V, F: the head (FLAME vertices, metres); views: [{"name", "bgr", "parse", "project", "eye"}]; init: hair_analysis.hair_init
     result (class, base_style, fields) or None. Returns {"fields": style fields incl. photoHair, "report"} or None."""
     views = [v for v in views if v.get("parse") is not None]
@@ -348,6 +424,8 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
         low = np.where(hang, head.P[..., 1], np.inf).min(0)
         fringe = {"share": round(fr_share, 2), "lowest_y": float(np.median(low[fringe_cols & (np.abs(head.az) < 45)]))}
         use[:, cv2.dilate(fringe_cols.astype(np.uint8)[None], np.ones((1, 9)))[0] > 0] = 0
+        if fringe["lowest_y"] < head.C[1] - 0.05:                   # down past the cheeks: long hair falling beside the face
+            fringe = {}
     # loose hair in front of the ears or on the neck is no hairline either
     use = np.where((anat < -0.020) & (c > 0), 0, use)
     use = np.where(anat < -0.045, np.minimum(use, 1.0), use)
@@ -395,7 +473,7 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
     hm = hn / np.maximum(hd, 1e-6)
     bun = None
     if cls_name != "short" and not loose:                           # seen from all sides, hanging hair is no bun
-        bun = find_bun(head, views, obs, rep)
+        bun = find_bun(head, views, obs, rep) or (None if tail else find_low_bun(head, views, obs))
     if cls_name != "short" and not loose or bun:                                  # gathered hair above the head is no layer on the scalp
         hd = np.where(hm > 0.038, 0, hd)
     hull = np.minimum.reduce([o["exit"] for o in obs])
@@ -492,8 +570,20 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
         rep["length_cm"] = {"top": fields["lengthTopCm"], "side": fields["lengthSideCm"], "back": fields["lengthBackCm"]}
     if loose:
         dens = _hem(head, c, seen, flow, fields, init, rep, views, obs)
+        pony = None if fringe or rep.get("ear_seen_cm2", 0) < 9 else find_ponytail(head, T, tw)
+        if pony:                                                # measured again as hair pulled to that place
+            log(f"hair: tied at the back, azimuth {pony[0]:.0f}, elevation {pony[1]:.0f}, agreement {pony[2]}")
+            tie = tail_of(pony, rep.get("hem_below_centre_cm", 18.0), rep.get("hem_cut_by_photo"))
+            old = {k: x for k, x in (init or {}).get("fields", {}).items() if not k.startswith(("length", "cut"))}
+            old.update({k: fields[k] for k in ("curlPattern", "part", "partOffset") if k in fields})
+            return measure(V, F, ear_ids, eyeballs, views, {**(init or {}), "class": "tied", "base_style": "ponytail_low", "evidence": {"certain": True}, "fields": old},
+                           log, tail=(tie, pony[2], old))
         if fringe:                                              # it ends where the forehead below it is seen bare
             dens = dens * (1 - smooth(((c < -0.2) & (seen > 0.3) & front & (anat < -0.006) & (el > -25)).astype(float), 0.8))
+    if cls_name == "tied" and around and not bun and not tail:      # known to be tied from the start: the place still comes from the strands
+        pony, low = find_ponytail(head, T, tw), hair_low(head, views, obs)
+        if pony and low:
+            tail = (tail_of(pony, 100 * float(np.median([a for a, _ in low])), np.mean([q for _, q in low]) > 0.5), pony[2], {})
     fields.update(hairlineOffsetMm=0.0, highlightFraction=0.0)                      # the preset's dyed streaks are not the person's
     if (init or {}).get("fields", {}).get("bangsLengthCm") and not fringe:          # the photos show no hair hanging over the forehead
         fields["bangsLengthCm"] = 0.0
@@ -506,6 +596,9 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print):
         rep["fringe"] = {**fringe, "drop_mm": round(1000 * drop, 1)}
     if bun:
         fields["ties"] = [bun]
+    elif tail:
+        fields.update({**tail[2], **fields, "ties": [tail[0]], "tuckBehindEars": True, "lengthTopCm": 40.0, "lengthSideCm": 40.0, "lengthBackCm": 40.0, "cutEnabled": False})
+        rep["ponytail"] = {**tail[0], "agreement": tail[1]}
     s = FINE
     ch = np.stack([sd[::s, ::s] / 0.5e-3 + 128, 255 * hw[::s, ::s], h[::s, ::s] / 0.4e-3, 255 * hc[::s, ::s], 128 + 32 * np.log2(np.maximum(ratio[::s, ::s], 1e-2)),
                    128 + 127 * flow[..., 0], 128 + 127 * flow[..., 1], 255 * dens[::s, ::s]])
@@ -629,6 +722,22 @@ def tinted(m, sigma, gain=(1.0, 1.0, 1.0)):
     ratio = np.clip((base + d) / base, 0.35, 2.2)
     ch = np.clip(np.round(128 + 64 * np.log2(ratio)), 0, 255).astype(np.uint8).transpose(2, 0, 1)
     return encode(m["head"].C, m["map"], ch, m.get("rows"))
+
+
+def without_sideburns(text):
+    """the style text without hair roots in front of the ears below their top: a person without facial hair has none there, and
+    loose strands hanging down before the ear were measured as hair that grows on the cheek"""
+    if text[:6] not in ("ccph1:", "ccph2:", "ccph3:"):
+        return text
+    raw = np.frombuffer(base64.b64decode(text[6:]), np.uint8).copy()
+    m = raw[12:12 + EL * AZ].reshape(EL, AZ)                              # channel 0: mm / 0.5 inside the hairline, + 128
+    el, az = np.meshgrid(STEP * np.arange(EL) - 90.0, STEP * np.arange(AZ) - 180.0, indexing="ij")
+    side = np.abs(az)                                                     # 0 the face, 90 an ear
+    # the edge runs down from the temple to the top of the ear; a level one left a loose tuft standing at its front corner
+    edge = -12.0 + 0.7 * np.clip(84.0 - side, 0, 30)
+    cut = smoothstep(38, 46, side) * (1 - smoothstep(86, 94, side)) * (1 - smoothstep(edge - 8, edge, el))
+    m[:] = np.clip(np.round(m - 100.0 * cut), 0, 255).astype(np.uint8)    # 50 mm outside where it is cut
+    return text[:6] + base64.b64encode(raw.tobytes()).decode()
 
 
 def _chin_y(head):

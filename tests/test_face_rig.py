@@ -128,8 +128,10 @@ def main():
             except BridgeError as e:
                 check("refuses " + code + " and changes nothing", code in str(e) and abs(fc()["mouth.smile.L"] - 0.8) < 1e-4, str(e))
         r = rig(reset=True, values={"brow.inner": 1.0, "brow.outer": 1.0})
+        check("a new face wrinkles gently", 0.2 < r["wrinkles_shown"].get("forehead", 0) < 0.6, r)
+        r = rig(reset=True, values={"brow.inner": 1.0, "brow.outer": 1.0}, wrinkle_auto=1.0)
         check("raised brows wrinkle the forehead", r["wrinkles_shown"].get("forehead", 0) > 0.6 and "chin" not in r["wrinkles_shown"], r)
-        b.call("studio.undo")
+        b.call("studio.undo"); b.call("studio.undo")
         check("undo brings the face back", abs(fc()["mouth.smile.L"] - 0.8) < 1e-3, fc()["mouth.smile.L"])
         # ---- on the face in the viewport
         rig(reset=True)

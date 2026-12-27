@@ -12,6 +12,7 @@
 #include "cc/rendering/RenderFeatures.hpp"
 #include "fitting/BodyColliderSetup.h"
 #include "fitting/GarmentSimulation.h"
+#include "footwear/FootwearSerializer.h"
 
 #include <nlohmann/json.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -2360,7 +2361,8 @@ void BodySystem::updateGarments() {
             g.simInit = clothDynamics && g.dynamic;
             g.prevPinCenter = pinCtr;
             g.hasPrevPinCenter = (pinCnt > 0);
-            uploadGarment(g, g.target);
+            if (!clothDynamics) relaxBound(g, g.simPos);
+            uploadGarment(g, g.simPos);
         } else if (g.hasPrevPinCenter && pinCnt > 0 && clothCarry <= 0.0f) {
             const glm::vec3 jump = pinCtr - g.prevPinCenter;
             const float jLen = glm::length(jump);
@@ -2541,6 +2543,43 @@ void BodySystem::uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& fit
         glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(db.size() * sizeof(float)), db.data());
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+// Cloth that only follows the body: at a sharp bend the skin under it folds and spreads, and copying that tears the sleeve
+// open. A few passes bring the fabric back to its own size, outside the skin and under the garment on top of it.
+void BodySystem::relaxBound(const BodyGarment& g, std::vector<glm::vec3>& P) const {
+    const size_t nv = P.size();
+    if (g.procedural || g.clothEdges.empty() || g.saree.enabled || g.bodyN.size() != nv || g.bodyD.size() != nv) return;
+    bool bent = false;      // the pose it was cut for needs nothing
+    for (const auto& ce : g.clothEdges) {
+        const float l = glm::length(P[ce.b] - P[ce.a]);
+        if (l > 1.18f * ce.restLen + 0.001f || l < 0.55f * ce.restLen - 0.001f) { bent = true; break; }
+    }
+    if (!bent) return;
+    for (int it = 0; it < 14; ++it) {
+        for (const auto& ce : g.clothEdges) {
+            const glm::vec3 d = P[ce.b] - P[ce.a];
+            const float l = glm::length(d);
+            if (l < 1e-6f) continue;
+            const float want = std::clamp(l, 0.70f * ce.restLen, 1.06f * ce.restLen);
+            if (want == l) continue;
+            const glm::vec3 m = d * (0.45f * (l - want) / l);
+            P[ce.a] += m; P[ce.b] -= m;
+        }
+        for (const auto& cs : g.clothSeams) {
+            const glm::vec3 m = 0.5f * (P[cs.b] - P[cs.a]);
+            const float l = 2.0f * glm::length(m);
+            if (l <= cs.restLen || l < 1e-6f) continue;
+            const float k = (l - cs.restLen) / l;
+            P[cs.a] += m * k; P[cs.b] -= m * k;
+        }
+        for (size_t i = 0; i < nv; ++i) {
+            P[i] += 0.06f * (g.target[i] - P[i]);
+            const float out = glm::dot(P[i], g.bodyN[i]);
+            if (out < g.bodyD[i] && out > g.bodyD[i] - 0.05f) P[i] += g.bodyN[i] * (g.bodyD[i] - out);
+            else if (g.coverD.size() == nv && out > g.coverD[i] && g.coverD[i] < 1e8f) P[i] -= g.bodyN[i] * (out - g.coverD[i]);
+        }
+    }
 }
 
 static bool isTopKind(const std::string& k) {
@@ -4015,10 +4054,12 @@ void BodySystem::buildProceduralAccessories() {
     }
 }
 
-void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW) {
+void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW,
+                                const glm::vec3& studL, const glm::vec3& studR) {
     std::vector<bool> vis;
     std::vector<glm::vec3> cols;
-    for (const auto& a : headAcc_) { vis.push_back(a.visible); cols.push_back(a.color); }
+    std::vector<glm::vec2> mats;
+    for (const auto& a : headAcc_) { vis.push_back(a.visible); cols.push_back(a.color); mats.push_back({a.roughness, a.metallic}); }
     for (auto& a : headAcc_) {
         if (a.vao) glDeleteVertexArrays(1, &a.vao);
         GLuint b[2] = {a.vbo, a.ibo};
@@ -4084,8 +4125,35 @@ void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, co
         }
         headAcc_.push_back(std::move(g));
     }
+    // small round studs on the front of the lobes
+    {
+        HeadAccessory g;
+        g.name = "studs";
+        g.color = g.presetColor = {0.90f, 0.89f, 0.86f};
+        g.roughness = 0.12f;
+        g.metallic = 1.0f;
+        const int rings = 8, segs = 14;
+        const float r = 0.0021f;
+        for (const glm::vec3* a : {&studL, &studR}) {
+            const glm::vec3 c = *a + glm::vec3(a->x > 0.0f ? 0.0008f : -0.0008f, 0.0f, 0.0004f);
+            const uint32_t base = uint32_t(g.p.size());
+            for (int i = 0; i <= rings; ++i)
+                for (int k = 0; k < segs; ++k) {
+                    const float th = 3.14159265f * float(i) / float(rings), ph = 6.2831853f * float(k) / float(segs);
+                    const glm::vec3 n(std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph));
+                    g.p.push_back(c + r * n);
+                    g.n.push_back(n);
+                }
+            for (int i = 0; i < rings; ++i)
+                for (int k = 0; k < segs; ++k) {
+                    const uint32_t p0 = base + uint32_t(i * segs + k), p1 = base + uint32_t(i * segs + (k + 1) % segs);
+                    g.idx.insert(g.idx.end(), {p0, p1, p0 + uint32_t(segs), p1, p1 + uint32_t(segs), p0 + uint32_t(segs)});
+                }
+        }
+        headAcc_.push_back(std::move(g));
+    }
     for (size_t i = 0; i < headAcc_.size(); ++i) {
-        if (i < vis.size()) { headAcc_[i].visible = vis[i]; headAcc_[i].color = cols[i]; }
+        if (i < vis.size()) { headAcc_[i].visible = vis[i]; headAcc_[i].color = cols[i]; headAcc_[i].roughness = mats[i].x; headAcc_[i].metallic = mats[i].y; }
         uploadHeadAccessory(headAcc_[i]);
     }
 }
@@ -4299,56 +4367,202 @@ int BodySystem::ikChainForJoint(int j) {
     }
 }
 
+// closest point to p on a solid of the body: a capsule, or two capsules side by side with the space between them filled
+struct BodySolid { glm::vec3 a0, a1, b0, b1; float r; };
+static glm::vec3 closestInside(const BodySolid& s, const glm::vec3& p) {
+    auto onSeg = [&](const glm::vec3& u, const glm::vec3& v) {
+        const glm::vec3 d = v - u;
+        return u + d * std::clamp(glm::dot(p - u, d) / std::max(glm::dot(d, d), 1e-9f), 0.0f, 1.0f);
+    };
+    return onSeg(onSeg(s.a0, s.a1), onSeg(s.b0, s.b1));
+}
+
+// the parts of the body a limb must stay out of, in the current pose
+int BodySystem::limbSolids(int chain, BodySolid* out) const {
+    int n = 0;
+    auto add = [&](int s0, int s1, float extra) {
+        auto end = [&](int s, bool second) { const auto& cd = capDefs_[size_t(s)]; return posed_.T[second ? cd.jb : cd.ja] + posed_.G[second ? cd.jb : cd.ja] * cd.offset; };
+        out[n++] = {end(s0, false), end(s0, true), end(s1, false), end(s1, true), 0.5f * (capDefs_[size_t(s0)].radius + capDefs_[size_t(s1)].radius) + extra};
+    };
+    if (chain < 2) {      // the capsules lie inside the body: some room for the skin, and for the clothes
+        add(0, 1, 0.030f); add(2, 3, 0.028f); add(4, 5, 0.028f); add(7, 7, 0.012f); add(16, 16, 0.015f); add(18, 18, 0.015f);
+    } else {
+        const int o = chain == 2 ? 18 : 16;
+        add(o, o, 0.010f); add(o + 1, o + 1, 0.010f); add(chain == 2 ? 21 : 20, chain == 2 ? 21 : 20, 0.012f);
+    }
+    return n;
+}
+
+// Deepest overlap of a limb with them; way: the shortest move of the limb's end that lifts the limb over the obstacle.
+float BodySystem::limbOverlap(int chain, glm::vec3* way) const {
+    static const int kUp[4] = {16, 17, 1, 2}, kMid[4] = {18, 19, 4, 5}, kEnd[4] = {20, 21, 7, 8};
+    std::array<BodySolid, 12> solids;
+    const int n = limbSolids(chain, solids.data());
+    const bool arm = chain < 2;
+    const glm::vec3 A = posed_.T[kUp[chain]], E = posed_.T[kMid[chain]], W = posed_.T[kEnd[chain]];
+    const glm::vec3 front = posed_.G[arm ? 9 : 0] * glm::vec3(0, 0, 1);
+    const float rUp = capDefs_[size_t(arm ? (chain == 0 ? 10 : 13) : (chain == 2 ? 16 : 18))].radius, rLow = capDefs_[size_t(arm ? (chain == 0 ? 11 : 14) : (chain == 2 ? 17 : 19))].radius;
+    float worst = 0.0f;
+    if (way) *way = glm::vec3(0.0f);
+    for (int k = 0; k < 15; ++k) {
+        const bool up = k < 4;
+        const glm::vec3 p = up ? glm::mix(A, E, 0.55f + 0.15f * float(k)) : glm::mix(E, W, float(k - 4) / 10.0f);
+        for (int s = 0; s < n; ++s) {
+            const BodySolid& b = solids[size_t(s)];
+            const glm::vec3 d = p - closestInside(b, p);
+            const float pen = b.r + 0.8f * (up ? rUp : rLow) - glm::length(d);
+            if (pen <= worst) continue;
+            worst = pen;
+            if (!way) continue;
+            glm::vec3 c = glm::cross(W - A, 0.5f * ((b.a1 - b.a0) + (b.b1 - b.b0)));      // over the obstacle, not along it
+            if (glm::length(c) < 1e-5f) c = front;
+            c = glm::normalize(c);
+            const float over = glm::dot(d, c);
+            if (std::abs(over) > 0.012f ? over < 0.0f : glm::dot(c, front) < 0.0f) c = -c;
+            const float reach = glm::clamp(glm::dot(p - A, W - A) / std::max(1e-6f, glm::dot(W - A, W - A)), 0.35f, 1.0f);
+            *way = c * (std::max(pen, b.r + 0.8f * (up ? rUp : rLow) - std::abs(over)) / reach);
+        }
+    }
+    return worst;
+}
+
+// The knee and the elbow are hinges, so the end effector fixes everything but one number: how far the elbow / knee swings
+// around the line from the shoulder / hip to the hand / foot. That angle is chosen the way a person holds the limb: elbows
+// down and a little out, knees forward, no twist past the joint, and the limb outside the trunk and the other leg.
 float BodySystem::solveIK(int chain, const glm::vec3& targetWorld, int iterations) {
     static const int kChains[4][3] = {{16, 18, 20}, {17, 19, 21}, {1, 4, 7}, {2, 5, 8}};
     if (!ready_ || chain < 0 || chain > 3) return -1.0f;
     const int a = kChains[chain][0], b = kChains[chain][1], c = kChains[chain][2];
+    const bool arm = chain < 2;
+    const float side = chain % 2 == 0 ? 1.0f : -1.0f;      // + = the character's left
     if (motion.active() && !layerPoseOnMotion) { motion.setClip(-1); motion.playing = false; }
     const glm::vec3 t = targetWorld + headAlign_;   // SMPL space
     auto rotBetween = [](glm::vec3 u, glm::vec3 v) {
         u = glm::normalize(u); v = glm::normalize(v);
         const float d = std::clamp(glm::dot(u, v), -1.0f, 1.0f);
         glm::vec3 ax = glm::cross(u, v);
-        if (glm::length(ax) < 1e-7f) return glm::mat3(1.0f);
+        if (glm::length(ax) < 1e-6f) {
+            if (d > 0.0f) return glm::mat3(1.0f);
+            ax = glm::cross(u, std::abs(u.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0));
+        }
         return glm::mat3_cast(glm::angleAxis(std::acos(d), glm::normalize(ax)));
     };
+    const auto& J = smpl_.joints;
+    auto jp = [&](int j) { return glm::vec3(J[size_t(j) * 3], J[size_t(j) * 3 + 1], J[size_t(j) * 3 + 2]); };
+    const glm::vec3 u0 = jp(b) - jp(a), f0 = jp(c) - jp(b), u0n = glm::normalize(u0);
+    // reach over the hinge angle: |u0 + R(h) f0|^2 = |u0|^2 + |f0|^2 + 2 (A cos h + B sin h + C)
+    const float hA = arm ? u0.x * f0.x + u0.z * f0.z : u0.y * f0.y + u0.z * f0.z;
+    const float hB = arm ? u0.x * f0.z - u0.z * f0.x : u0.z * f0.y - u0.y * f0.z;
+    const float hC = arm ? u0.y * f0.y : u0.x * f0.x;
+    const float hyp = std::max(1e-6f, std::hypot(hA, hB)), straight = std::atan2(hB, hA);
+    const int ax = arm ? 1 : 0;
+    const float lo = jointLimitMinDeg(b)[ax], hi = jointLimitMaxDeg(b)[ax];
+    const float bendSign = hi > -lo ? 1.0f : -1.0f;
+    const float ownR[2] = {capDefs_[size_t(arm ? (chain == 0 ? 10 : 13) : (chain == 2 ? 16 : 18))].radius,
+                           capDefs_[size_t(arm ? (chain == 0 ? 11 : 14) : (chain == 2 ? 17 : 19))].radius};
     float err = 0.0f;
-    for (int it = 0; it < iterations; ++it) {
+    glm::vec3 goal = t, detour(0.0f);
+    for (int it = 0; it < std::max(1, iterations); ++it) {
         poseNow();
-        const glm::vec3 A = posed_.T[a], B = posed_.T[b], C = posed_.T[c];
-        const float l1 = glm::length(B - A), l2 = glm::length(C - B);
-        const float d = std::clamp(glm::length(t - A), std::abs(l1 - l2) + 1e-4f, l1 + l2 - 1e-4f);
-        // 1) bend: interior angle at B from the law of cosines, rotating about the current bend-plane normal
-        glm::vec3 n = glm::cross(C - B, A - B);
-        if (glm::length(n) < 1e-6f) n = posed_.G[b] * ((chain < 2) ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0));   // straight: hinge axis
-        n = glm::normalize(n);
-        const float cur = std::acos(std::clamp(glm::dot(glm::normalize(A - B), glm::normalize(C - B)), -1.0f, 1.0f));
-        const float want = std::acos(std::clamp((l1 * l1 + l2 * l2 - d * d) / (2.0f * l1 * l2), -1.0f, 1.0f));
-        const glm::mat3 Rb = glm::mat3_cast(glm::angleAxis(cur - want, n));
-        const glm::mat3 Gb = Rb * posed_.G[b];
-        const glm::mat3 Ga = posed_.G[a];
-        glm::mat3 localB = glm::transpose(Ga) * Gb;
-        // 2) aim: rotate the root joint so that the end effector points at the target
-        const glm::vec3 Cn = B + Rb * (C - B);
-        const glm::mat3 Ra = rotBetween(Cn - A, t - A);
+        if (it > 0) {
+            // an almost straight limb cannot swing out of the way: its end goes round the obstacle instead
+            glm::vec3 way(0.0f);
+            const float over = ikAvoidBody && it + 1 < iterations ? limbOverlap(chain, &way) : 0.0f;
+            if (over > 0.002f) {
+                detour += 0.7f * way;
+                if (glm::length(detour) > 0.16f) detour *= 0.16f / glm::length(detour);
+            } else if (glm::length(posed_.T[c] - goal) < 3e-4f) break;
+        }
+        const glm::vec3 A = posed_.T[a];
+        const glm::mat3 frame = posed_.G[arm ? 9 : 0];     // chest / pelvis: x = the character's left, y up, z front
+        std::array<BodySolid, 12> solids;
+        int nSolid = 0;
+        if (ikAvoidBody) nSolid = limbSolids(chain, solids.data());
+        // the hand (foot) itself cannot be inside the body: the goal moves to the surface
+        goal = t + detour;
+        const float endR = arm ? 0.034f : 0.036f;
+        for (int k = 0; k < 6; ++k) {
+            float worst = 1e-4f;
+            glm::vec3 push(0.0f);
+            for (int s = 0; s < nSolid; ++s) {
+                const glm::vec3 q = closestInside(solids[size_t(s)], goal), d = goal - q;
+                const float l = glm::length(d), pen = solids[size_t(s)].r + endR - l;
+                if (pen > worst) { worst = pen; push = (l > 0.01f ? d / l : frame * glm::vec3(0, 0, 1)) * pen; }
+            }
+            if (worst <= 1e-4f) break;
+            goal += push;
+        }
+        const float d = std::max(1e-3f, glm::length(goal - A));
+        const float cosH = std::clamp((0.5f * (d * d - glm::dot(u0, u0) - glm::dot(f0, f0)) - hC) / hyp, -1.0f, 1.0f);
+        float bend = glm::degrees(straight + bendSign * std::acos(cosH));
+        if (bend > 180.0f) bend -= 360.0f; else if (bend < -180.0f) bend += 360.0f;
+        bend = std::clamp(bend, lo, hi);
+        const glm::mat3 Rb = arm ? rotY(bend) : rotX(bend);
+        const glm::vec3 w = u0 + Rb * f0, dir = glm::normalize(goal - A);
+        const glm::mat3 R0 = rotBetween(w, dir);
         const int pa = smpl_.parents[size_t(a)];
-        const glm::mat3 Gp = pa >= 0 ? posed_.G[pa] : glm::mat3(1.0f);
-        glm::mat3 localA = glm::transpose(Gp) * (Ra * Ga);
-        // pose state is Euler + (optional) motion layer: write the static pose, clamped to joint limits
+        const glm::mat3 Gp = pa >= 0 ? posed_.G[pa] : glm::mat3(1.0f), GpT = glm::transpose(Gp);
+        const glm::vec3 pole = glm::normalize(frame * (arm ? glm::vec3(0.55f * side, -0.75f, -0.35f) : glm::vec3(0.12f * side, 0.05f, 1.0f)));
+        const glm::vec3 now = posed_.T[b] - A;
+        auto cost = [&](float deg) {
+            const glm::mat3 Ga = glm::mat3_cast(glm::angleAxis(glm::radians(deg), dir)) * R0;
+            const glm::vec3 e = Ga * u0, E = A + e, W = E + Ga * Rb * f0;
+            const glm::vec3 ep = e - dir * glm::dot(e, dir);
+            const float amp = glm::length(ep) / glm::length(u0);
+            float q = 0.0f;
+            if (amp > 1e-3f) {
+                const glm::vec3 en = glm::normalize(ep), pp = pole - dir * glm::dot(pole, dir), np = now - dir * glm::dot(now, dir);
+                const float lp = glm::length(pp), ln = glm::length(np);
+                if (lp > 1e-3f) q += amp * lp * (1.0f - glm::dot(en, pp / lp));
+                if (ln > 0.01f) q += 0.12f * amp * (1.0f - glm::dot(en, np / ln));      // no jump while the handle is dragged
+            }
+            const glm::quat lq = glm::quat_cast(GpT * Ga);
+            float tw = glm::degrees(2.0f * std::atan2(glm::dot(glm::vec3(lq.x, lq.y, lq.z), u0n), lq.w));
+            if (tw > 180.0f) tw -= 360.0f; else if (tw < -180.0f) tw += 360.0f;
+            const float over = std::max(0.0f, std::abs(tw) - (arm ? 85.0f : 40.0f)) / 25.0f;
+            q += 0.02f * std::abs(tw) / 90.0f + 0.35f * over * over;
+            for (int k = 0; k < 9; ++k) {        // outer half of the upper part, then the lower part
+                const bool up = k < 3;
+                const glm::vec3 p = up ? glm::mix(A, E, 0.55f + 0.2f * float(k)) : glm::mix(E, W, float(k - 3) / 6.0f);
+                for (int s = 0; s < nSolid; ++s) {
+                    const float pen = solids[size_t(s)].r + 0.8f * ownR[up ? 0 : 1] - glm::length(p - closestInside(solids[size_t(s)], p));
+                    if (pen > 0.0f) q += 0.25f * (pen / 0.01f) * std::min(1.0f, pen / 0.01f);
+                }
+            }
+            return q;
+        };
+        float best = 0.0f, bestQ = 1e9f;
+        for (int k = 0; k < 60; ++k) { const float q = cost(6.0f * float(k)); if (q < bestQ) { bestQ = q; best = 6.0f * float(k); } }
+        for (float step = 3.0f; step > 0.1f; step *= 0.5f)
+            for (float s : {-step, step}) { const float q = cost(best + s); if (q < bestQ) { bestQ = q; best += s; } }
+        const glm::mat3 Ga = glm::mat3_cast(glm::angleAxis(glm::radians(best), dir)) * R0;
         // the ball joint keeps its exact aimed rotation: clamping an Euler decomposition per component changes the rotation
-        // itself (the Phase 14 preset trap); the hinge (elbow/knee) is limited, its flexion axis being the clamped one
-        pose.e[a] = matToEulerDeg(localA);
-        // hinge: the bend is applied in the hinge plane, so localB is a pure rotation about the elbow Y / knee X axis.
-        // Read the flexion angle directly (an Euler decomposition flips beyond 90 deg of flexion: asin range).
-        const float flex = (chain < 2) ? glm::degrees(std::atan2(localB[2][0], localB[0][0]))     // Ry: m[2][0] = sin
-                                       : glm::degrees(std::atan2(localB[1][2], localB[1][1]));    // Rx: m[1][2] = sin
-        glm::vec3 eb = (chain < 2) ? glm::vec3(0.0f, flex, 0.0f) : glm::vec3(flex, 0.0f, 0.0f);
-        pose.e[b] = glm::clamp(eb, jointLimitMinDeg(b), jointLimitMaxDeg(b));
+        // itself (the Phase 14 preset trap)
+        pose.e[a] = matToEulerDeg(GpT * Ga);
+        pose.e[b] = arm ? glm::vec3(0.0f, bend, 0.0f) : glm::vec3(bend, 0.0f, 0.0f);
     }
     poseNow();
     err = glm::length(posed_.T[c] - t);
     poseDirty_ = true;
     return err;
+}
+
+float BodySystem::untangleLimbs() {
+    if (!ready_) return 0.0f;
+    const bool keep = ikAvoidBody;
+    ikAvoidBody = true;
+    float moved = 0.0f;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int c : {2, 3, 0, 1}) {
+            static const int kEnd[4] = {20, 21, 7, 8};
+            poseNow();
+            if (limbOverlap(c) < 0.016f) continue;      // free: the solids carry about that much room for skin and clothes
+            const glm::vec3 k0 = posed_.T[kEnd[c] - 2 - (c >= 2 ? 1 : 0)], e0 = posed_.T[kEnd[c]];
+            solveIK(c, e0 - headAlign_, 10);
+            moved = std::max({moved, glm::length(posed_.T[kEnd[c]] - e0), glm::length(posed_.T[kEnd[c] - 2 - (c >= 2 ? 1 : 0)] - k0)});
+        }
+    ikAvoidBody = keep;
+    return moved;
 }
 
 const char* BodySystem::handleName(int h) {
@@ -4535,13 +4749,14 @@ void BodySystem::toJson(std::string& out) const {
                  {"back_hair", k.backHair}, {"vellus", k.vellusSheen}, {"hair_mel", k.hairMelanin}, {"hair_coarse", k.hairCoarse},
                  {"apparel", k.apparel}, {"apparel_color", {k.apparelColor.r, k.apparelColor.g, k.apparelColor.b}},
                  {"exposure", k.exposure}, {"photo_detail", k.photoDetail}};
+    if (wearables_ && wearables_->footwearDef().kind != clo3d::FootwearKind::None) j["footwear"] = clo3d::FootwearSerializer::toJson(wearables_->footwearDef());
     {
         nlohmann::json gj = nlohmann::json::array();
         for (const BodyGarment& g : garments_)
             gj.push_back({{"name", g.name}, {"visible", g.visible}, {"color", {g.color.r, g.color.g, g.color.b}}});
         j["garments"] = gj;
         nlohmann::json hj = nlohmann::json::array();
-        for (const HeadAccessory& a : headAcc_) hj.push_back({{"name", a.name}, {"visible", a.visible}, {"color", {a.color.r, a.color.g, a.color.b}}});
+        for (const HeadAccessory& a : headAcc_) hj.push_back({{"name", a.name}, {"visible", a.visible}, {"color", {a.color.r, a.color.g, a.color.b}}, {"metal", a.metallic > 0.5f}});
         j["head_accessories"] = hj;
         j["cloth"] = {{"dynamics", clothDynamics}, {"wind", windStrength}, {"damping", clothDamping}, {"iterations", clothIterations}};
     }
@@ -4565,6 +4780,11 @@ bool BodySystem::fromJson(const std::string& text) {
     for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = 0.0f;
     if (j.contains("region_morphs_mm"))
         for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = j["region_morphs_mm"].value(regionMorphDefs()[size_t(r)].id, 0.0f);
+    if (j.contains("footwear")) {
+        clo3d::FootwearDefinition d;
+        std::string why;
+        if (clo3d::FootwearSerializer::fromJson(j["footwear"], d, why)) wearables().applyFootwearDefinition(d);
+    } else if (wearables_) wearables_->clearFootwear();
     limbs = restingLimbs();
     if (j.contains("limbs") && j["limbs"].is_object()) {
         const auto& lj = j["limbs"];
@@ -4631,6 +4851,10 @@ bool BodySystem::fromJson(const std::string& text) {
                 if (a.name == hj.value("name", std::string())) {
                     a.visible = hj.value("visible", false);
                     if (hj.contains("color") && hj["color"].size() == 3) a.color = glm::vec3(hj["color"][0], hj["color"][1], hj["color"][2]);
+                    if (a.canBePearl()) {   // files from before had metal ones only
+                        const bool metal = hj.value("metal", true);
+                        if (metal != (a.metallic > 0.5f)) a.setMetal(metal);
+                    }
                 }
     if (j.contains("cloth")) {
         const auto& c = j["cloth"];

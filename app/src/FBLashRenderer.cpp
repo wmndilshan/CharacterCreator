@@ -49,7 +49,7 @@ void applyLashStyle(int style, FBLashParams& p) {
         p.sweep = sweep; p.flare = flare; p.clumping = clump; p.density = dens;
     };
     switch (p.style) {
-        case 1: set(8.0f, 4.6f, 1.0f, 0.50f, 0.35f, 0.15f, 0.25f, 1.0f); break;
+        case 1: set(7.0f, 3.4f, 0.78f, 0.46f, 0.35f, 0.12f, 0.35f, 0.9f); break;
         case 2: set(5.8f, 3.2f, 0.7f, 0.38f, 0.30f, 0.05f, 0.12f, 0.85f); break;
         case 3: set(7.0f, 3.6f, 0.9f, 0.42f, 0.35f, 0.10f, 0.10f, 0.5f); break;
         case 4: set(10.0f, 5.6f, 1.0f, 0.55f, 0.40f, 0.20f, 0.25f, 1.1f); break;

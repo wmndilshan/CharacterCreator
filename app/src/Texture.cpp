@@ -5,6 +5,8 @@
 
 namespace fb {
 
+namespace { uint64_t gLoads = 0; }
+
 Texture2D::~Texture2D() {
     if (texId_ != 0) {
         glDeleteTextures(1, &texId_);
@@ -44,6 +46,7 @@ bool Texture2D::loadFromFile(const std::string& path, bool srgb, std::string& ou
     width_ = w;
     height_ = h;
     path_ = path;
+    serial_ = ++gLoads;
     return true;
 }
 
@@ -73,6 +76,7 @@ bool Texture2D::loadFromRGBA8(int w, int h, const unsigned char* rgba, bool srgb
     width_ = w;
     height_ = h;
     path_ = "<procedural>";
+    serial_ = ++gLoads;
     return true;
 }
 

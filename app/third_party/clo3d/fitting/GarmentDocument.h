@@ -262,6 +262,10 @@ struct RevisionEntry {
 
 struct SetInTeeStyle {
     float chestEase = 0.12f;
+    // CharacterCreator: neckline, sleeve length and "tucked in": the hem ends inside the waistband of the trousers or skirt,
+    // which are fitted without pushing against it (OutfitBuilder), as cloth pressed flat between a waistband and the body
+    float neckHalfWidth = 0.075f, frontNeckDepth = 0.07f, sleeveLength = 0.14f;
+    bool tuckedIn = false;
 };
 
 struct RevisedSkirtStyle {
@@ -602,13 +606,24 @@ inline std::vector<ParameterSpec> listParameters(const GarmentDocument& doc) {
         addF("hipEase", "Hip ease", "ratio", 0.02, 0.30, s.hipEase);
         addF("hemBelowHip", "Hem below hip", "m", -0.10, 0.20, s.hemBelowHip);
         addF("sleeveEase", "Sleeve ease", "ratio", 0.10, 0.60, s.sleeveEase);
-        addF("elbowOvershoot", "Elbow overshoot", "m", -0.05, 0.15, s.elbowOvershoot);
+        addF("elbowOvershoot", "Elbow overshoot", "m", -0.05, 0.30, s.elbowOvershoot);
+        addF("sleeveTaper", "Sleeve taper", "ratio", 0.0, 0.6, s.sleeveTaper);
+        addF("capEase", "Sleeve head fullness", "ratio", -0.06, 0.25, s.capEase);
+        addF("shoulderExtend", "Shoulder seam out / in", "m", -0.03, 0.05, s.shoulderExtend);
+        addF("shoulderSlope", "Shoulder slope", "m", 0.0, 0.06, s.shoulderSlope);
+        addF("collarHeight", "Collar height (0 = no collar)", "m", 0.0, 0.08, s.collarHeight);
+        addB("openFront", "Open front (worn as a jacket)", s.openFront);
         addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.12, s.neckHalfWidth);
         addF("frontNeckDepth", "Front neck depth", "m", 0.04, 0.18, s.frontNeckDepth);
         addI("buttons", "Button count", 3, 12, s.buttons);
         addB("closedPlacket", "Closed placket (front fastened between buttons)", s.closedPlacket);
     } else if (doc.garmentKind == "setin_tee") {
-        addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, doc.setInTeeStyle.chestEase);
+        const SetInTeeStyle& s = doc.setInTeeStyle;
+        addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, s.chestEase);
+        addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.13, s.neckHalfWidth);
+        addF("frontNeckDepth", "Front neck depth", "m", 0.04, 0.18, s.frontNeckDepth);
+        addF("sleeveLength", "Sleeve length", "m", 0.03, 0.30, s.sleeveLength);
+        addB("tuckedIn", "Tucked into the waistband", s.tuckedIn);
     } else if (doc.garmentKind == "revised_skirt") {
         addF("sweep", "Skirt sweep (1.0=half circle)", "ratio", 0.25, 1.0, doc.revisedSkirtStyle.sweep);
         addF("length", "Skirt length", "m", 0.25, 0.90, doc.revisedSkirtStyle.length);
@@ -997,12 +1012,23 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
         else if (param == "hemBelowHip") s.hemBelowHip = nextVal.get<float>();
         else if (param == "sleeveEase") s.sleeveEase = nextVal.get<float>();
         else if (param == "elbowOvershoot") s.elbowOvershoot = nextVal.get<float>();
+        else if (param == "sleeveTaper") s.sleeveTaper = nextVal.get<float>();
+        else if (param == "collarHeight") s.collarHeight = nextVal.get<float>();
+        else if (param == "capEase") s.capEase = nextVal.get<float>();
+        else if (param == "shoulderExtend") s.shoulderExtend = nextVal.get<float>();
+        else if (param == "shoulderSlope") s.shoulderSlope = nextVal.get<float>();
+        else if (param == "openFront") s.openFront = nextVal.get<bool>();
         else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
         else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
         else if (param == "buttons") s.buttons = nextVal.get<int>();
         else if (param == "closedPlacket") s.closedPlacket = nextVal.get<bool>();
     } else if (doc.garmentKind == "setin_tee") {
-        if (param == "chestEase") doc.setInTeeStyle.chestEase = nextVal.get<float>();
+        SetInTeeStyle& s = doc.setInTeeStyle;
+        if (param == "chestEase") s.chestEase = nextVal.get<float>();
+        else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
+        else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
+        else if (param == "sleeveLength") s.sleeveLength = nextVal.get<float>();
+        else if (param == "tuckedIn") s.tuckedIn = nextVal.get<bool>();
     } else if (doc.garmentKind == "revised_skirt") {
         if (param == "sweep") doc.revisedSkirtStyle.sweep = nextVal.get<float>();
         else if (param == "length") doc.revisedSkirtStyle.length = nextVal.get<float>();
@@ -1079,7 +1105,17 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
             FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
         }
     } else if (doc.garmentKind == "setin_tee") {
-        outGarment = AvatarGarments::setInSleeveTee(L, aPoseJoints, sp, doc.setInTeeStyle.chestEase);
+        outGarment = AvatarGarments::setInSleeveTee(L, aPoseJoints, sp, doc.setInTeeStyle.chestEase, [&](SetInSleeveTeeParameters& p) {
+            const SetInTeeStyle& s = doc.setInTeeStyle;
+            p.neckHalfWidth = s.neckHalfWidth;
+            p.frontNeckDepth = s.frontNeckDepth;
+            p.sleeveLength = s.sleeveLength;
+            p.sleeveHemWidth = p.sleeveWidth * (1.0f - 0.08f * s.sleeveLength / 0.14f);
+            if (s.tuckedIn) {   // well inside: the cloth rides up over the chest while it is sewn, and trousers may sit low
+                p.hemY = L.waistBandY - 0.14f;
+                p.hemX = std::max(p.armpitX * 0.95f, L.hipHalfWidth + 0.05f);
+            }
+        });
         if (doc.material.presetOverride) {
             FabricPresetId pid{};
             parseFabricPresetId(doc.material.presetId, pid);

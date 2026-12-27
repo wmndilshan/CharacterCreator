@@ -15,6 +15,19 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 
 
+def plain_iris(centers, bgr):
+    """one iris colour and a calm radial course from the photo's rings. The lamp, the window and the lashes mirrored in a dark
+    eye come out of the measurement as coloured rings, and a value near black has no reliable hue: a dark iris is brown"""
+    use = (centers > 0.32) & (centers < 0.90)
+    base = np.median(bgr[use], 0)
+    if base[2] >= base[0] and base.max() < 0.35:                         # brown to black
+        red = max(float(base[2]), 0.150)
+        base = np.array([np.clip(base[0] / base[2], 0.44, 0.62), np.clip(base[1] / base[2], 0.62, 0.78), 1.0]) * red
+    lum = bgr[use].mean(1) / max(bgr[use].mean(), 1e-6)
+    slope = float(np.clip(np.polyfit(centers[use], lum, 1)[0], -0.35, 0.35)) if use.sum() > 2 else 0.0
+    return base[None] * (1 + slope * (centers - 0.6))[:, None]
+
+
 def main():
     prof = json.loads(open(sys.argv[1]).read())
     out = sys.argv[2]
@@ -42,8 +55,10 @@ def main():
     iris_c = np.stack([np.interp(r, centers[centers < 1.0], rel[centers < 1.0, k]) for k in range(3)], -1)
     # photo sclera reference is lid-shadowed (bluish fill light); re-warm to the measured iris hue
     iris_c = iris_c * sclera[None, None] * iris_gain * np.array([0.90, 0.965, 1.10])
-    if "photo_lift" in prof:      # the face skin keeps the photo's own colours: so does the iris (blue eyes stay blue)
-        iris_c = np.stack([np.interp(r, centers[centers < 0.85], bgr[centers < 0.85, k]) for k in range(3)], -1) * float(prof["photo_lift"])
+    natural = "photo_lift" in prof
+    if natural:      # the face skin keeps the photo's own colours: so does the iris (blue eyes stay blue)
+        plain = plain_iris(centers, bgr)
+        iris_c = np.stack([np.interp(r, centers, plain[:, k]) for k in range(3)], -1) * float(prof["photo_lift"])
 
     # stroma: angular fibres (multi-frequency), radial streaks, crypts, collarette
     a = np.zeros((N, N))
@@ -60,6 +75,14 @@ def main():
     collarette = np.exp(-((r - 0.50) / 0.06) ** 2)
     tex = 1.0 + 0.06 * a / 1.0 + 0.10 * fib_r / max(fib_r.std(), 1e-6) * 0.5 + 0.04 * fib / max(fib.std(), 1e-6) \
         - 0.18 * crypt + 0.10 * collarette
+    if natural:
+        # light and dark fibres that run from the pupil to the rim, a lighter ragged collar round the pupil, dark gaps between
+        fine = map_coordinates(gaussian_filter(rng.normal(size=(1440, 256)), (0.9, 14.0), mode="wrap"),
+                               [((th + np.pi) / (2 * np.pi) * 1439), rr / 1.2 * 255], order=1, mode="wrap")
+        wave = map_coordinates(gaussian_filter(rng.normal(size=(720, 1)), (9.0, 0), mode="wrap")[:, 0], [((th + np.pi) / (2 * np.pi) * 719)], order=1, mode="wrap")
+        ragged = np.exp(-((r - 0.48 - 0.035 * wave / wave.std()) / 0.075) ** 2)
+        tex = np.clip(1.0 + 0.20 * fine / fine.std() + 0.10 * fib_r / max(fib_r.std(), 1e-6) + 0.34 * ragged - 0.30 * crypt
+                      - 0.22 * np.clip((r - 0.72) / 0.25, 0, 1), 0.35, 1.9)
     iris = iris_c * tex[..., None]
     # warm the collarette slightly (hazel), darken the limbal ring
     iris *= (1 + 0.10 * collarette[..., None] * np.array([-0.4, 0.1, 0.4]))

@@ -35,12 +35,12 @@ const MOTIONS = ["Static pose", "Idle (breathing)", "Walk (procedural)", "Walk (
   "Jumping jacks", "Stretch", "Turntable", "Wave", "Turn 180", "Jump", "Mandiya Dance", "Dance Turn", "Dance Freeze", "Moonwalk", "Pop Hits"] as const;
 // clothing comes from the in-app clo3d garment engine (garment.* tools); the wardrobe tools keep the
 // procedural accessories only.
-const ACCESSORIES = ["Glasses", "Hoop earrings", "Leather belt", "Necklace", "Shoes"] as const;
+const ACCESSORIES = ["Glasses", "Hoop earrings", "Stud earrings", "Leather belt", "Necklace", "Shoes"] as const;
 const GARMENT_STYLES = ["jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "aline_skirt",
   "fitted_tee", "pattern"] as const;
 const FABRIC_PRESETS = ["cotton_jersey", "denim", "woven_blouse", "silk_like", "cotton_saree", "synthetic_saree", "cotton_petticoat",
   "zari_border", "school_cotton", "tie_woven"] as const;
-const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Dramatic Rim", "Editorial Cool", "Golden Hour", "Neutral Daylight"] as const;
+const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Neutral Daylight", "Photo Studio", "Golden Hour", "Editorial Cool", "Dramatic Rim", "Side Key", "Raking Light"] as const;
 const QUALITY = ["Interactive", "Balanced", "High preview", "Still capture"] as const;
 const VIEWS = ["Full", "Upper", "Back", "Face", "3/4"] as const;
 
@@ -414,6 +414,12 @@ const bodyTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "body.untangle", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Repair a pose whose arms or legs go through the body or each other: hands and feet stay in place, elbows and knees move out and take a natural direction. Returns the largest move in centimetres.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "body.untangle", {}); return ok(`limbs untangled (moved up to ${r.moved_cm.toFixed(1)} cm)`, ctx, "command", { data: r }); }),
+  }),
+  defineTool({
     name: "body.reach_ik", risk: "edit", scopes: ["Character", "Animation"],
     description: "Two-bone IK: move a hand or foot to a world-space target (metres, Y up, +Z forward; use body.inspect / studio.state hand_l for reference). Returns the remaining error.",
     schema: z.object({ chain: z.enum(["left_arm", "right_arm", "left_leg", "right_leg"]), target: z.array(z.number()).length(3) }),
@@ -716,7 +722,7 @@ const hairTools: ToolDef[] = [
 const wardrobeTools: ToolDef[] = [
   defineTool({
     name: "wardrobe.list", risk: "read", scopes: ["Wardrobe"],
-    description: "Accessories (procedural: glasses, earrings, belt, necklace, shoes) and the garments currently displayed. Garment design is garment.*.",
+    description: "Accessories (procedural: glasses, hoop and stud earrings, belt, necklace, shoes) and the garments currently displayed. Garment design is garment.*.",
     schema: z.object({}),
     run: (_a, ctx) => guard(ctx, async () => {
       const h = await ctx.studio.call("studio.get_scene_hierarchy");
@@ -726,12 +732,27 @@ const wardrobeTools: ToolDef[] = [
   }),
   defineTool({
     name: "wardrobe.wear", risk: "edit", scopes: ["Wardrobe"],
-    description: "Put on (or take off with on=false) a procedural accessory. Clothing is designed with garment.add / garment.fit.",
-    schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true) }),
+    description: "Put on (or take off with on=false) a procedural accessory. color (linear r,g,b 0..1) works for glasses and earrings, material (metal or pearl) for earrings. Clothing is designed with garment.add / garment.fit.",
+    schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true), color: z.array(z.number().min(0).max(1)).length(3).optional(), material: z.enum(["metal", "pearl"]).optional() }),
     run: (a, ctx) => guard(ctx, async () => {
-      const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
-      await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on });
+      const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Stud earrings": "studs", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
+      await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on, ...(a.color ? { color: a.color } : {}), ...(a.material ? { material: a.material } : {}) });
       return ok(`${a.accessory} ${a.on ? "worn" : "removed"}`, ctx, "command");
+    }),
+  }),
+  defineTool({
+    name: "wardrobe.footwear", risk: "edit", scopes: ["Wardrobe"],
+    description: "Put on shoes and socks, with their own colours and sole height, or go barefoot (kind none). colors: upper, toe, laces, sole.",
+    schema: z.object({
+      kind: z.enum(["none", "flipflop", "slipper", "sandal", "school_shoe", "casual_shoe", "sneaker", "roman", "gladiator", "roman_ankle", "gladiator_calf",
+        "loafer", "mary_jane", "stiletto", "block_heel", "wedge", "platform", "ankle_strap_heel"]),
+      sock: z.enum(["none", "no_show", "ankle", "crew", "knee_high"]).default("none"),
+      heel_mm: z.number().min(15).max(120).optional(), sole_mm: z.number().min(8).max(55).optional(),
+      colors: z.partialRecord(z.enum(["upper", "toe", "laces", "sole"]), z.array(z.number().min(0).max(1)).length(3)).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      await apply(ctx, "footwear.set", a.kind === "none" ? { clear: true } : { kind: a.kind, sock: a.sock, ...(a.heel_mm !== undefined ? { heelHeightMm: a.heel_mm } : {}), ...(a.sole_mm !== undefined ? { sole_mm: a.sole_mm } : {}), ...(a.colors ? { colors: a.colors } : {}) });
+      return ok(a.kind === "none" ? "barefoot" : `${a.kind} worn`, ctx, "command");
     }),
   }),
   defineTool({
@@ -818,7 +839,7 @@ const garmentTools: ToolDef[] = [
   }),
   defineTool({
     name: "garment.add", risk: "edit", scopes: ["Wardrobe"],
-    description: "Add a garment built by the clo3d engine from a style (parametric generator) or style 'pattern' (free-form 2D pattern; template blank|aline_skirt). Optional style parameters, library fabric id, layer (0 = innermost). The engine refits automatically (preview); call garment.fit for the final fit.",
+    description: "Add a garment built by the clo3d engine from a style (parametric generator) or style 'pattern' (free-form 2D pattern; template blank|aline_skirt). Optional style parameters, library fabric id, layer (0 = innermost). Useful parameters: setin_tee tuckedIn (into the trousers or skirt), neckHalfWidth, frontNeckDepth, sleeveLength; blouse openFront (worn open over a top), collarHeight, elbowOvershoot (0.25: to the wrist), sleeveTaper, capEase (0 flat sleeve head, 0.15 puffed). The engine refits automatically (preview); call garment.fit for the final fit.",
     schema: z.object({
       style: z.enum(GARMENT_STYLES), name: z.string().optional(), fabric: z.string().optional(), layer: z.number().int().min(0).max(8).optional(),
       parameters: z.record(z.string(), valueSchema).optional(), template: z.enum(["blank", "aline_skirt"]).optional()
@@ -1123,9 +1144,24 @@ const renderTools: ToolDef[] = [
   }),
   defineTool({
     name: "render.set_lighting", risk: "edit", scopes: ["Scene"],
-    description: "Lighting preset.",
+    description: "Lighting preset. Neutral Daylight and Beauty Softbox are large soft lamps and flatter skin; Photo Studio is the bright even light of passport photos, best for comparing a head with its photograph; Raking Light is a hard inspection light that shows every defect.",
     schema: z.object({ preset: z.enum(LIGHTS) }),
     run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.lighting", { name: a.preset }); return ok(`lighting ${a.preset}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.set_backdrop", risk: "edit", scopes: ["Scene"],
+    description: "Background of the viewport. Light Studio is the plain light grey of a passport photo.",
+    schema: z.object({ name: z.enum(["Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"]) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.backdrop", a); return ok(`backdrop ${a.name}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.set_light", risk: "edit", scopes: ["Scene"],
+    description: "Move and dim the lamps of the current lighting: key light direction (degrees) and the strength of key, fill, rim and ambient light. Fields left out stay as they are.",
+    schema: z.object({
+      key_azimuth_deg: z.number().min(-180).max(180).optional(), key_elevation_deg: z.number().min(-30).max(80).optional(),
+      key: z.number().min(0).max(6).optional(), fill: z.number().min(0).max(3).optional(), rim: z.number().min(0).max(3).optional(), ambient: z.number().min(0).max(1.5).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "render.light", a); return ok(`key ${Number(r.key).toFixed(2)}, fill ${Number(r.fill).toFixed(2)}, ambient ${Number(r.ambient).toFixed(2)}`, ctx, "command", { data: r }); }),
   }),
   defineTool({
     name: "render.set_quality", risk: "edit", scopes: ["Scene"],
@@ -1985,11 +2021,28 @@ export const detailTools: ToolDef[] = [
     run: (a, ctx) => guard(ctx, async () => ok("eyelashes set", ctx, "command", { data: await detail(ctx, "face.lashes", a) })),
   }),
   defineTool({
+    name: "face.makeup", risk: "edit", scopes: ["Character"],
+    description: "Makeup painted on this face. foundation: none | natural. eyes: none, thin_liner, soft_smokey, full_thin_liner, cat_eye, panda_smudge, dramatic_smudge, double_mod, classic_bar. blush: none, angled, apple, low_sweep, high_curve. lips: none, natural, hollywood, cupid. values 0..1 (studio.catalog section=detail: makeup_fields): foundation_intensity, foundation_roughness, concealer, eye_roughness, eye_opacity, eye_edge, eye_line_strength, eye_metalness, blush_intensity, blush_roughness, lip_roughness (0.12..0.75, low = gloss), lip_opacity, lip_metalness. colors, screen RGB 0..1: foundation_color, eye_primary (powder), eye_secondary (line), blush_color, lip_color. foundation_match true uses the person's own skin colour. look default puts on a light everyday look, look none takes everything off. For a natural lip tint without makeup keep lips none.",
+    schema: z.object({ look: z.enum(["default", "none"]).optional(), foundation: z.enum(["none", "natural"]).optional(),
+      eyes: z.enum(["none", "thin_liner", "soft_smokey", "full_thin_liner", "cat_eye", "panda_smudge", "dramatic_smudge", "double_mod", "classic_bar"]).optional(),
+      blush: z.enum(["none", "angled", "apple", "low_sweep", "high_curve"]).optional(), lips: z.enum(["none", "natural", "hollywood", "cupid"]).optional(),
+      values: nums.optional(), colors: z.record(z.string(), rgb).optional(), foundation_match: z.boolean().optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(a.look === "none" ? "makeup removed" : "makeup set", ctx, "command", { data: await detail(ctx, "face.makeup", a) })),
+  }),
+  defineTool({
     name: "face.smile_style", risk: "edit", scopes: ["Character", "Animation"],
     description: "How this person smiles, and mouth previews. values (studio.catalog section=detail: smile_fields) set the style. preview inspect | smile | laugh only shows it (inspect parts the lips so the teeth can be seen; none ends it); apply smile | laugh puts it into the saved pose. Tooth shape itself: character.set_morph teeth.* (lengthPct, worn, gapMm, crowding, canineMm, gumLineMm, lowerShiftMm, archWidthMm ...).",
     schema: z.object({ values: nums.optional(), preview: z.enum(["none", "inspect", "smile", "laugh"]).optional(), inspect_jaw_deg: z.number().min(4).max(24).optional(),
       apply: z.enum(["smile", "laugh"]).optional(), amount: z.number().min(0).max(1.2).optional(), reset: z.boolean().optional() }),
     run: (a, ctx) => guard(ctx, async () => ok(a.apply ? `${a.apply} applied to the pose` : a.preview ? `mouth preview: ${a.preview}` : "smile style set", ctx, "command", { data: await detail(ctx, "face.smile", a) })),
+  }),
+  defineTool({
+    name: "face.teeth", risk: "edit", scopes: ["Character"],
+    description: "Teeth of this person. preset: natural, front_pair, spaced, pointed, uneven, rounded, worn. values (studio.catalog section=detail: tooth_fields): lengthPct, sizePct, archWidthMm, frontPairMm, roundness, spacingMm, gapMm, canineMm, crowding, worn, overbiteMm, upperProtrusionMm (overjet), upperShiftMm, upperDropMm (how much of the upper teeth a smile shows), lowerShiftMm, gumLineMm. whiteness 0.6..1.5, gloss 0.3..2, gum_tone 0.5..1.5, plaque 0..1, and colours. preview inspect | smile | laugh shows them without changing the pose.",
+    schema: z.object({ preset: z.enum(["natural", "front_pair", "spaced", "pointed", "uneven", "rounded", "worn"]).optional(), values: nums.optional(),
+      whiteness: z.number().min(0.6).max(1.5).optional(), gloss: z.number().min(0.3).max(2).optional(), gum_tone: z.number().min(0.5).max(1.5).optional(), plaque: z.number().min(0).max(1).optional(),
+      teeth_color: rgb.optional(), gum_color: rgb.optional(), plaque_color: rgb.optional(), preview: z.enum(["none", "inspect", "smile", "laugh"]).optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok("teeth set", ctx, "command", { data: await detail(ctx, "face.teeth", a) })),
   }),
   defineTool({
     name: "face.list_markers", risk: "read", scopes: ["Character"],
@@ -2038,7 +2091,7 @@ export const detailTools: ToolDef[] = [
   }),
   defineTool({
     name: "garment.set_fabric_look", risk: "edit", scopes: ["Wardrobe"],
-    description: "Look of a worn garment's cloth, for the whole garment or one region (pattern piece). preset: cotton, denim, jersey, wool, satin, silk, chiffon, velvet, corduroy, leather, net, lame. values: opacity, roughness, metalness, sheen, grain_deg, thread_mm, contrast, relief, pattern_scale_cm, pattern_angle_deg. weave and print by name (studio.catalog section=detail). color is the dye. Changes the look only; how the cloth hangs is garment physics.",
+    description: "Look of a worn garment's cloth, for the whole garment or one region (pattern piece). preset: cotton, denim, jersey, wool, satin, silk, chiffon, velvet, corduroy, leather, net, lame. values: opacity, roughness, metalness, sheen, grain_deg, thread_mm, contrast, relief, pattern_scale_cm, pattern_angle_deg. weave and print by name (studio.catalog section=detail; print plaid: color and print_color are the two checks). color is the dye. Changes the look only; how the cloth hangs is garment physics.",
     schema: z.object({ garment: z.string().max(80).optional().describe("garment name; may be left out when only one is worn"), region: z.string().max(80).optional().describe("whole (default) or a region from garment.fabric_state"),
       preset: z.string().max(24).optional(), values: nums.optional(), weave: z.string().max(24).optional(), print: z.string().max(24).optional(), color: rgb.optional(), print_color: rgb.optional(),
       reset: z.boolean().optional(), reset_all: z.boolean().optional() }),

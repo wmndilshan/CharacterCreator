@@ -86,6 +86,7 @@ add_executable(character_creator
     src/StbImageWrite.cpp
     src/GroomOps.cpp
     src/DetailOps.cpp
+    src/Makeup.cpp
     src/Shader.cpp
     src/Camera.cpp
     src/Mesh.cpp

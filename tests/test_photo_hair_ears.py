@@ -183,3 +183,73 @@ def test_a_lamps_shine_on_dark_hair_is_no_hair_colour():
                               [0.45, 0.33, 0.20],        # blond
                               [0.40, 0.40, 0.42]])       # white
     assert share[0] < 0.02 and (share[1:] > 0.95).all()
+
+
+def test_brows_of_light_hair_are_not_black():
+    import hair_analysis
+    assert hair_analysis.brow_shade(6.2, 1.0) == 3.0
+    assert hair_analysis.brow_shade(2.0, 1.0) == 2.0        # already light
+    assert hair_analysis.brow_shade(7.9, 10.5) == 7.9       # dark hair: as measured
+
+
+def test_loose_strands_before_the_ear_are_no_sideburn():
+    import base64
+    import photo_hair as p
+    ch = np.full((8, p.EL, p.AZ), 150, np.uint8)
+    text = p.encode((0.0, 0.0, 0.0), ch)
+    got = np.frombuffer(base64.b64decode(p.without_sideburns(text)[6:]), np.uint8)[12:].reshape(8, p.EL, p.AZ)
+    at = lambda el, az: int(got[0, round((el + 90) / p.STEP), round((az + 180) / p.STEP) % p.AZ])    # noqa: E731
+    assert at(-30, 64) < 128 and at(-30, -64) < 128                      # the cheek before both ears
+    assert at(8, 64) == at(-30, 120) == at(-30, 180) == at(20, 0) == 150  # temple, behind the ear, nape, forehead
+    assert at(-6, 52) < 128 and at(-6, 84) == 150                        # the edge falls towards the ear, no tuft at its front corner
+    assert (got[1:] == 150).all() and p.without_sideburns("") == ""
+
+
+def combed(az, el, noise=0.15):
+    """strand axes on a round head: all towards one place, with some disorder and any sign"""
+    from types import SimpleNamespace
+    az2, el2 = np.meshgrid(np.arange(-180, 180, 3.0), np.arange(-60, 88, 3.0))
+    a, e = np.radians(az2), np.radians(el2)
+    D = np.stack([np.sin(a) * np.cos(e), np.sin(e), np.cos(a) * np.cos(e)], -1)
+    east = np.stack([np.cos(a), 0 * a, -np.sin(a)], -1)
+    north = np.cross(D, east)
+    a, e = np.radians(az), np.radians(el)
+    g = np.array([np.sin(a) * np.cos(e), np.sin(e), np.cos(a) * np.cos(e)])
+    t = g - (D @ g)[..., None] * D
+    phi = np.arctan2((t * north).sum(-1), (t * east).sum(-1)) + np.random.default_rng(0).normal(0, noise, az2.shape)
+    s = np.random.default_rng(1).choice((-1, 1), az2.shape)
+    head = SimpleNamespace(D=D, east=east, north=north, az2=az2, el2=el2, area=np.cos(np.radians(el2)))
+    return head, np.stack([np.cos(phi), np.sin(phi)], -1) * s[..., None], np.ones(az2.shape)
+
+
+@pytest.mark.parametrize("at", [(180, 6), (174, -18), (-168, 30)])
+def test_hair_combed_to_one_place_is_a_ponytail(at):
+    a, e, _ = ph.find_ponytail(*combed(*at))
+    assert abs((a - at[0] + 180) % 360 - 180) <= 9 and abs(e - at[1]) <= 9
+
+
+def test_loose_hair_is_no_ponytail():
+    assert ph.find_ponytail(*combed(180, -88)) is None
+    head, T, _ = combed(180, 6)
+    assert ph.find_ponytail(head, T, np.zeros(head.az2.shape)) is None      # the back was not photographed
+
+
+def test_a_tail_ends_where_the_photos_show_it():
+    t = ph.tail_of((180.0, 0.0, None), 17.0, True)
+    assert t["kind"] == "ponytail" and t["tailLengthCm"] == 30.0            # 10 cm more: the picture cut it off
+    assert ph.tail_of((180.0, 0.0, None), 17.0, False)["tailLengthCm"] == 20.0
+
+
+def test_a_low_bun_is_no_tail(model):
+    """tied hair that ends at the nape is a bun; hair hanging lower or out of the picture is not"""
+    V, F, L, R = model
+    eyes = [np.nonzero(np.linalg.norm(V - [s * 0.03, 0.005, 0.085], axis=1) < 0.012)[0] for s in (-1, 1)]
+    head = ph.Head(V, F, np.r_[L, R], ph.head_centre(V, eyes, (L, R)))
+
+    def seen(low, name, cut=False):
+        project = lambda X: (np.stack([500 + 1000 * X[:, 2], 300 - 1000 * (X[:, 1] - head.C[1])], 1), np.ones(len(X)))
+        hair = np.zeros((500, 1000), np.uint8)
+        hair[100:500 if cut else int(300 + 1000 * low), 400:600] = 1
+        return {"name": name, "around": True, "project": project}, {"hair": hair, "m_px": 1000.0}
+    pick = lambda low, cut=False: ph.find_low_bun(head, *zip(*[seen(low, n, cut) for n in ("left", "right", "back")]))
+    assert pick(0.11)["kind"] == "bun" and pick(0.17) is None and pick(0.11, cut=True) is None

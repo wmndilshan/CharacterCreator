@@ -23,6 +23,7 @@
 #include "GazeTarget.hpp"
 #include "LivePose.hpp"
 #include "DetailOps.hpp"
+#include "FootwearLook.hpp"
 #include "GroomOps.hpp"
 #include "HairProductionEngine.hpp"
 #include "Mesh.hpp"
@@ -104,12 +105,12 @@ struct LightingConfig {
     float ambientStrength = 0.34f;
     glm::vec3 keyTint{1.0f, 0.96f, 0.92f};
     glm::vec3 fillTint{0.76f, 0.84f, 0.98f};
-    int presetIdx = 0; // 0=L0 Neutral Studio .. 6=L6 Low-Ambient Directional
+    int presetIdx = 0; // 0=L0 Neutral Studio .. 6=L6 Low-Ambient Directional, 7 and 8 the wide soft lamps
     float rigYawDeg = 0.0f; // whole key/fill/rim rig rotated about the vertical axis (camera-relative lighting)
 };
 
 void applyLightingPreset(int presetIdx, LightingConfig& l) {
-    l.presetIdx = std::clamp(presetIdx, 0, 6);
+    l.presetIdx = std::clamp(presetIdx, 0, 9);
     l.fillTint = glm::vec3(0.76f, 0.84f, 0.98f);
     switch (l.presetIdx) {
         case 0: // L0: Neutral Studio
@@ -148,6 +149,24 @@ void applyLightingPreset(int presetIdx, LightingConfig& l) {
             l.keyAzimuthDeg = 52.0f; l.keyElevationDeg = 18.0f;
             l.keyIntensity = 3.25f; l.fillIntensity = 0.20f; l.rimIntensity = 1.35f; l.ambientStrength = 0.12f;
             l.keyTint = glm::vec3(1.0f, 0.97f, 0.94f);
+            break;
+        case 7: // Beauty softbox: a wide lamp near the camera and a strong fill, shadows barely drawn
+            l.keyAzimuthDeg = 18.0f; l.keyElevationDeg = 30.0f;
+            l.keyIntensity = 2.00f; l.fillIntensity = 1.15f; l.rimIntensity = 0.80f; l.ambientStrength = 0.62f;
+            l.keyTint = glm::vec3(1.0f, 0.975f, 0.95f);
+            l.fillTint = glm::vec3(0.95f, 0.96f, 1.0f);
+            break;
+        case 8: // Neutral daylight: a bright sky, the sun behind thin cloud
+            l.keyAzimuthDeg = 32.0f; l.keyElevationDeg = 38.0f;
+            l.keyIntensity = 2.05f; l.fillIntensity = 0.90f; l.rimIntensity = 0.65f; l.ambientStrength = 0.72f;
+            l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
+            l.fillTint = glm::vec3(0.88f, 0.94f, 1.0f);
+            break;
+        case 9: // Photo studio: the bright, nearly shadowless light of passport and character-sheet photographs
+            l.keyAzimuthDeg = 16.0f; l.keyElevationDeg = 20.0f;
+            l.keyIntensity = 2.50f; l.fillIntensity = 1.55f; l.rimIntensity = 1.10f; l.ambientStrength = 1.00f;
+            l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
+            l.fillTint = glm::vec3(0.97f, 0.98f, 1.0f);
             break;
     }
 }
@@ -258,6 +277,7 @@ struct ResearchState {
     fb::SkinGradingParams skinGrade;
     fb::EyeGradingParams eyeGrade;
     fb::LipDentalParams lipDental;
+    fb::MakeupParams makeup;            // paint over the skin picture (Makeup.hpp)
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
     fb::FBLashParams lashParams;
@@ -283,6 +303,7 @@ struct ResearchState {
     int wboitW = 0, wboitH = 0;
 };
 ResearchState gResearch;
+fb::MakeupLayer gMakeup;
 // skin.png of a photo build with the full-face skin: its dark areas are the person's (lashes, brow tails, stubble), so the
 // shader's cleanup of old baked temple smudges must leave it alone while it is the active atlas
 std::string gPhotoSkinPath;
@@ -645,7 +666,7 @@ void drawScene(
     }
 
     glDisable(GL_SCISSOR_TEST);
-    if (gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3) {
+    if (gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4) {
         glClearColor(0.067f, 0.075f, 0.094f, 1.0f);
     } else {
         glClearColor(gResearch.bgColor.r, gResearch.bgColor.g, gResearch.bgColor.b, 1.0f);
@@ -657,7 +678,7 @@ void drawScene(
         glScissor(vpX, vpY, fbWidth, fbHeight);
     }
     glViewport(vpX, vpY, fbWidth, fbHeight);
-    if (renderMode == 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3 &&
+    if (renderMode == 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4 &&
         gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0 &&
         camera.photoAspect() <= 0.0f) {
         if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);
@@ -733,9 +754,26 @@ void drawScene(
         gBody->drawHeadAccessories(view, proj, camPos, bl, model);
     }
 
+    GLuint makeupTex = 0;      // the skin picture with its makeup, mixed again only when something changed
+    if (showHead && !meshData.materials.empty()) {
+        auto it = textures.find(gResearch.skinAtlasOverride);
+        if (gResearch.skinAtlasOverride.empty() || it == textures.end()) {
+            const auto m = meshData.materials.find("Material_Skin");
+            it = m == meshData.materials.end() ? textures.end() : textures.find(m->second.diffuseTexPath);
+        }
+        if (it != textures.end() && it->second) makeupTex = gMakeup.update(*it->second, meshData, gResearch.makeup);
+    }
     auto bindAlbedo = [&](const fb::Shader& sh, const fb::MaterialProps& mat) {
         int hasTex = 0;
-        if (!gResearch.skinAtlasOverride.empty() && mat.name == "Material_Skin") {
+        const bool painted = makeupTex != 0 && mat.name == "Material_Skin";
+        sh.setFloat("uMakeup", painted ? 1.0f : 0.0f);
+        if (painted) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, makeupTex);
+            sh.setInt("uAlbedoTex", 0);
+            hasTex = 1;
+        }
+        if (hasTex == 0 && !gResearch.skinAtlasOverride.empty() && mat.name == "Material_Skin") {
             auto oit = textures.find(gResearch.skinAtlasOverride);
             if (oit != textures.end() && oit->second && oit->second->isValid()) {
                 oit->second->bind(0);
@@ -799,10 +837,14 @@ void drawScene(
                 sh.setVec4("uSkinDetail", glm::vec4(matTuning.enablePoreNormal ? sg.poreStrength : 0.0f, sg.poreScale, sg.specScale, sg.freckleContrast));
                 sh.setVec4("uRegionCtrl", glm::vec4(sg.underEyeConcealer, sg.blushStrength, sg.noseRedness, ld.teethGloss));
                 sh.setVec3("uBlushColor", sg.blushColor);
-                sh.setVec4("uLipColor", glm::vec4(ld.lipTintColor, ld.lipTintStrength));
-                sh.setVec4("uLipSurface", glm::vec4(ld.lipRoughness, ld.lipCreaseDepth, ld.lipWetline, ld.teethWhiteness));
+                const float stick = makeupTex && gResearch.makeup.lips ? gResearch.makeup.lipOpacity : 0.0f;    // lipstick brings its own finish
+                sh.setVec4("uLipColor", glm::vec4(ld.lipTintColor, ld.lipTintStrength * (1.0f - stick)));
+                sh.setVec4("uLipSurface", glm::vec4(glm::mix(ld.lipRoughness, gResearch.makeup.lipRoughness, stick), ld.lipCreaseDepth, ld.lipWetline, ld.teethWhiteness));
                 sh.setVec4("uEarCtrl", glm::vec4(sg.earToneMatch, sg.earRedness, sg.earTranslucency, sg.earCavityAO));
                 sh.setFloat("uGumPinkness", ld.gumPinkness);
+                sh.setVec3("uTeethTint", ld.teethColor);
+                sh.setVec3("uGumTint", ld.gumColor);
+                sh.setVec4("uPlaque", glm::vec4(ld.plaqueColor, ld.plaque));
                 sh.setFloat("uLashDarkness", gResearch.eyeGrade.lashDarkness);
             }
             sh.setInt("uCleanTempleBake", templeBakeMode(meshData));   // the fast skin shaders read it too: unset (0) painted the temples
@@ -965,6 +1007,7 @@ void drawScene(
                     glPolygonOffset(4.0f, 12000.0f);
                     gpuMesh.drawGroup(grp);
                     glDisable(GL_POLYGON_OFFSET_FILL);
+                    gpuMesh.drawBackOfHead();      // at its true depth, or a collar outside the neck is seen through the throat
                     glCullFace(GL_BACK);
                 }
             }
@@ -996,7 +1039,7 @@ void drawScene(
             }
         }
         fbprof::mark("head_eyes");
-        if (!onlyScalpCap && mode != 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3 &&
+        if (!onlyScalpCap && mode != 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4 &&
             gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0 &&
             camera.photoAspect() <= 0.0f) {
             if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);
@@ -2527,7 +2570,9 @@ int main(int argc, char** argv) {
         const bool isGirl = (sub->identity == "girl");
         const bool isER3 = (sub->id.find("_er3") != std::string::npos || sub->headPath.find("_er3") != std::string::npos);
         // Subject-calibrated natural 3D eyebrow pigments & natural eyes
-        if (isGirl) {
+        if (photoSkinActive(meshData)) {
+            // a photo head brings its own brow colour and iris (photo_adopt.inl); this runs again after it is loaded
+        } else if (isGirl) {
             gResearch.browParams.eumelanin = 4.8f;
             gResearch.browParams.pheomelanin = 1.10f;
             gResearch.browParams.messiness = 0.28f;
@@ -2605,9 +2650,11 @@ int main(int argc, char** argv) {
     // Baked geometric AO for the loaded head (same OBJ as the hair head model, identical vertex order)
     auto applyBakedAO = [&](bool upload) {
         meshData.vertexAO.clear();
+        meshData.vertexThin.clear();
         if (gFBH && gFBH->head().bvh.V.size() == meshData.restPositions.size() && !std::getenv("FBH_NO_BAKED_AO")) {
             fs::create_directories(finalRoot / "cache");
             meshData.vertexAO = gFBH->head().computeVertexAO((finalRoot / "cache").string());
+            meshData.vertexThin = gFBH->head().computeEarThinness();
         }
         meshData.recomputeNormalsAndSyncGPUVertices();
         if (upload) gpuMesh.upload(meshData);
@@ -4023,9 +4070,17 @@ int main(int argc, char** argv) {
             }
             if (std::abs(p.y - 0.025f) < 0.008f && p.z > -0.03f && p.z < 0.0f) temple = std::max(temple, std::abs(p.x));
         }
+        // where a stud sits: the outermost skin a few millimetres above the bottom of the lobe
+        glm::vec3 stud[2] = {lobe[0] + glm::vec3(0, 0.006f, 0), lobe[1] + glm::vec3(0, 0.006f, 0)};
+        for (size_t i = 0; i < skin.size(); ++i) {
+            if (!skin[i]) continue;
+            const glm::vec3& p = meshData.restPositions[i];
+            const int s = p.x > 0 ? 0 : 1;
+            if (p.y > lobe[s].y + 0.0035f && p.y < lobe[s].y + 0.009f && std::abs(p.z - lobe[s].z) < 0.005f && std::abs(p.x) > std::abs(stud[s].x)) stud[s] = p;
+        }
         glm::vec3 eL = controller.leftEyeCenter(), eR = controller.rightEyeCenter();
         if (eL.x < eR.x) std::swap(eL, eR);
-        gBody->setHeadAnchors(eL, eR, lobe[0], lobe[1], temple > 0.05f ? temple : 0.075f);
+        gBody->setHeadAnchors(eL, eR, lobe[0], lobe[1], temple > 0.05f ? temple : 0.075f, stud[0], stud[1]);
         static bool cliApplied = false;
         if (!cliApplied && !cfg.bodyAccessories.empty()) {
             cliApplied = true;
@@ -4209,6 +4264,7 @@ int main(int argc, char** argv) {
                                  exprParams.speechWeight >= 0.05f || exprParams.lipPurseWeight >= 0.15f ||
                                  exprParams.au[4] >= 0.1f || exprParams.au[5] >= 0.1f ||
                                  exprParams.rigx[fb::kRxTongueOut] > 0.02f || exprParams.rigx[fb::kRxBite] > 0.05f || lipsPart() ||
+                                 (exprParams.preset == fb::ExpressionPreset::PhotoMatchFLAME && exprParams.photoFlameWeight > 0.05f) ||
                                  camera.activePreset() == fb::CameraPreset::OralCloseUp);
     };
     syncMouthOpenQ0();

@@ -183,7 +183,7 @@ static void drawTeethChart(CharacterCreatorContext& ctx, CharacterCreatorUIState
             Box& b = box[t];
             b.x0 = std::min(b.x0, p.x); b.x1 = std::max(b.x1, p.x); b.y0 = std::min(b.y0, p.y); b.y1 = std::max(b.y1, p.y); b.z = std::max(b.z, p.z);
         }
-    const float w = ImGui::GetContentRegionAvail().x, h = 132.0f, s = w / 0.066f;    // 66 mm across
+    const float w = ImGui::GetContentRegionAvail().x, h = std::round(w * 0.62f), s = w / 0.064f;    // 64 mm across
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##TeethChart", ImVec2(w, h));
     uiProbeNote("Teeth chart");
@@ -199,19 +199,59 @@ static void drawTeethChart(CharacterCreatorContext& ctx, CharacterCreatorUIState
     auto Y = [&](bool up, float y) { return up ? mid - air - (y - upEdge) * s : mid + air + (loEdge - y) * s; };
     const HeadSculptParams& sc = ctx.expr->sculpt;
     const float wh = ctx.lipDental ? std::clamp(ctx.lipDental->teethWhiteness, 0.6f, 1.4f) : 1.0f;
-    for (int pass = 7; pass >= 0; --pass)      // back teeth first
+    // the real crowns, back teeth first, lit from the front
+    static std::vector<std::array<uint32_t, 3>> tris[32];
+    static const void* triOwner = nullptr;
+    static size_t triCount = 0;
+    if (triOwner != &M || triCount != M.sourceFaces.size()) {
+        triOwner = &M; triCount = M.sourceFaces.size();
+        std::vector<int> toothOf(count, -1);
+        for (size_t i = 0; i < teeth.size(); ++i) toothOf[teeth[i]] = int(i / per);
+        for (auto& t : tris) t.clear();
+        for (const auto& f : M.sourceFaces) {
+            const uint32_t q[3] = {uint32_t(f.corners[0].vIdx), uint32_t(f.corners[1].vIdx), uint32_t(f.corners[2].vIdx)};
+            if (q[0] < count && toothOf[q[0]] >= 0) tris[toothOf[q[0]]].push_back({q[0], q[1], q[2]});
+        }
+    }
+    const glm::vec3 enamel = ctx.lipDental ? ctx.lipDental->teethColor : glm::vec3(1.0f);
+    const ImDrawListFlags flags = d->Flags;
+    d->Flags &= ~ImDrawListFlags_AntiAliasedFill;        // no seams between the triangles
+    for (int pass = 7; pass >= 0; --pass)
         for (int t : {7 - pass, 8 + pass, 23 - pass, 24 + pass}) {
             const bool up = t < 16;
-            const Box& b = box[size_t(t)];
-            const ImVec2 a(X(b.x0), std::min(Y(up, b.y0), Y(up, b.y1))), c(X(b.x1), std::max(Y(up, b.y0), Y(up, b.y1)));
-            const float shade = wh * (1.0f - 0.075f * float(pass));
-            const ImU32 col = IM_COL32(int(std::min(255.0f, 236.0f * shade)), int(std::min(255.0f, 226.0f * shade)), int(std::min(255.0f, 204.0f * shade)), 255);
-            d->AddRectFilled(a, c, col, std::min(7.0f, (c.x - a.x) * 0.35f));
-            d->AddRect(a, c, IM_COL32(120, 80, 70, 190), std::min(7.0f, (c.x - a.x) * 0.35f));
+            for (const auto& q : tris[t]) {
+                const glm::vec3 &A = M.currentPositions[q[0]], &B = M.currentPositions[q[1]], &C = M.currentPositions[q[2]];
+                const glm::vec3 n = glm::cross(B - A, C - A);
+                const float l = glm::length(n);
+                if (l < 1e-14f || n.z <= 0.0f) continue;
+                const float lit = wh * (1.0f - 0.07f * float(pass)) * (0.42f + 0.62f * std::max(0.0f, glm::dot(n / l, glm::vec3(0.25f, 0.30f, 0.92f))));
+                auto ch = [&](float base, float tint) { return int(std::clamp(base * tint * lit, 0.0f, 255.0f)); };
+                d->AddTriangleFilled(ImVec2(X(A.x), Y(up, A.y)), ImVec2(X(B.x), Y(up, B.y)), ImVec2(X(C.x), Y(up, C.y)),
+                                     IM_COL32(ch(244, enamel.r), ch(234, enamel.g), ch(212, enamel.b), 255));
+            }
         }
+    d->Flags = flags;
+    // gums: a scalloped edge that follows the neck of each tooth
     const float gum = sc.teethGumLineMm * 0.001f * s;
-    d->AddRectFilled(o, ImVec2(o.x + w, Y(true, std::max(box[7].y1, box[8].y1)) + 4.0f + gum), IM_COL32(196, 104, 106, 235));
-    d->AddRectFilled(ImVec2(o.x, Y(false, std::min(box[23].y0, box[24].y0)) - 4.0f - gum), ImVec2(o.x + w, o.y + h), IM_COL32(196, 104, 106, 235));
+    const glm::vec3 gc = (ctx.lipDental ? ctx.lipDental->gumColor : glm::vec3(1.0f)) * glm::vec3(204.0f, 108.0f, 112.0f);
+    const ImU32 gumCol = IM_COL32(int(std::clamp(gc.r, 0.f, 255.f)), int(std::clamp(gc.g, 0.f, 255.f)), int(std::clamp(gc.b, 0.f, 255.f)), 255);
+    for (int row = 0; row < 2; ++row) {
+        const bool up = row == 0;
+        const float edge = up ? o.y : o.y + h, in = up ? 1.0f : -1.0f;
+        ImVec2 last(o.x, Y(up, up ? box[up ? 0 : 16].y1 : box[16].y0) + in * (3.0f + gum));
+        for (int i = 0; i < 16; ++i) {
+            const Box& bx = box[size_t(up ? i : 16 + i)];
+            const float neck = Y(up, up ? bx.y1 : bx.y0) + in * (2.0f + gum), dip = in * std::min(5.0f, 0.10f * h);
+            for (int k = 0; k <= 6; ++k) {
+                const float u = float(k) / 6.0f, c = 2.0f * u - 1.0f;
+                const ImVec2 q(X(glm::mix(bx.x0, bx.x1, u)), neck + dip * c * c);
+                if (q.x <= last.x) continue;
+                d->AddQuadFilled(ImVec2(last.x, edge), ImVec2(q.x, edge), q, last, gumCol);
+                last = q;
+            }
+        }
+        d->AddQuadFilled(ImVec2(last.x, edge), ImVec2(o.x + w, edge), ImVec2(o.x + w, last.y), last, gumCol);
+    }
 
     struct H { const char* label; const char* field; ImVec2 at; float gx, gy; };   // field units per mm of drag
     const float cy = Y(true, box[10].y0);
@@ -221,7 +261,11 @@ static void drawTeethChart(CharacterCreatorContext& ctx, CharacterCreatorUIState
                     {"Tooth length", "teeth.lengthPct", ImVec2(X(0.5f * (box[7].x0 + box[7].x1)), mid - air), 0.0f, -10.0f},
                     {"Gum line", "teeth.gumLineMm", ImVec2(X(0.5f * (box[5].x0 + box[5].x1)), Y(true, box[5].y1) + 4.0f + gum), 0.0f, -1.0f},
                     {"Lower shift", "teeth.lowerShiftMm", ImVec2(X(0.5f * (box[23].x1 + box[24].x0)), mid + air + 0.003f * s), 1.0f, 0.0f},
-                    {"Arch width", "teeth.archWidthMm", ImVec2(X(box[12].x1), Y(true, 0.5f * (box[12].y0 + box[12].y1))), 2.0f, 0.0f}};
+                    {"Arch width", "teeth.archWidthMm", ImVec2(X(box[12].x1), Y(true, 0.5f * (box[12].y0 + box[12].y1))), 2.0f, 0.0f},
+                    {"Upper shift", "teeth.upperShiftMm", ImVec2(X(0.0f), Y(true, box[8].y1) - 14.0f), 1.0f, 0.0f},
+                    {"Spacing", "teeth.spacingMm", ImVec2(X(box[9].x1), mid - air - 0.0045f * s), 1.0f, 0.0f},
+                    {"Overbite", "teeth.overbiteMm", ImVec2(X(0.5f * (box[6].x0 + box[6].x1)), mid - air), 0.0f, -1.0f},
+                    {"Front pair", "teeth.frontPairMm", ImVec2(X(0.5f * (box[8].x0 + box[8].x1)), Y(true, 0.45f * box[8].y0 + 0.55f * box[8].y1)), 0.0f, -1.0f}};
     static int held = -1;
     static float from = 0.0f;
     static ImVec2 press;
@@ -254,6 +298,24 @@ static void drawTeethChart(CharacterCreatorContext& ctx, CharacterCreatorUIState
         ImGui::SetTooltip("%s  %.2f %s", hs[show].label, *featurePtr(ctx.expr->sculpt, *ctx.nose, hs[show].field), f->unit);
     }
     (void)ui;
+}
+
+static void drawToothPresets(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, bool& anyCommit) {
+    const auto& P = toothPresets();
+    const HeadSculptParams& s = ctx.expr->sculpt;
+    int cur = -1;
+    for (int i = 0; i < int(P.size()); ++i) {
+        const auto& t = P[size_t(i)];
+        const float d = std::abs(s.teethFrontPairMm - t.frontPair) + std::abs(s.teethRoundness - t.roundness) + std::abs(s.teethSpacingMm - t.spacing) + std::abs(s.teethGapMm - t.gap) +
+                        std::abs(s.teethCanineMm - t.canine) + std::abs(s.teethCrowding - t.crowding) + std::abs(s.teethWorn - t.worn) + std::abs(s.teethLengthPct - t.length);
+        if (d < 1e-3f) cur = i;
+    }
+    ImGui::TextColored(kColTextDisabled, "Starting points");
+    const int hit = chips("ToothPresets", int(P.size()), 4, cur, [&](int i) { return P[size_t(i)].label; }, [&](int i) { return P[size_t(i)].help; });
+    if (hit >= 0) {
+        run(ctx, act, ui, "face.teeth", {{"preset", P[size_t(hit)].id}}, anyCommit);
+        if (ui.mouthPreview == 0) ui.mouthPreview = 1;
+    }
 }
 
 static void drawSmile(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, bool& anyCommit) {

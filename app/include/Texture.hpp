@@ -1,6 +1,7 @@
 #pragma once
 
 #include <GL/glew.h>
+#include <cstdint>
 #include <string>
 
 namespace fb {
@@ -22,11 +23,13 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     const std::string& path() const { return path_; }
+    uint64_t serial() const { return serial_; }   // another number after every load: the GL name can be reused
 
 private:
     GLuint texId_ = 0;
     int width_ = 0;
     int height_ = 0;
+    uint64_t serial_ = 0;
     std::string path_;
 };
 

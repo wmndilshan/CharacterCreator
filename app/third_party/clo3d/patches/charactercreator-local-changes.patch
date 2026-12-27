@@ -1,6 +1,40 @@
+--- a/cpp/fitting/AvatarGarments.h
++++ b/cpp/fitting/AvatarGarments.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ // Garments sized and arranged for a measured avatar. Each factory returns a SewnGarment ready for
+ // GarmentSimulation::setupSewn plus the fitting settings it needs (e.g. the skirt's elastic waistband).
++#include <functional>
+ #include "../avatar/BodyLandmarks.h"
+ #include "../avatar/MotionController.h"
+ #include "GarmentDetails.h"
+@@ -90,10 +91,12 @@
+     // torso; each sleeve panel is wrapped on a cylinder around its upper arm (cap top over the shoulder, underarm seam
+     // under the arm), radius max(armRadius + 2.5 cm, sleeve width / 2 pi).
+     static AvatarGarment setInSleeveTee(const BodyLandmarks& L, const std::array<Vec3, kSmplJointCount>& poseJoints,
+-                                        float spacing = 0.025f, float chestEase = 0.12f) {
+-        AvatarGarment g;
+-        const SetInSleeveTeeParameters p = SetInSleeveTeeParameters::fromBody(
++                                        float spacing = 0.025f, float chestEase = 0.12f,
++                                        const std::function<void(SetInSleeveTeeParameters&)>& style = {}) {
++        AvatarGarment g;
++        SetInSleeveTeeParameters p = SetInSleeveTeeParameters::fromBody(
+             L.neckBaseY, L.leftShoulder.x, L.leftShoulder.y, L.upperArmRadius, L.chestCircumference, L.hipHalfWidth, L.leftHip.y, chestEase);
++        if (style) style(p);
+         g.pattern = SetInSleeveTeePatternGenerator::generate(p);
+         float capHeight = 0.0f;
+         for (const auto& e : g.pattern.panels[2].semanticEdges)
 --- a/cpp/fitting/BlouseGarments.h
 +++ b/cpp/fitting/BlouseGarments.h
-@@ -24,6 +24,13 @@
+@@ -7,6 +7,7 @@
+ // between front (two half-panels) and back: chest from BodyLandmarks::chestCircumference, natural waist from the
+ // trunk profile minimum (naturalWaistGirth / naturalWaistY), hip from the trunk profile at the hem height.
+ // A simplified block from body measurements, not a professionally graded or validated pattern.
++#include <functional>
+ #include "AvatarGarments.h"
+ #include "BodiceArrangement.h"
+ #include "FabricPresets.h"
+@@ -24,6 +25,20 @@
      // 6 buttons: all 11 ZD_ECN clips within limits at Accurate; front gap max 27 mm / mean 11 mm after the fit.
      // 9 buttons reduce the gap (18 / 8 mm) but raised Accurate Jump stretch p95 from 16.4% to 20.2% (over the limit).
      int buttons = 6;
@@ -11,17 +45,79 @@
 +    // edges continuously from the top button to the bottom button, the mechanical equivalent of the overlapping stand;
 +    // the buttons and placket stitching stay render details. Default off: clo3d's own blouse behaviour is unchanged.
 +    bool closedPlacket = false;
++    // CharacterCreator: a shirt worn as a light jacket. openFront fastens nothing, so the two fronts hang free over what is
++    // worn below; collarHeight adds a collar band on the neckline (three panels, 0 = none); sleeveTaper narrows the cuff.
++    bool openFront = false;
++    float collarHeight = 0.0f;
++    float sleeveTaper = 0.05f;
++    float capEase = 0.04f;          // sleeve head longer than its armhole: gathered (puffed) above ~0.05, flat at 0
++    float shoulderExtend = 0.0f;    // the shoulder seam ends this much farther out (dropped) or in
  };
  
  class BlouseGarments {
-@@ -75,8 +82,22 @@
+@@ -38,8 +53,10 @@
+         b.hemY = L.leftHip.y - st.hemBelowHip;
+         b.hemX = 0.25f * (L.trunk.girthAt(b.hemY) * (1.0f + st.hipEase) + allowance);
+         b.neckHalfWidth = st.neckHalfWidth;
++        b.capEase = st.capEase;
++        b.shoulderX += st.shoulderExtend;
+         b.sleeveWidth = 2.0f * 3.14159265f * L.upperArmRadius * (1.0f + st.sleeveEase);
+-        b.sleeveHemWidth = b.sleeveWidth * 0.95f;
++        b.sleeveHemWidth = b.sleeveWidth * (1.0f - std::clamp(st.sleeveTaper, 0.0f, 0.6f));
+         p.frontNeckDepth = st.frontNeckDepth;
+         p.waistY = L.naturalWaistY;
+         p.waistX = 0.25f * (L.naturalWaistGirth * (1.0f + st.waistEase) + allowance);
+@@ -64,19 +81,63 @@
+         const SetInSleeveTeeParameters& b = p.base;
+         g.pattern = BlousePatternGenerator::generate(p);
+         const float cap = capHeight(g.pattern);
++        const bool hasCollar = st.collarHeight > 0.004f;
++        if (hasCollar) BlousePatternGenerator::addCollar(g.pattern, p, st.collarHeight);
+ 
+         // Arrangement as the set-in tee: curved planes in front of / behind the torso, sleeves on cylinders.
+         const PanelArrangement front = BodiceArrangement::front(L, b.armpitX), back = BodiceArrangement::back(L, b.armpitX);
+         // Panel order: front left, front right, back, left sleeve, right sleeve.
+-        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, front, back,
++        std::vector<PanelArrangement> arr = {front, front, back,
+                                                        BodiceArrangement::sleeve(L, poseJoints, kLeftShoulder, kLeftElbow, 1.0f, b.sleeveWidth, cap),
+-                                                       BodiceArrangement::sleeve(L, poseJoints, kRightShoulder, kRightElbow, -1.0f, b.sleeveWidth, cap)}, spacing);
++                                                       BodiceArrangement::sleeve(L, poseJoints, kRightShoulder, kRightElbow, -1.0f, b.sleeveWidth, cap)};
++        if (hasCollar) {
++            // the band stands on the neckline curves, as in the school frock
++            auto band = [](std::shared_ptr<Curve2D> curve, const PanelArrangement& base, std::function<float(float)> param) {
++                PanelArrangement a;
++                a.mapping = [=](const Vec2& q) { return base.place(curve->evaluate(std::clamp(param(q.x), 0.0f, 1.0f))) + Vec3(0.0f, q.y, 0.0f); };
++                a.outwardHint = [](const Vec3& x) { return Vec3(x.x, 0.0f, x.z); };
++                return a;
++            };
++            using BP = BlousePatternGenerator;
++            const auto nl = BP::edgeCurve(g.pattern, 0, BP::kFrontNeck), nr = BP::edgeCurve(g.pattern, 1, BP::kFrontNeck), nb = BP::edgeCurve(g.pattern, 2, BP::kNeck);
++            const float lf = nl->length(), lb = nb->length();
++            arr.push_back(band(nb, back, [lb](float x) { return 0.5f - x / lb; }));
++            arr.push_back(band(nl, front, [lf](float x) { return 1.0f - x / lf; }));
++            arr.push_back(band(nr, front, [lf](float x) { return -x / lf; }));
++        }
++        g.sewn = SewnGarmentBuilder::build(g.pattern, arr, spacing);
+ 
          // Front opening: keep one sewing pair per button (the pair nearest each button height); the rest of the
          // centre-front edges stay free.
          const float top = BlousePatternGenerator::centreFrontNeckY(p) - 0.025f, bottom = b.hemY + 0.07f;
 -        const std::vector<float> buttonY = BodiceArrangement::keepFastenerPairs(g.sewn, BlousePatternGenerator::kFrontOpeningSeam,
 -                                                                              BodiceArrangement::evenHeights(top, bottom, st.buttons));
 +        std::vector<float> buttonY;
-+        if (st.closedPlacket) {
++        if (st.openFront) {
++            std::vector<SewingPair> kept;
++            for (const SewingPair& sp : g.sewn.sewing)
++                (sp.seam != BlousePatternGenerator::kFrontOpeningSeam ? kept : g.sewn.basting).push_back(sp);
++            g.sewn.sewing = std::move(kept);
++            buttonY = BodiceArrangement::evenHeights(top, bottom, st.buttons);
++            // tacked while the sleeves are sewn (a free front half folded back over the shoulder and stayed there), then cut
++            g.sewn.bastingGap = 0.05f;
++            g.sewn.hangers = g.sewn.edgeVertices[{2, BlousePatternGenerator::kNeck}];
++            for (size_t side : {0, 1})      // and the sides of the neck, so the collar cannot tip inwards
++                for (uint32_t v : g.sewn.edgeVertices[{side, BlousePatternGenerator::kFrontNeck}])
++                    if (g.sewn.flatMesh.vertices[v].y > b.neckBaseY - 0.4f * p.frontNeckDepth) g.sewn.hangers.push_back(v);
++        } else if (st.closedPlacket) {
 +            // keep every front-opening pair between the top and bottom button heights; above (neckline) and below (shirt
 +            // tails) the front stays open
 +            std::vector<SewingPair> kept;
@@ -39,6 +135,14 @@
  
          addDetails(g, p, buttonY);
          g.sim.postCollisionSeamPasses = 1;   // as both tees (armpit pinch)
+@@ -97,6 +158,7 @@
+         D.addEdgeOffset(s, "Hem", 0.008f);
+         D.addEdgeOffset(s, "Sleeve Hem", 0.010f);
+         D.addEdgeOffset(s, "Neckline", 0.006f);
++        if (g.pattern.panels.size() > 5) D.addEdgeOffset(s, "Collar Edge", 0.004f);
+         for (float off : {0.003f, 0.022f}) D.addEdgeOffset(s, "Front Edge", off);
+         for (float y : buttonY) D.addDisc(s, 1, Vec2(-0.011f, y), 0.0055f, 0.002f);   // right front (x < 0 inside)
+         (void)p;
 --- a/cpp/fitting/GarmentConversion.h
 +++ b/cpp/fitting/GarmentConversion.h
 @@ -48,9 +48,16 @@
@@ -117,7 +221,7 @@
          for (size_t k = 0; k < n; ++k) {
              const Edge& e = panel.semanticEdges[k];
              const Edge& next = panel.semanticEdges[(k + 1) % n];
-@@ -109,18 +142,30 @@
+@@ -109,24 +142,49 @@
                  start = b->p0; end = b->p3;
                  ed.curved = true; ed.c1 = b->p1; ed.c2 = b->p2;
              } else {
@@ -152,10 +256,10 @@
          for (const InternalLine& il : panel.internalLines) {
              pat::InternalLine pl;
              pl.id = d.allocId();
-@@ -128,6 +173,19 @@
+             pl.type = il.type == InternalLineType::FOLD_LINE ? "fold" : il.type == InternalLineType::DART ? "dart" : "cut";
              if (il.curve) pl.points = {il.curve->evaluate(0.0f), il.curve->evaluate(1.0f)};
              piece.lines.push_back(pl);
-         }
++        }
 +        if (a.mapping && !piece.vertices.empty()) {
 +            Vec2 bmin(1e9f), bmax(-1e9f);
 +            for (const auto& vx : piece.vertices) { bmin = glm::min(bmin, vx.p); bmax = glm::max(bmax, vx.p); }
@@ -168,10 +272,9 @@
 +            piece.placement.yOffset = ctr3.y - ctr2.y;
 +            piece.placement.zCenter = ctr3.z;
 +            piece.placement.back = (ctr3.z < 0.0f);
-+        }
+         }
          d.pieces.push_back(std::move(piece));
      }
-     for (const Seam& s : g.seams) d.seams.push_back({s.id.value, {s.panelA.value, s.edgeA.value}, {s.panelB.value, s.edgeB.value}});
 @@ -146,26 +204,153 @@
      nlohmann::json settingDifferences = nlohmann::json::array();   // generator setting the pattern path does not carry over
  };
@@ -387,7 +490,18 @@
      if (kind == "jeans" || kind == "shorts" || kind == "boxer_shorts" || kind == "briefs" || kind == "boxer_briefs")
          return MotionController::kTrouserFitClip;
      return -1;
-@@ -329,6 +335,9 @@
+@@ -256,6 +262,10 @@
+ 
+ struct SetInTeeStyle {
+     float chestEase = 0.12f;
++    // CharacterCreator: neckline, sleeve length and "tucked in": the hem ends inside the waistband of the trousers or skirt,
++    // which are fitted without pushing against it (OutfitBuilder), as cloth pressed flat between a waistband and the body
++    float neckHalfWidth = 0.075f, frontNeckDepth = 0.07f, sleeveLength = 0.14f;
++    bool tuckedIn = false;
+ };
+ 
+ struct RevisedSkirtStyle {
+@@ -329,6 +339,9 @@
      BlouseStyle blouseStyle{};
      SetInTeeStyle setInTeeStyle{};
      RevisedSkirtStyle revisedSkirtStyle{};
@@ -397,7 +511,7 @@
  
      MaterialAssignment material;
      AppearanceSettings appearance;
-@@ -396,7 +405,7 @@
+@@ -396,7 +409,7 @@
  inline const std::vector<std::string>& supportedGarmentKinds() {
      static const std::vector<std::string> kinds = {
          "jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "pattern",
@@ -406,7 +520,7 @@
      };
      return kinds;
  }
-@@ -440,6 +449,9 @@
+@@ -440,6 +453,9 @@
      } else if (doc.garmentKind == "blouse") {
          doc.name = customName.empty() ? "Women's Blouse" : customName;
          doc.blouseStyle = BlouseStyle{};
@@ -416,7 +530,7 @@
      } else if (doc.garmentKind == "setin_tee") {
          doc.name = customName.empty() ? "Set-in Sleeve Tee" : customName;
          doc.setInTeeStyle = SetInTeeStyle{};
-@@ -450,6 +462,21 @@
+@@ -450,6 +466,21 @@
          doc.name = customName.empty() ? "A-line Skirt" : customName;   // AvatarGarments::skirt (body-sized, no style parameters)
      } else if (doc.garmentKind == "fitted_tee") {
          doc.name = customName.empty() ? "Grown-on Sleeve Tee" : customName;   // AvatarGarments::fittedTee (body-sized)
@@ -438,13 +552,29 @@
      } else if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit") {
          // Free-form pattern: starts empty (or from createPatternDocument's template); one default library fabric.
          // Outfit: starts without garments; the same one-fabric library (shared by all its instances).
-@@ -579,12 +606,32 @@
+@@ -575,16 +606,46 @@
+         addF("hipEase", "Hip ease", "ratio", 0.02, 0.30, s.hipEase);
+         addF("hemBelowHip", "Hem below hip", "m", -0.10, 0.20, s.hemBelowHip);
+         addF("sleeveEase", "Sleeve ease", "ratio", 0.10, 0.60, s.sleeveEase);
+-        addF("elbowOvershoot", "Elbow overshoot", "m", -0.05, 0.15, s.elbowOvershoot);
++        addF("elbowOvershoot", "Elbow overshoot", "m", -0.05, 0.30, s.elbowOvershoot);
++        addF("sleeveTaper", "Sleeve taper", "ratio", 0.0, 0.6, s.sleeveTaper);
++        addF("capEase", "Sleeve head fullness", "ratio", -0.06, 0.25, s.capEase);
++        addF("shoulderExtend", "Shoulder seam out / in", "m", -0.03, 0.05, s.shoulderExtend);
++        addF("collarHeight", "Collar height (0 = no collar)", "m", 0.0, 0.08, s.collarHeight);
++        addB("openFront", "Open front (worn as a jacket)", s.openFront);
          addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.12, s.neckHalfWidth);
          addF("frontNeckDepth", "Front neck depth", "m", 0.04, 0.18, s.frontNeckDepth);
          addI("buttons", "Button count", 3, 12, s.buttons);
 +        addB("closedPlacket", "Closed placket (front fastened between buttons)", s.closedPlacket);
      } else if (doc.garmentKind == "setin_tee") {
-         addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, doc.setInTeeStyle.chestEase);
+-        addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, doc.setInTeeStyle.chestEase);
++        const SetInTeeStyle& s = doc.setInTeeStyle;
++        addF("chestEase", "Chest ease", "ratio", 0.02, 0.35, s.chestEase);
++        addF("neckHalfWidth", "Neck half-width", "m", 0.05, 0.13, s.neckHalfWidth);
++        addF("frontNeckDepth", "Front neck depth", "m", 0.04, 0.18, s.frontNeckDepth);
++        addF("sleeveLength", "Sleeve length", "m", 0.03, 0.30, s.sleeveLength);
++        addB("tuckedIn", "Tucked into the waistband", s.tuckedIn);
      } else if (doc.garmentKind == "revised_skirt") {
          addF("sweep", "Skirt sweep (1.0=half circle)", "ratio", 0.25, 1.0, doc.revisedSkirtStyle.sweep);
          addF("length", "Skirt length", "m", 0.25, 0.90, doc.revisedSkirtStyle.length);
@@ -471,13 +601,27 @@
      }
  
      // Shared simulation & resolution fields
-@@ -953,12 +1000,31 @@
+@@ -950,15 +1011,44 @@
+         else if (param == "hemBelowHip") s.hemBelowHip = nextVal.get<float>();
+         else if (param == "sleeveEase") s.sleeveEase = nextVal.get<float>();
+         else if (param == "elbowOvershoot") s.elbowOvershoot = nextVal.get<float>();
++        else if (param == "sleeveTaper") s.sleeveTaper = nextVal.get<float>();
++        else if (param == "collarHeight") s.collarHeight = nextVal.get<float>();
++        else if (param == "capEase") s.capEase = nextVal.get<float>();
++        else if (param == "shoulderExtend") s.shoulderExtend = nextVal.get<float>();
++        else if (param == "openFront") s.openFront = nextVal.get<bool>();
          else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
          else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
          else if (param == "buttons") s.buttons = nextVal.get<int>();
 +        else if (param == "closedPlacket") s.closedPlacket = nextVal.get<bool>();
      } else if (doc.garmentKind == "setin_tee") {
-         if (param == "chestEase") doc.setInTeeStyle.chestEase = nextVal.get<float>();
+-        if (param == "chestEase") doc.setInTeeStyle.chestEase = nextVal.get<float>();
++        SetInTeeStyle& s = doc.setInTeeStyle;
++        if (param == "chestEase") s.chestEase = nextVal.get<float>();
++        else if (param == "neckHalfWidth") s.neckHalfWidth = nextVal.get<float>();
++        else if (param == "frontNeckDepth") s.frontNeckDepth = nextVal.get<float>();
++        else if (param == "sleeveLength") s.sleeveLength = nextVal.get<float>();
++        else if (param == "tuckedIn") s.tuckedIn = nextVal.get<bool>();
      } else if (doc.garmentKind == "revised_skirt") {
          if (param == "sweep") doc.revisedSkirtStyle.sweep = nextVal.get<float>();
          else if (param == "length") doc.revisedSkirtStyle.length = nextVal.get<float>();
@@ -503,10 +647,34 @@
      }
  
      doc.revision++;
-@@ -1035,6 +1101,21 @@
-             parseFabricPresetId(doc.material.presetId, pid);
+@@ -1013,7 +1103,17 @@
              FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
          }
+     } else if (doc.garmentKind == "setin_tee") {
+-        outGarment = AvatarGarments::setInSleeveTee(L, aPoseJoints, sp, doc.setInTeeStyle.chestEase);
++        outGarment = AvatarGarments::setInSleeveTee(L, aPoseJoints, sp, doc.setInTeeStyle.chestEase, [&](SetInSleeveTeeParameters& p) {
++            const SetInTeeStyle& s = doc.setInTeeStyle;
++            p.neckHalfWidth = s.neckHalfWidth;
++            p.frontNeckDepth = s.frontNeckDepth;
++            p.sleeveLength = s.sleeveLength;
++            p.sleeveHemWidth = p.sleeveWidth * (1.0f - 0.08f * s.sleeveLength / 0.14f);
++            if (s.tuckedIn) {   // well inside: the cloth rides up over the chest while it is sewn, and trousers may sit low
++                p.hemY = L.waistBandY - 0.14f;
++                p.hemX = std::max(p.armpitX * 0.95f, L.hipHalfWidth + 0.05f);
++            }
++        });
+         if (doc.material.presetOverride) {
+             FabricPresetId pid{};
+             parseFabricPresetId(doc.material.presetId, pid);
+@@ -1030,6 +1130,21 @@
+         }
+     } else if (doc.garmentKind == "aline_skirt" || doc.garmentKind == "fitted_tee") {
+         outGarment = doc.garmentKind == "aline_skirt" ? AvatarGarments::skirt(L, sp) : AvatarGarments::fittedTee(L, sp);
++        if (doc.material.presetOverride) {
++            FabricPresetId pid{};
++            parseFabricPresetId(doc.material.presetId, pid);
++            FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
++        }
 +    } else if (doc.garmentKind == "school_uniform") {
 +        SchoolUniformConfig sc = doc.schoolUniformStyle;
 +        if (doc.material.presetOverride) {
@@ -517,15 +685,10 @@
 +        outGarment = SchoolUniformGarments::build(L, aPoseJoints, sc, sp);
 +    } else if (doc.garmentKind == "saree_blouse" || doc.garmentKind == "saree_nivi" || doc.garmentKind == "saree_kandyan") {
 +        outGarment = SareeBlouseGarments::build(L, aPoseJoints, doc.sareeBlouseStyle, sp);
-+        if (doc.material.presetOverride) {
-+            FabricPresetId pid{};
-+            parseFabricPresetId(doc.material.presetId, pid);
-+            FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
-+        }
-     } else if (doc.garmentKind == "outfit") {
-         return ValidationResult::fail("OUTFIT_BUILD_REQUIRED", "garmentKind",
-                                       "an outfit is built by the outfit builder (OutfitBuilder.h: buildOutfit), not as one garment");
-@@ -1348,6 +1429,9 @@
+         if (doc.material.presetOverride) {
+             FabricPresetId pid{};
+             parseFabricPresetId(doc.material.presetId, pid);
+@@ -1348,6 +1463,9 @@
          doc.blouseStyle = scratch.blouseStyle;
          doc.setInTeeStyle = scratch.setInTeeStyle;
          doc.revisedSkirtStyle = scratch.revisedSkirtStyle;
@@ -548,10 +711,29 @@
      // Per-particle values for multi-garment outfits (OutfitBuilder.h, phase 13). Both empty by default: the scalars
      // above apply to every particle and the arithmetic is exactly the single-garment path. When set (one entry per
      // particle): body friction of each particle (its garment's fabric), and the number of post-collision seam passes
-@@ -354,11 +358,26 @@
+@@ -317,6 +321,8 @@
+         if (fs.bindBandAtStart) { bindBand(fitBand_); fitBand_.clear(); }
+         buildTethers();
+         fitGravity_ = solver_.gravity;
++        addBasting();
++        hang(true);
+         fitStep_ = 0;
+         fitMilliseconds_ = 0.0;
+         fitting_ = true;
+@@ -343,6 +349,8 @@
+             solver_.gravity = fitGravity_ * gravityRamp;
+             for (size_t k = 0; k < solver_.sewingConstraints.size(); ++k)
+                 solver_.sewingConstraints[k].restDistance = seamInitialGap_[k] * (1.0f - progress);
++            for (size_t k = bastingBegin_; k < solver_.sewingConstraints.size(); ++k)
++                solver_.sewingConstraints[k].restDistance = std::max(solver_.sewingConstraints[k].restDistance, garment_.bastingGap);
+             bandTargets_ = fitBand_;
+             bandPull_ = fs.bandStrength * progress;
+             lastDt_ = fs.dt;
+@@ -354,11 +362,29 @@
              // Seams closed, gravity still off: bind band edges (elastic waistbands) to the body where they lie, so
              // the garment cannot slide down when gravity is applied.
              if (fitStep_ == std::max(fs.seamClosingSteps, 1)) { bindBand(fitBand_); bandTargets_.clear(); fitBand_.clear(); }
++            if (fitStep_ == fs.seamClosingSteps + fs.gravityRampSteps) { cutBasting(); hang(false); }
 +            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps) {
 +                for (auto& v : solver_.velocities) v *= 0.96f;
 +            }
@@ -571,13 +753,33 @@
 +                p98Speed = spds[k98];
 +            }
              r.maxSpeed = speed;
-             if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps &&
+-            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps &&
 -                maxSeamGap() < fs.convergedSeamGap && speed < fs.convergedSpeed) {
++            // a front that was just cut free needs time to hang before the fit may count as settled
++            const int hangSteps = garment_.basting.empty() ? 0 : 90;
++            if (progress >= 1.0f && fitStep_ >= fs.seamClosingSteps + fs.gravityRampSteps + hangSteps &&
 +                maxSeamGap() < fs.convergedSeamGap && p98Speed < fs.convergedSpeed) {
                  r.converged = true;
                  more = false;
              }
-@@ -663,8 +682,11 @@
+@@ -373,6 +399,8 @@
+         FitReport r = fitReport_;
+         if (!collider_) return r;
+         fitting_ = false;
++        cutBasting();   // only if fitting stopped early
++        hang(false);
+         solver_.gravity = fitGravity_;
+         bandTargets_.clear();
+         bindBand(fitBand_);   // only if fitting stopped before the seams closed
+@@ -510,6 +538,7 @@
+         clothFollow_.clear();
+         collision_ = ClothTriangleCollision();
+         seamInitialGap_.clear();
++        bastingBegin_ = SIZE_MAX;
+         bandTargets_.clear();
+         garment_ = SewnGarment();
+         projectionCache_ = {};
+@@ -663,8 +692,11 @@
                      if (solver_.positions[c.p2] != p2Before) reprojectMask_[c.p2] = 1;
                  }
                  projectionCache_.only = &reprojectMask_;
@@ -591,9 +793,82 @@
                  projectionCache_.only = nullptr;
                  ps.corrected += again.corrected;
                  ps.sumCorrection += again.sumCorrection;
+@@ -1068,6 +1100,35 @@
+         return resolved;
+     }
+ 
++    // Tacking thread (SewnGarment::basting): temporary sewing constraints behind the real ones, so cutting is a resize.
++    // Garments already fitted in an earlier stage are left alone.
++    void addBasting() {
++        cutBasting();
++        if (!sewn_ || garment_.basting.empty()) return;
++        bastingBegin_ = solver_.sewingConstraints.size();
++        for (const SewingPair& p : garment_.basting) {
++            if (p.a < garment_.settled.size() && garment_.settled[p.a]) continue;
++            solver_.addSewingConstraint(p.a, p.b);
++            seamInitialGap_.push_back(solver_.sewingConstraints.back().restDistance);
++        }
++    }
++    // Holds SewnGarment::hangers exactly where they lie. Vertices already held are skipped.
++    void hang(bool settledOnly) {
++        std::vector<uint32_t> v;
++        for (uint32_t h : garment_.hangers) if (!settledOnly || (h < garment_.settled.size() && garment_.settled[h])) v.push_back(h);
++        const bool framed = framedBand_;
++        framedBand_ = true;
++        if (!v.empty()) bindBand(v);
++        framedBand_ = framed;
++    }
++    void cutBasting() {
++        if (bastingBegin_ == SIZE_MAX) return;
++        solver_.sewingConstraints.resize(bastingBegin_);
++        seamInitialGap_.resize(bastingBegin_);
++        solver_.resetWarmStart();
++        bastingBegin_ = SIZE_MAX;
++    }
++
+     void seamGapStats(float& mx, float& mean) const {
+         mx = 0.0f; mean = 0.0f;
+         for (const auto& c : solver_.sewingConstraints) {
+@@ -1103,6 +1164,7 @@
+     GarmentMesh renderMesh_;
+     std::vector<Attachment> attachments_;
+     std::vector<float> seamInitialGap_;
++    size_t bastingBegin_ = SIZE_MAX;
+     std::vector<uint32_t> bandTargets_;
+     float bandPull_ = 0.0f;
+     float bandMaxOffset_ = 0.03f;
 --- a/cpp/fitting/OutfitBuilder.h
 +++ b/cpp/fitting/OutfitBuilder.h
-@@ -439,6 +439,9 @@
+@@ -40,6 +40,9 @@
+     std::string instanceId, name, kind, fabricId;
+     int layer = 0;                     // document layer value
+     uint8_t collisionLayer = 0;        // index in the combined garment (0 = innermost)
++    // CharacterCreator: a top tucked into the bottoms. The two do not collide: a waistband presses the cloth flat, and the
++    // 12 mm between layers would need more room than a fitted waistband has (the trousers burst when they were tried).
++    bool tucked = false, waistband = false;
+     size_t vertexBegin = 0, vertexEnd = 0, triangleBegin = 0, triangleEnd = 0;
+     uint64_t constructionFingerprint = 0;   // the garment as built (before placement)
+     // Panel index range in the combined garment (SewnGarment::vertexPanel) and the panel names, kept so reports can
+@@ -248,6 +251,9 @@
+         part.kind = i->garment.garmentKind;
+         part.fabricId = i->fabricId;
+         part.layer = i->layer;
++        part.tucked = part.kind == "setin_tee" && i->garment.setInTeeStyle.tuckedIn;
++        part.waistband = part.kind == "jeans" || part.kind == "shorts" || part.kind == "boxer_shorts" || part.kind == "revised_skirt" ||
++                         part.kind == "aline_skirt";
+         doc::GarmentDocument component = doc::componentDocument(outfit, *i);
+         const doc::ValidationResult b = doc::buildGarment(component, L, aPoseJoints, part.garment);
+         if (!b.valid) {
+@@ -373,6 +379,8 @@
+     for (uint32_t i : g.flatMesh.indices) { s.flatMesh.indices.push_back(base + i); s.placedMesh.indices.push_back(base + i); }
+     const uint32_t seamBase = static_cast<uint32_t>(s.seamsBuilt);
+     for (const SewingPair& sp : g.sewing) s.sewing.push_back({base + sp.a, base + sp.b, seamBase + sp.seam});
++    for (const SewingPair& sp : g.basting) { s.basting.push_back({base + sp.a, base + sp.b, seamBase + sp.seam}); s.bastingGap = g.bastingGap; }
++    for (uint32_t v : g.hangers) s.hangers.push_back(base + v);
+     s.seamsBuilt += g.seamsBuilt;
+     for (const auto& [key, verts] : g.edgeVertices) {
+         std::vector<uint32_t> v;
+@@ -439,6 +447,9 @@
      combined.sewn.triangleMaterial.clear();
      combined.sewn.vertexLayer.clear();
      combined.sim.collision.layerPairs.clear();
@@ -603,12 +878,14 @@
      combined.sim.layerSplit = 0;
      combined.fit.bandEdges.clear();
      bool anyGrain = false;
-@@ -475,7 +478,7 @@
+@@ -475,7 +486,9 @@
              for (size_t pn = 0; pn < part.panelNames.size(); ++pn)
                  combined.sim.panelGrainDirUV.push_back(pn < g.sim.panelGrainDirUV.size() ? g.sim.panelGrainDirUV[pn] : Vec2(0.0f));
          }
 -        for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.006f});
-+        for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.012f});
++        for (size_t j = 0; j < k; ++j)
++            if (!(parts[j].tucked && part.waistband) && !(part.tucked && parts[j].waistband))
++                combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.012f});
          for (const std::string& b : g.fit.bandEdges) combined.fit.bandEdges.push_back(part.instanceId + ":" + b);
      }
      if (frictionDiffers) addNote(notes, "body friction kept per garment (per particle: each garment's fabric value)");
@@ -646,6 +923,62 @@
          if (def.sareeSelfCollision) sim.collision.selfLayers.push_back(2);
          // Markers.
          for (size_t k = 0; k < out.drape.tuck.size(); k += 3) out.attachmentMarkers.addVertexDisc(out.sareeVertex(out.drape.tuck[k]), 0.006f, 0.003f, 2);
+--- a/cpp/garment/SewnGarmentBuilder.h
++++ b/cpp/garment/SewnGarmentBuilder.h
+@@ -55,6 +55,13 @@
+     GarmentMesh flatMesh;                 // pattern-space rest geometry (z = 0)
+     GarmentMesh placedMesh;               // 3D arrangement (same topology)
+     std::vector<SewingPair> sewing;
++    // CharacterCreator: tacking thread. Pairs held `bastingGap` metres apart while the seams close and gravity comes on, then cut (an open
++    // jacket front, which otherwise folds back over the shoulder while the sleeves are sewn). Empty = none.
++    std::vector<SewingPair> basting;
++    float bastingGap = 0.0f;
++    // Vertices an open garment hangs from (the back of the neck), held where they lie once the tacking is cut: with no closed
++    // front and little friction it otherwise slides off the shoulders when the arms come down.
++    std::vector<uint32_t> hangers;
+     std::vector<uint32_t> vertexPanel;
+     // Vertex indices along each semantic edge (keyed by panel index, edge id), in curve parameter order.
+     std::map<std::pair<size_t, uint64_t>, std::vector<uint32_t>> edgeVertices;
+--- a/cpp/pattern/BlousePatternGenerator.h
++++ b/cpp/pattern/BlousePatternGenerator.h
+@@ -81,6 +81,37 @@
+         seam(kRightSleeve, S::kUnderarmA, kRightSleeve, S::kUnderarmB);
+         seam(kFrontLeft, kFrontEdge, kFrontRight, kFrontEdge);   // front opening: button positions only
+         return g;
++    }
++
++    enum CollarIds : uint64_t { kCollarBack = 9, kCollarFrontLeft, kCollarFrontRight, kCollarNeck = 611, kCollarTop, kCollarEndA, kCollarEndB };
++    static std::shared_ptr<Curve2D> edgeCurve(const Garment& g, size_t panel, uint64_t edge) {
++        for (const auto& e : g.panels[panel].semanticEdges) if (e.id.value == edge) return e.curve;
++        return nullptr;
++    }
++    // Collar band in three pieces on the neckline, open at centre front (CharacterCreator; the school frock's construction).
++    // Pattern x runs along the neckline, y up from the seam; the front corners slope outwards into points.
++    static void addCollar(Garment& g, const BlouseParameters& p, float h) {
++        auto line = [](Vec2 a, Vec2 c) { return std::make_shared<LineSegment2D>(a, c); };
++        const float lf = neckHalf(p, 1.0f).length(), lb = edgeCurve(g, 2, kNeck)->length(), tip = 0.35f * h;
++        auto band = [&](uint64_t id, const char* name, float x0, float x1, float t0, float t1) {
++            Panel c; c.id = PanelId{id}; c.name = name;
++            c.semanticEdges = {Edge{EdgeId{kCollarNeck}, "Collar Neck", EdgeType::NECKLINE, line(Vec2(x0, 0.0f), Vec2(x1, 0.0f))},
++                               Edge{EdgeId{kCollarEndB}, "Collar End", EdgeType::GENERIC, line(Vec2(x1, 0.0f), Vec2(t1, h))},
++                               Edge{EdgeId{kCollarTop}, "Collar Edge", EdgeType::HEM, line(Vec2(t1, h), Vec2(t0, h))},
++                               Edge{EdgeId{kCollarEndA}, "Collar End", EdgeType::GENERIC, line(Vec2(t0, h), Vec2(x0, 0.0f))}};
++            c.updateBoundaryFromEdges();
++            g.panels.push_back(c);
++        };
++        band(kCollarBack, "Collar Back", -0.5f * lb, 0.5f * lb, -0.5f * lb, 0.5f * lb);
++        band(kCollarFrontLeft, "Collar Front Left", 0.0f, lf, -tip, lf);
++        band(kCollarFrontRight, "Collar Front Right", -lf, 0.0f, -lf, tip);
++        uint64_t id = g.seams.size() + 1;
++        auto seam = [&](uint64_t pa, uint64_t ea, uint64_t pb, uint64_t eb) { g.seams.push_back(Seam{SeamId{id++}, PanelId{pa}, EdgeId{ea}, PanelId{pb}, EdgeId{eb}}); };
++        seam(kBack, kNeck, kCollarBack, kCollarNeck);
++        seam(kFrontLeft, kFrontNeck, kCollarFrontLeft, kCollarNeck);
++        seam(kFrontRight, kFrontNeck, kCollarFrontRight, kCollarNeck);
++        seam(kCollarBack, kCollarEndB, kCollarFrontLeft, kCollarEndB);
++        seam(kCollarBack, kCollarEndA, kCollarFrontRight, kCollarEndA);
+     }
+ 
+     static constexpr size_t kFrontOpeningSeam = 10;   // index of the front-opening seam in Garment::seams
 --- a/cpp/scene/DeformableBodyCollider.h
 +++ b/cpp/scene/DeformableBodyCollider.h
 @@ -422,7 +422,10 @@

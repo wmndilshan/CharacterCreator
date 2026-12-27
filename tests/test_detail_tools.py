@@ -3,7 +3,7 @@
 hands, feet, nails, fabric by region, height ruler, the guide-groom brushes, pins and tint. Each one: the typed command works, the picture changes where it should,
 wrong input changes nothing, undo brings the old state back; then the panels themselves are used with real input.
 
-usage: test_detail_tools.py [commands] [panels] [groom] [character_meta.json]   (default: all parts, on the face5 head)"""
+usage: test_detail_tools.py [commands] [makeup] [panels] [groom] [character_meta.json]   (default: all parts, on the face5 head)"""
 import json
 import os
 import sys
@@ -17,7 +17,7 @@ from bridge_client import Bridge, BridgeError, wait_for_socket
 
 ROOT = cc_testenv.ROOT
 OUT = os.path.join(ROOT, "artifacts", "tests", "detail_tools")
-parts = [a for a in sys.argv[1:] if a in ("commands", "panels", "groom")] or ["commands", "panels", "groom"]
+parts = [a for a in sys.argv[1:] if a in ("commands", "makeup", "panels", "groom")] or ["commands", "makeup", "panels", "groom"]
 metas = [a for a in sys.argv[1:] if a.endswith(".json")]
 fails = []
 
@@ -62,6 +62,8 @@ def main():
         do("motion.stop") if "motion.stop" in b.call("cmd.catalog")["ops"] else None
         if "commands" in parts:
             commands(b, do, state, shot, diff, refused, idle)
+        if "makeup" in parts:
+            makeup(b, do, state, shot, diff, refused, idle)
         if "panels" in parts:
             panels(b, do, state, idle)
         if "groom" in parts:
@@ -127,6 +129,26 @@ def commands(b, do, state, shot, diff, refused, idle):
         check(f"{k} shows", d > 0.004, round(d, 4))
         do("face.morph", values={k: 0.0})
     check("teeth go back", diff(insp, shot("teeth_back")) < 0.02)
+    # the whole set in one command: every shape value, the ready-made sets, colours, plaque
+    tf = cat["tooth_fields"]
+    for k in ("spacingMm", "frontPairMm", "roundness", "overbiteMm", "upperShiftMm", "upperDropMm"):
+        do("face.teeth", values={k: tf[k]["max"]})
+        d = diff(insp, shot("tooth_" + k))
+        check(f"tooth value {k} shows", d > 0.004, round(d, 4))
+        do("face.teeth", reset=True)
+    for preset in cat["tooth_presets"][1:]:
+        do("face.teeth", preset=preset)
+        d = diff(insp, shot("tooth_set_" + preset))
+        check(f"tooth set {preset} shows", d > 0.004, round(d, 4))
+    do("face.teeth", reset=True)
+    for name, a in (("teeth colour", {"teeth_color": [1.0, 0.7, 0.4]}), ("gum colour", {"gum_color": [0.5, 0.3, 0.6]}), ("plaque", {"plaque": 1.0})):
+        do("face.teeth", **a)
+        d = diff(insp, shot(name.replace(" ", "_")))
+        check(f"{name} shows", d > 0.004, round(d, 4))
+        do("face.teeth", reset=True)
+    check("reset brings the teeth back", diff(insp, shot("teeth_reset")) < 0.02)
+    refused("a tooth value out of range changes nothing", "face.teeth", values={"gapMm": 1.0, "roundness": 9})
+    refused("an unknown tooth set is refused", "face.teeth", preset="vampire")
     do("face.smile", preview="smile")
     smile = shot("smile")
     field = {f["id"]: f["range"] for f in cat["smile_fields"]}
@@ -240,6 +262,98 @@ def commands(b, do, state, shot, diff, refused, idle):
         check("reset brings the first look back", diff(a, shot("fabric_back")) < 0.3)
 
 
+def makeup(b, do, state, shot, diff, refused, idle):
+    """paint on the skin: every style shows where it belongs and nowhere else, both face shaders, undo, save and load, the page"""
+    cat = b.call("cmd.catalog")["detail"]
+    do("face.makeup", reset=True)
+    do("face.lashes", style="none")
+    b.call("cmd.camera", view="face")
+    eyes = b.call("studio.get_state")["state"]["camera"]["target"]
+    b.call("cmd.camera", yaw=0, pitch=0, dist=0.6, fov=22, target=[eyes[0], eyes[1] - 0.02, eyes[2]])
+    bare = shot("makeup_bare")
+    h, w = bare.shape[:2]
+    first = {}
+    want = {"eyes": "darker", "blush": "redder", "lips": "redder"}
+    for part in ("eyes", "blush", "lips"):
+        pics = {}
+        for st in cat["makeup_styles"][part][1:]:
+            r = do("face.makeup", look="none", **{part: st}, values={"lip_opacity": 1.0, "blush_intensity": 0.8})
+            pics[st] = shot(f"makeup_{part}_{st}")
+            d = np.abs(pics[st] - bare).max(2)
+            ys, xs = np.nonzero(d > 12)
+            c = pics[st][d > 12].mean(0) - bare[d > 12].mean(0) if len(ys) else np.zeros(3)
+            ok = len(ys) > 60 and r[part] == st and (c.sum() < -20 if part == "eyes" else c[0] - c[1] > 8)
+            check(f"{part} {st} shows, {want[part]}", ok, [len(ys), [round(float(x)) for x in c]])
+            if len(ys):      # the same amount on both halves of the face
+                mid = np.median(xs) if part == "lips" else w / 2
+                share = float((xs < mid).mean())
+                check(f"{part} {st} is on both sides", 0.25 < share < 0.75, round(share, 2))
+                first.setdefault(part, []).append(float(ys.mean()) / h)
+        gap = min(float(np.abs(x - y).max(2).mean()) for i, x in enumerate(pics.values()) for y in list(pics.values())[:i])
+        check(f"the {part} styles differ", gap > 0.02, round(gap, 3))
+    m = {k: float(np.mean(v)) for k, v in first.items()}
+    check("eyes above cheeks above lips", m["eyes"] < m["blush"] < m["lips"], {k: round(v, 2) for k, v in m.items()})
+    do("face.makeup", look="none", foundation="natural", values={"foundation_intensity": 1.0}, colors={"foundation_color": cat["foundation_palette"][6]})
+    deep = shot("makeup_foundation_deep")
+    check("a deep foundation darkens the face", (deep - bare).mean() < -2, round(float((deep - bare).mean()), 1))
+    do("face.makeup", foundation_match=True)
+    match = shot("makeup_foundation_match")      # on plain skin: the dark eye sockets are meant to get lighter
+    spots = [np.s_[int(h * y) - 8:int(h * y) + 8, int(w * x) - 8:int(w * x) + 8] for x, y in ((.19, .55), (.86, .55), (.5, .10), (.5, .92))]
+    off = [round(float((match[q] - bare[q]).mean()), 1) for q in spots]
+    check("matched foundation keeps the tone", max(map(abs, off)) < 4, off)
+    do("face.makeup", look="none")
+    check("remove all brings the bare face back", diff(bare, shot("makeup_removed")) < 0.05)
+    # every value does something with everything on
+    do("face.makeup", look="default", eyes="dramatic_smudge", values={"lip_opacity": 0.8})
+    base = shot("makeup_all")
+    for f in cat["makeup_fields"]:
+        now = state()["makeup"][f["id"]]
+        lo, hi = f["range"]
+        do("face.makeup", values={f["id"]: lo if now - lo > hi - now else hi})
+        d = np.abs(base - shot("makeup_" + f["id"])).max(2)
+        check(f"value {f['id']} shows", (d > 2).sum() > 40, [int((d > 2).sum()), round(float(d.max()))])
+        do("face.makeup", values={f["id"]: now})
+    do("face.makeup", colors={"eye_primary": [0.1, 0.4, 0.8]})
+    check("eye colour shows", diff(base, shot("makeup_blue")) > 0.02)
+    do("history.undo")
+    check("undo", diff(base, shot("makeup_undo")) < 0.05)
+    refused("an unknown style is refused", "face.makeup", eyes="laser", lips="cupid")
+    refused("a value out of range changes nothing", "face.makeup", values={"concealer": 0.1, "eye_edge": 3})
+    refused("an unknown colour is refused", "face.makeup", colors={"hat": [1, 0, 0]})
+    do("render.quality", name="Interactive")      # the fast face shader reads the same picture
+    a = shot("makeup_fast")
+    do("face.makeup", look="none")
+    check("makeup shows in the fast view", diff(a, shot("makeup_fast_bare")) > 0.3)
+    do("face.makeup", look="default", eyes="cat_eye", lips="cupid", colors={"lip_color": [0.4, 0.05, 0.3]})
+    do("render.quality", name="High preview")
+    keep = state()["makeup"]
+    d = os.path.join(OUT, "project")
+    b.call("studio.save_project", dir=d, timeout_ms=120000)
+    do("face.makeup", reset=True)
+    b.call("studio.load_project", dir=d, timeout_ms=120000)
+    idle()
+    now = state()["makeup"]
+    check("save and load", all(np.allclose(now[k], keep[k], atol=1e-3) if not isinstance(keep[k], (str, bool)) else now[k] == keep[k] for k in keep), [now["eyes"], now["lips"]])
+    # the page
+    b.call("cmd.camera", view="face")
+    b.call("studio.click_control", selector={"label": "Makeup", "panel": "FBModifyDock", "role": "tab"})
+    for _ in range(80):
+        time.sleep(0.5)
+        if b.call("studio.get_state")["state"]["previews"]["pending"] == 0:
+            break
+    b.call("studio.capture_screenshot", name="panel_makeup")
+    b.call("studio.click_control", selector={"label": "Remove all", "panel": "FBModifyDock"})
+    idle()
+    check("page: remove all", state()["makeup"]["eyes"] == "none" and state()["makeup"]["lips"] == "none")
+    b.call("studio.click_control", selector={"label": "Default makeup", "panel": "FBModifyDock"})
+    idle()
+    check("page: default makeup", state()["makeup"]["eyes"] == "thin_liner" and state()["makeup"]["foundation"] == "natural")
+    b.call("studio.click_control", selector={"label": "Soft Smokey", "panel": "FBModifyDock"})
+    idle()
+    check("page: a card puts the style on", state()["makeup"]["eyes"] == "soft_smokey", state()["makeup"]["eyes"])
+    do("face.makeup", reset=True)
+
+
 def panels(b, do, state, idle):
     """the same things with the mouse"""
     def click(**s):   # like a hand: scrolls the panel down, then from the top, until the control is in view
@@ -265,6 +379,24 @@ def panels(b, do, state, idle):
             check(name, r is True or r, r)
         except BridgeError as e:
             check(name, False, str(e)[:160])
+    # the cards of the content browser are pictures of the open character, one for each choice
+    for name, slot, count in (("Skin", "skin", 6), ("Lights", "light", 6)):
+        click(label=name, panel="FBContentDock", role="tab")
+        time.sleep(1.5)
+        for _ in range(60):
+            if b.call("studio.get_state")["state"]["previews"]["pending"] == 0:
+                break
+            time.sleep(0.5)
+        d = os.path.join(ROOT, "cache", "previews")
+        slots = json.load(open(os.path.join(d, "index.json")))["slots"]
+        ims = [np.asarray(Image.open(os.path.join(d, (v["key"] if isinstance(v, dict) else v) + ".png")).convert("RGB"), np.float32)
+               for v in (slots.get(f"{slot}/{i}") for i in range(count)) if v]
+        gap = min((float(np.abs(x - y).mean()) for i, x in enumerate(ims) for y in ims[:i]), default=0.0)
+        check(f"{name} cards are rendered and differ", len(ims) == count and gap > 0.15, [len(ims), round(gap, 2)])
+    tab("Teeth & smile")
+    press("Teeth tab: opens the mouth", lambda: state()["smile"]["preview"] == "inspect", label="Front pair")
+    press("Teeth tab: starting point", lambda: b.call("studio.get_state")["state"]["features"]["teeth.frontPairMm"] > 0.1, label="Front pair")
+    press("Teeth tab: reset", lambda: abs(b.call("studio.get_state")["state"]["features"]["teeth.frontPairMm"]) < 1e-4, label="Reset teeth")
     tab("Eyes")
     press("Eyes: idle button", lambda: state()["eye_motion"]["mode"] == "idle", label="Idle eyes")
     press("Eyes: off button", lambda: state()["eye_motion"]["mode"] == "off", label="Eyes still")

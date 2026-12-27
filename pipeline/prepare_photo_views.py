@@ -58,6 +58,54 @@ def parse(torch, net, bgr, box):
     return lab[s:s + H, s:s + W]
 
 
+def profile_quality(lab):
+    """(profile usable, number of points kept) of a side-view parse, by the profile validator"""
+    import photo_points
+    import profile_observations as pobs
+    r = photo_points.profile_points(lab)
+    if r is None or (lab == photo_points.NOSE).sum() < pobs.NOSE_MIN_AREA * np.isin(lab, photo_points.FACE).sum():
+        return False, 0
+    v = pobs.validate(lab, r["points"])
+    return bool(v["accept"]), len(v["kept"])
+
+
+def refine_profile(torch, net, bgr, lab):
+    """The whole-frame parse of a profile often loses the nose, lips and chin to the background (a small, soft or
+    edge-cut face), and the profile line then runs across the cheek. When the validator refuses it, parse again on
+    crops around the skin that was found, with and without local contrast, and put the best face into the frame's hair
+    and clothes. Returns (labels, report)."""
+    ok, kept = profile_quality(lab)
+    rep = {"whole_frame_accepted": ok, "crop": None}
+    ys, xs = np.nonzero(lab == 1)
+    if ok or len(ys) < 500:
+        return lab, rep
+    y0, y1 = np.percentile(ys, [1, 99])
+    cx, cy, h = float(np.median(xs)), 0.5 * (y0 + y1), float(y1 - y0)
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    g[..., 0] = cv2.createCLAHE(2.0, (8, 8)).apply(g[..., 0])
+    versions = {"contrast": cv2.cvtColor(g, cv2.COLOR_LAB2BGR), "plain": bgr}
+    best = (False, kept)
+    H, W = lab.shape
+    base = lab
+    for k in (1.35, 1.6, 2.0):
+        for dx in (0.0, 0.3, -0.3):
+            for name, img in versions.items():
+                s = int(k * h)
+                x, y = int(cx + dx * h - s / 2), int(cy - s / 2)
+                t = parse(torch, net, img, (x, y, s))
+                m = np.zeros((H, W), bool)
+                m[max(0, y):max(0, y + s), max(0, x):max(0, x + s)] = True
+                keep = np.isin(base, [14, 16, 17]) & (t == 0)          # neck, cloth and hair the crop does not see
+                cand = np.where(m & ~keep, t, base).astype(np.uint8)
+                q = profile_quality(cand)
+                if q > best:
+                    best, lab = q, cand
+                    rep["crop"] = {"box": [x, y, s], "image": name, "accepted": q[0], "points": q[1]}
+        if best[0]:
+            break
+    return lab, rep
+
+
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -81,10 +129,14 @@ def main():
             s = int(W * 0.9)
         box = (int(c[0] - s / 2), int(c[1] - s / 2), s)
         lab = parse(torch, net, img, box)
+        refined = None
+        if view in ("left", "right"):
+            lab, refined = refine_profile(torch, net, img, lab)
+            print(view, "profile parse", json.dumps(refined))
         cv2.imwrite(str(out / f"{view}_parsing.png"), lab)
         obs["panels"][view] = {"source": path, "mediapipe": {"detected": L is not None,
                                                              "landmarks_px": L.tolist() if L is not None else None},
-                               "parse_box": list(box), "labels_present": np.unique(lab).tolist()}
+                               "parse_box": list(box), "labels_present": np.unique(lab).tolist(), "profile_parse": refined}
         print(view, "landmarks", L is not None, "labels", np.unique(lab).tolist())
     (out / "obs.json").write_text(json.dumps(obs))
 

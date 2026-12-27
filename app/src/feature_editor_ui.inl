@@ -227,6 +227,66 @@ static void drawFeatureHandles(CharacterCreatorContext& ctx, CharacterCreatorUIS
 }
 
 // Inspector panel (top of the Sculpt tab).
+// the mouth in the middle of the picture, wherever the head is
+static void frameTeeth(CharacterCreatorContext& ctx) {
+    if (!ctx.camera || !ctx.meshData) return;
+    const FaceMeshData& M = *ctx.meshData;
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    for (size_t i = 0; i < M.currentPositions.size() && i < M.vertexSubunitIds.size(); ++i)
+        if (int(M.vertexSubunitIds[i] + 0.5f) == 8) { lo = glm::min(lo, M.currentPositions[i]); hi = glm::max(hi, M.currentPositions[i]); }
+    if (hi.x < lo.x) return;
+    const glm::vec3 c = glm::vec3(ctx.headModel * glm::vec4(0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), hi.z, 1.0f));
+    const glm::vec3 f = glm::vec3(ctx.headModel * glm::vec4(0.0f, 0.0f, 1.0f, 0.0f));
+    ctx.camera->setOrbitExact(glm::degrees(std::atan2(f.x, f.z)), 2.0f, 0.24f, c, 26.0f);
+}
+
+static void drawMouthMaterial(CharacterCreatorContext& ctx, bool& anyCommit) {
+    LipDentalParams& ld = *ctx.lipDental;
+    ImGui::TextColored(kColTextDisabled, "Enamel & gums");
+    studioSlider("Whiteness", &ld.teethWhiteness, 0.6f, 1.5f, 1.02f, "%.2f", nullptr, ctx.fontMono); anyCommit |= ImGui::IsItemDeactivatedAfterEdit();
+    studioSlider("Enamel gloss", &ld.teethGloss, 0.3f, 2.0f, 1.05f, "%.2f", nullptr, ctx.fontMono); anyCommit |= ImGui::IsItemDeactivatedAfterEdit();
+    studioSlider("Gum tone", &ld.gumPinkness, 0.5f, 1.5f, 1.0f, "%.2f", nullptr, ctx.fontMono); anyCommit |= ImGui::IsItemDeactivatedAfterEdit();
+    studioSlider("Plaque", &ld.plaque, 0.0f, 1.0f, 0.0f, "%.2f", nullptr, ctx.fontMono); anyCommit |= ImGui::IsItemDeactivatedAfterEdit();
+    { bool done = false; ui20::colorProperty("Teeth colour", &ld.teethColor.r, &done); anyCommit |= done; }
+    { bool done = false; ui20::colorProperty("Gum colour", &ld.gumColor.r, &done); anyCommit |= done; }
+    { bool done = false; ui20::colorProperty("Plaque colour", &ld.plaqueColor.r, &done); anyCommit |= done; }
+}
+
+static void shapeSliders(CharacterCreatorContext& ctx, const std::string& id, bool& anyCommit, std::initializer_list<const char*> only = {}) {
+    for (const auto& x : featureFields()) {
+        if (id != x.group) continue;
+        if (only.size() && std::none_of(only.begin(), only.end(), [&](const char* n) { return std::strcmp(n, x.name) == 0; })) continue;
+        float* p = featurePtr(ctx.expr->sculpt, *ctx.nose, x.name);
+        if (!p) continue;
+        char fmt[24];
+        std::snprintf(fmt, sizeof(fmt), "%%.%df%s%s", std::strcmp(x.unit, "deg") == 0 || std::strcmp(x.unit, "%") == 0 ? 1 : 2,
+                      *x.unit ? " " : "", std::strcmp(x.unit, "deg") == 0 ? "\xc2\xb0" : std::strcmp(x.unit, "%") == 0 ? "%%" : x.unit);
+        if (picSlider(ctx, x.name, x.label, p, x.lo, x.hi, 0.0f, fmt)) ctx.dirtyGeometry = true;
+        if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
+    }
+}
+
+// Everything about the teeth on one page (the tooth tab of the inspector).
+static void drawTeethTab(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, bool& anyCommit) {
+    if (!ctx.expr || !ctx.nose || !ctx.lipDental) return;
+    detail21::previewButtons(ctx, ui);
+    ImGui::Spacing();
+    detail21::drawTeethChart(ctx, ui, anyCommit);
+    const float w = std::floor((ImGui::GetContentRegionAvail().x - 4.0f) / 2.0f);
+    if (ui20::iconLabelButton(fbicon::kFocus, "Frame mouth", nullptr, "Put the mouth in the middle of the picture", false, ImVec2(w, 0.0f))) frameTeeth(ctx);
+    ImGui::SameLine(0.0f, 4.0f);
+    if (ui20::iconLabelButton(fbicon::kRotateCcw, "Reset teeth", nullptr, "Shape and colours of the teeth back to the start", false, ImVec2(w, 0.0f)))
+        detail21::run(ctx, act, ui, "face.teeth", {{"reset", true}}, anyCommit);
+    detail21::drawToothPresets(ctx, act, ui, anyCommit);
+    studioSectionHeader("Tooth shape", ctx.fontBold);
+    shapeSliders(ctx, "teeth", anyCommit, {"teeth.sizePct", "teeth.lengthPct", "teeth.frontPairMm", "teeth.roundness", "teeth.canineMm", "teeth.spacingMm", "teeth.gapMm", "teeth.crowding"});
+    studioSectionHeader("Bite and wear", ctx.fontBold);
+    shapeSliders(ctx, "teeth", anyCommit, {"teeth.upperDropMm", "teeth.archWidthMm", "teeth.overbiteMm", "teeth.upperProtrusionMm", "teeth.lowerProtrusionMm", "teeth.upperShiftMm", "teeth.lowerShiftMm", "teeth.worn", "teeth.gumLineMm"});
+    detail21::drawSmile(ctx, act, ui, anyCommit);
+    studioSectionHeader("Material", ctx.fontBold);
+    drawMouthMaterial(ctx, anyCommit);
+}
+
 static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActions& act, CharacterCreatorUIState& ui, bool& anyCommit) {
     using namespace feature20;
     const auto& F = features();
@@ -243,7 +303,12 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             ImGui::PushStyleColor(ImGuiCol_Button, on ? kColAccentSoft : kColSurface);
             ImGui::PushStyleColor(ImGuiCol_Border, on ? kColAccent : kColBorderCol);
             ImGui::PushStyleColor(ImGuiCol_Text, on ? kColAccentHover : kColTextPrimary);
-            if (ImGui::Button(lbl, ImVec2(w, ui20::kDense))) ui.feature = i;
+            if (ImGui::Button(lbl, ImVec2(w, ui20::kDense)) && ui.feature != i) {
+                const bool was = std::strcmp(F[size_t(ui.feature)].id, "teeth") == 0, now = std::strcmp(F[size_t(i)].id, "teeth") == 0;
+                ui.feature = i;
+                if (now) { ui.mouthPreview = 1; frameTeeth(ctx); }      // straight to the teeth, lips out of the way
+                else if (was && ui.mouthPreview == 1) ui.mouthPreview = 0;
+            }
             uiProbeNote((std::string("Feature ") + F[size_t(i)].label).c_str());
             if (on) uiProbeSetSelected(true);
             ImGui::PopStyleColor(3);
@@ -328,8 +393,8 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
         ImGui::SameLine(0.0f, 3.0f);
         if (ui20::iconButton(fbicon::kFocus, "Focus##Focus feature", nullptr,
                              "Frame the camera directly onto this facial feature for close-up manual editing", false, ui20::kDense)) {
-            const int vIdx = (id == "eyes" || id == "brows") ? 5 : (id == "ears" ? 6 : 1);
-            setStudioCameraView(ctx, vIdx);
+            const int vIdx = (id == "eyes" || id == "brows") ? 5 : id == "ears" ? 6 : 1;
+            if (id == "teeth" || id == "mouth") frameTeeth(ctx); else setStudioCameraView(ctx, vIdx);
         }
         ImGui::Spacing();
         static const ui20::Seg kMFilt[3] = {
@@ -362,7 +427,11 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             }
         }
     }
-    if (id == "teeth") { detail21::previewButtons(ctx, ui); detail21::drawTeethChart(ctx, ui, anyCommit); }
+    if (id == "teeth") {
+        detail21::previewButtons(ctx, ui);
+        detail21::drawTeethChart(ctx, ui, anyCommit);
+        detail21::drawToothPresets(ctx, act, ui, anyCommit);
+    }
     // manual shape parameters (shared table)
     gFilterMorphSliders = true;
     if (id != "hair" && id != "brows") {
@@ -415,10 +484,7 @@ static void drawFeatureEditor(CharacterCreatorContext& ctx, CharacterCreatorActi
             studioSlider("Crease depth", &ld.lipCreaseDepth, 0.0f, 1.5f, 0.65f, "%.2f", nullptr, ctx.fontMono);
             studioSlider("Wet line", &ld.lipWetline, 0.0f, 1.0f, 0.16f, "%.2f", nullptr, ctx.fontMono);
         } else {
-            ImGui::TextColored(kColTextDisabled, "Enamel & gums");
-            studioSlider("Whiteness", &ld.teethWhiteness, 0.6f, 1.5f, 1.02f, "%.2f", nullptr, ctx.fontMono);
-            studioSlider("Enamel gloss", &ld.teethGloss, 0.3f, 2.0f, 1.05f, "%.2f", nullptr, ctx.fontMono);
-            studioSlider("Gum colour", &ld.gumPinkness, 0.5f, 1.5f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+            drawMouthMaterial(ctx, anyCommit);
         }
     }
     if (id == "mouth") detail21::previewButtons(ctx, ui);

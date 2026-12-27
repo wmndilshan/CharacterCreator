@@ -1,4 +1,5 @@
 #include "DetailOps.hpp"
+#include "FeatureFields.hpp"
 
 #include "LivePose.hpp"
 #include "cc/platform/ProjectPaths.hpp"
@@ -221,7 +222,7 @@ json markerJson(const MeshEditor& me, int i) {
 }  // namespace
 
 const std::vector<std::string>& detailOpNames() {
-    static const std::vector<std::string> n = {"face.eye_motion", "face.lashes", "face.smile", "face.markers", "body.hand", "body.foot", "body.nails",
+    static const std::vector<std::string> n = {"face.eye_motion", "face.lashes", "face.smile", "face.teeth", "face.makeup", "face.markers", "body.hand", "body.foot", "body.nails",
                                                "body.limb_focus", "fabric.set", "fabric.state", "view.ruler", "detail.state"};
     return n;
 }
@@ -290,6 +291,15 @@ json detailCatalog() {
     c["lash_fields"] = ranges(kLashFields);
     c["smile_fields"] = ranges(kSmileFields);
     c["mouth_previews"] = {"none", "inspect", "smile", "laugh"};
+    c["tooth_presets"] = json::array();
+    for (const auto& p : toothPresets()) c["tooth_presets"].push_back(p.id);
+    c["tooth_fields"] = json::object();
+    for (const auto& f : featureFields()) if (std::string(f.group) == "teeth") c["tooth_fields"][std::string(f.name).substr(6)] = {{"min", f.lo}, {"max", f.hi}, {"unit", f.unit}, {"label", f.label}};
+    c["tooth_material"] = {{"whiteness", {0.6, 1.5}}, {"gloss", {0.3, 2.0}}, {"gum_tone", {0.5, 1.5}}, {"plaque", {0.0, 1.0}}};
+    for (int k = 0; k < int(MakeupPart::Count); ++k) for (const auto& st : makeupStyles(MakeupPart(k))) c["makeup_styles"][makeupPartId(MakeupPart(k))].push_back(st.id);
+    c["makeup_fields"] = ranges(makeupFields());
+    for (const auto& m : makeupColours()) c["makeup_colors"].push_back(m.id);
+    for (const auto& m : foundationPalette()) c["foundation_palette"].push_back({m.r, m.g, m.b});
     c["hand_fields"] = ranges(handFields());
     c["foot_fields"] = ranges(footFields());
     c["nail_fields"] = ranges(kNailFields);
@@ -317,6 +327,13 @@ json detailState(const CharacterCreatorContext& ctx, const CharacterCreatorUISta
                        {"dye_color", {ctx.lash->dyeColor.r, ctx.lash->dyeColor.g, ctx.lash->dyeColor.b}}};
     }
     if (ctx.smile) s["smile"] = {{"values", listed(kSmileFields, *ctx.smile)}, {"preview", kPrev[std::clamp(ui.mouthPreview, 0, 3)]}};
+    if (ctx.expr && ctx.nose && ctx.lipDental) {
+        json v = json::object();
+        for (const auto& f : featureFields()) if (std::string(f.group) == "teeth") v[std::string(f.name).substr(6)] = *featurePtr(ctx.expr->sculpt, *ctx.nose, f.name);
+        const LipDentalParams& d = *ctx.lipDental;
+        s["teeth"] = {{"values", v}, {"whiteness", d.teethWhiteness}, {"gloss", d.teethGloss}, {"gum_tone", d.gumPinkness}, {"colors", oralToJson(d)}, {"preview", kPrev[std::clamp(ui.mouthPreview, 0, 3)]}};
+    }
+    if (ctx.makeup) s["makeup"] = makeupToJson(*ctx.makeup);
     s["ruler"] = ui.showRuler;
     if (ctx.body && ctx.body->ready()) {
         const HandFootState& l = ctx.body->limbs;
@@ -385,6 +402,68 @@ DetailOpResult detailApply(CharacterCreatorContext& ctx, CharacterCreatorActions
             }
             R.read = !a.contains("values") && !a.contains("reset") && apply.empty();
             out = detailState(ctx, ui)["smile"];
+        } else if (op == "face.teeth") {
+            if (!ctx.expr || !ctx.nose || !ctx.lipDental) fail("UNAVAILABLE", "no head");
+            HeadSculptParams sc = ctx.expr->sculpt;
+            LipDentalParams d = *ctx.lipDental;
+            if (flag(a, "reset", false)) {
+                for (const auto& f : featureFields()) if (std::string(f.group) == "teeth") *featurePtr(sc, *ctx.nose, f.name) = 0.0f;
+                const LipDentalParams def;
+                d.teethWhiteness = def.teethWhiteness; d.teethGloss = def.teethGloss; d.gumPinkness = def.gumPinkness;
+                d.teethColor = def.teethColor; d.gumColor = def.gumColor; d.plaqueColor = def.plaqueColor; d.plaque = def.plaque;
+            }
+            const std::string preset = text(a, "preset");
+            if (!preset.empty()) {
+                bool found = false;
+                for (const auto& p : toothPresets()) if (preset == p.id) { applyToothPreset(p, sc); found = true; }
+                if (!found) fail("UNKNOWN_PRESET", "tooth presets: natural, front_pair, spaced, pointed, uneven, rounded, worn");
+            }
+            for (const auto& [k, x] : object(a, "values").items()) {
+                const std::string n = k.rfind("teeth.", 0) == 0 ? k : "teeth." + k;
+                const FeatureField* f = featureField(n.c_str());
+                if (!f || std::string(f->group) != "teeth") fail("UNKNOWN_FIELD", "unknown tooth value: " + k);
+                *featurePtr(sc, *ctx.nose, f->name) = ranged(x, f->lo, f->hi, k);
+            }
+            if (a.contains("whiteness")) d.teethWhiteness = ranged(a["whiteness"], 0.6f, 1.5f, "whiteness");
+            if (a.contains("gloss")) d.teethGloss = ranged(a["gloss"], 0.3f, 2.0f, "gloss");
+            if (a.contains("gum_tone")) d.gumPinkness = ranged(a["gum_tone"], 0.5f, 1.5f, "gum_tone");
+            if (a.contains("plaque")) d.plaque = ranged(a["plaque"], 0.0f, 1.0f, "plaque");
+            if (a.contains("teeth_color")) d.teethColor = colour(a["teeth_color"], "teeth_color");
+            if (a.contains("gum_color")) d.gumColor = colour(a["gum_color"], "gum_color");
+            if (a.contains("plaque_color")) d.plaqueColor = colour(a["plaque_color"], "plaque_color");
+            const std::string pv = text(a, "preview");
+            const int pi = pv.empty() ? ui.mouthPreview : pv == "none" ? 0 : pv == "inspect" ? 1 : pv == "smile" ? 2 : pv == "laugh" ? 3 : -1;
+            if (pi < 0) fail("INVALID_ARGUMENTS", "preview is none, inspect, smile or laugh");
+            ctx.expr->sculpt = sc; *ctx.lipDental = d; ui.mouthPreview = pi;
+            ctx.dirtyGeometry = true;
+            R.read = a.empty() || (a.size() == 1 && a.contains("preview"));
+            out = detailState(ctx, ui)["teeth"];
+        } else if (op == "face.makeup") {
+            if (!ctx.makeup) fail("UNAVAILABLE", "no head");
+            MakeupParams m = *ctx.makeup;
+            const std::string look = text(a, "look");
+            if (look == "default") m = defaultMakeup();
+            else if (look == "none") m.foundation = m.eyes = m.blush = m.lips = 0;       // colours and values stay for the next time
+            else if (!look.empty()) fail("INVALID_ARGUMENTS", "look is default or none");
+            if (flag(a, "reset", false)) m = MakeupParams{};
+            for (int k = 0; k < int(MakeupPart::Count); ++k) {
+                const auto part = MakeupPart(k);
+                const std::string id = text(a, makeupPartId(part));
+                if (id.empty()) continue;
+                const int i = makeupStyleIndex(part, id);
+                if (i < 0) { std::string ids; for (const auto& st : makeupStyles(part)) ids += (ids.empty() ? "" : ", ") + std::string(st.id); fail("UNKNOWN_STYLE", std::string(makeupPartId(part)) + " styles: " + ids); }
+                makeupStyle(m, part) = i;
+            }
+            values(makeupFields(), object(a, "values"), m);
+            for (const auto& [k, x] : object(a, "colors").items()) {
+                bool found = false;
+                for (const auto& f : makeupColours()) if (k == f.id) { m.*(f.ptr) = colour(x, k); found = true; if (f.ptr == &MakeupParams::foundationColor) m.foundationMatch = 0; }
+                if (!found) fail("UNKNOWN_FIELD", "'" + k + "' is not a makeup colour: foundation_color, eye_primary, eye_secondary, blush_color, lip_color");
+            }
+            m.foundationMatch = flag(a, "foundation_match", m.foundationMatch != 0) ? 1 : 0;
+            R.read = m == *ctx.makeup;
+            *ctx.makeup = m;
+            out = makeupToJson(m);
         } else if (op == "face.markers") {
             if (!ctx.meshEditor || !ctx.meshEditor->ready() || !ctx.meshData || !ctx.expr) fail("UNAVAILABLE", "the head mesh is not ready");
             MeshEditor& me = *ctx.meshEditor;

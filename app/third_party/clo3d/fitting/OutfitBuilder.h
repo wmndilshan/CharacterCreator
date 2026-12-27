@@ -40,6 +40,9 @@ struct InstancePart {
     std::string instanceId, name, kind, fabricId;
     int layer = 0;                     // document layer value
     uint8_t collisionLayer = 0;        // index in the combined garment (0 = innermost)
+    // CharacterCreator: a top tucked into the bottoms. The two do not collide: a waistband presses the cloth flat, and the
+    // 12 mm between layers would need more room than a fitted waistband has (the trousers burst when they were tried).
+    bool tucked = false, waistband = false;
     size_t vertexBegin = 0, vertexEnd = 0, triangleBegin = 0, triangleEnd = 0;
     uint64_t constructionFingerprint = 0;   // the garment as built (before placement)
     // Panel index range in the combined garment (SewnGarment::vertexPanel) and the panel names, kept so reports can
@@ -248,6 +251,9 @@ inline Plan plan(const doc::GarmentDocument& outfit, const BodyLandmarks& L, con
         part.kind = i->garment.garmentKind;
         part.fabricId = i->fabricId;
         part.layer = i->layer;
+        part.tucked = part.kind == "setin_tee" && i->garment.setInTeeStyle.tuckedIn;
+        part.waistband = part.kind == "jeans" || part.kind == "shorts" || part.kind == "boxer_shorts" || part.kind == "revised_skirt" ||
+                         part.kind == "aline_skirt";
         doc::GarmentDocument component = doc::componentDocument(outfit, *i);
         const doc::ValidationResult b = doc::buildGarment(component, L, aPoseJoints, part.garment);
         if (!b.valid) {
@@ -373,6 +379,8 @@ inline void append(SewnGarment& s, const SewnGarment& g) {
     for (uint32_t i : g.flatMesh.indices) { s.flatMesh.indices.push_back(base + i); s.placedMesh.indices.push_back(base + i); }
     const uint32_t seamBase = static_cast<uint32_t>(s.seamsBuilt);
     for (const SewingPair& sp : g.sewing) s.sewing.push_back({base + sp.a, base + sp.b, seamBase + sp.seam});
+    for (const SewingPair& sp : g.basting) { s.basting.push_back({base + sp.a, base + sp.b, seamBase + sp.seam}); s.bastingGap = g.bastingGap; }
+    for (uint32_t v : g.hangers) s.hangers.push_back(base + v);
     s.seamsBuilt += g.seamsBuilt;
     for (const auto& [key, verts] : g.edgeVertices) {
         std::vector<uint32_t> v;
@@ -478,7 +486,9 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
             for (size_t pn = 0; pn < part.panelNames.size(); ++pn)
                 combined.sim.panelGrainDirUV.push_back(pn < g.sim.panelGrainDirUV.size() ? g.sim.panelGrainDirUV[pn] : Vec2(0.0f));
         }
-        for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.012f});
+        for (size_t j = 0; j < k; ++j)
+            if (!(parts[j].tucked && part.waistband) && !(part.tucked && parts[j].waistband))
+                combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.012f});
         for (const std::string& b : g.fit.bandEdges) combined.fit.bandEdges.push_back(part.instanceId + ":" + b);
     }
     if (frictionDiffers) addNote(notes, "body friction kept per garment (per particle: each garment's fabric value)");

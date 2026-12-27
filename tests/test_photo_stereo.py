@@ -198,8 +198,8 @@ def test_push_pull_keeps_what_was_seen():
     assert np.allclose(out[:, :18], 0.6, atol=1e-3) and np.allclose(out[:, 40:], 0.6, atol=0.02)
 
 
-def lids(photo_open_mm):
-    """a sphere eye with an upper and a lower lid patch around it"""
+def lids(photo_open_mm, squint=1.0):
+    """a sphere eye with an upper and a lower lid patch around it; squint: opening of the photo's expression over the resting one"""
     c, r = np.array([-0.03, 0.03, 0.06]), 0.0125
     a, b = np.meshgrid(np.radians(np.linspace(-40, 40, 41)), np.radians(np.linspace(-50, 50, 51)), indexing="ij")
     skin = np.stack([np.sin(b) * np.cos(a), np.sin(a), np.cos(a) * np.cos(b)], -1).reshape(-1, 3) * r + c
@@ -212,15 +212,19 @@ def lids(photo_open_mm):
             q = np.radians(ang), np.radians(bb)
             L[36 + k + i] = c + r * np.array([np.sin(q[1]) * np.cos(q[0]), np.sin(q[0]), np.cos(q[0]) * np.cos(q[1])]) + [dx, 0, 0]
     scale = 5000.0
-    px = np.stack([L[:, 0] * scale, -L[:, 1] * scale], 1)
+    Lp = L.copy()
+    for up, lo in ((37, 41), (38, 40), (43, 47), (44, 46)):
+        mid, half = 0.5 * (L[up, 1] + L[lo, 1]), 0.5 * (L[up, 1] - L[lo, 1])
+        Lp[up, 1], Lp[lo, 1] = mid + squint * half, mid - squint * half
+    px = np.stack([Lp[:, 0] * scale, -Lp[:, 1] * scale], 1)
     obs = px.copy()
-    have = 1e3 * (L[37, 1] - L[41, 1])
+    have = 1e3 * (Lp[37, 1] - Lp[41, 1])
     for up, lo in ((37, 41), (38, 40), (43, 47), (44, 46)):
         obs[up, 1] += (have - photo_open_mm) / 2 * 1e-3 * scale
         obs[lo, 1] -= (have - photo_open_mm) / 2 * 1e-3 * scale
     balls = [np.arange(n, n + 200), np.arange(n + 200, n + 400)]
     ids = np.r_[np.arange(n), np.arange(n + 400, 2 * n + 400)]
-    d, _, rep = pr.fit_lids(V, V, L, L, px, np.full(68, scale), obs, balls, ids)
+    d, _, rep = pr.fit_lids(V, V, L, Lp, px, np.full(68, scale), obs, balls, ids)
     up = np.argmin(((V - L[[37, 38]].mean(0)) ** 2).sum(1))
     lo = np.argmin(((V - L[[41, 40]].mean(0)) ** 2).sum(1))
     return V, d, up, lo, c, rep
@@ -232,6 +236,13 @@ def test_heavy_lids_follow_the_photo_on_the_eyeball():
     assert rep["right"]["neutral_mm"] > 8 and got == pytest.approx(6.0, abs=0.8)
     r0, r1 = (np.linalg.norm(X[[up, lo]] - c, axis=1) for X in (V, V + d))
     assert np.abs(r1 - r0).max() < 2e-4                                          # neither into the eyeball nor off it
+
+
+def test_a_smile_does_not_narrow_the_resting_eyes():
+    V, d, up, lo, _, rep = lids(6.6, squint=0.75)              # the photo shows about what the smiling model shows
+    assert rep["right"]["posed_mm"] < 0.8 * rep["right"]["neutral_mm"]
+    rest = 1e3 * (V[up, 1] - V[lo, 1])
+    assert 1e3 * ((V + d)[up, 1] - (V + d)[lo, 1]) == pytest.approx(rest * 6.6 / rep["right"]["posed_mm"], abs=0.8)
 
 
 def test_shut_eyes_leave_the_lids_alone():

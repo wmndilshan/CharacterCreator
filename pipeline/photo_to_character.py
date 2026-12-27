@@ -398,7 +398,10 @@ def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_scrip
     prof_path = out_eye_png.parent / "iris_profile.json"
     prof = {"bins": bins.tolist(), "bgr": prof_bgr.tolist()}
     if photo_tone:
-        prof["photo_lift"] = 1.45        # the lids and lashes shade the iris in a photo; the renderer shades it again
+        # the lids and lashes shade the iris in a photo and the renderer shades it again; an iris that is light in the photo
+        # is not in shade (the sky mirrored in it makes brown eyes look hazel), so it is not lightened
+        seen = float(prof_bgr[(bins[:-1] >= 0.3) & (bins[:-1] < 0.8)].mean())
+        prof["photo_lift"] = float(np.clip(1.45 - 3.4 * (seen - 0.08), 0.90, 1.45))
     prof_path.write_text(json.dumps(prof, indent=2))
     # with the photographed skin around it a studio-white eyeball glares: lift the photo's shadowed white only part of the way
     white = float(np.clip(1.5 * float(np.mean(scl)), 0.52, 0.78)) if photo_tone else 0.78
@@ -1186,6 +1189,11 @@ def build_side_targets(side_views_data, F, side_names=None) -> list:
             print(f"side view {k}: both eyes visible (three-quarter view), not used as a profile", file=sys.stderr)
             continue
         face = np.isin(sparse, pp.FACE)
+        import profile_observations as pobs
+        if (sparse == pp.NOSE).sum() < pobs.NOSE_MIN_AREA * face.sum():
+            # the parse lost the front of the face: its edge runs across the cheek and would bend the head to that line
+            print(f"side view {k}: no nose in the face parse, not used as a profile", file=sys.stderr)
+            continue
         facing = "right" if spts["pronasale"][0] > spts.get("tragus", (spts["nasion"][0] - 1, 0))[0] else "left"
         dirn = 1 if facing == "right" else -1
         fr = pp._rows_front(face, dirn)
@@ -2350,6 +2358,20 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         R_cam, sc, f_px, tx, ty = cam_["R"], cam_["sc"], cam_["f_px"], cam_["tx"], cam_["ty"]
         px_fit, ps_fit = project_persp((R_cam @ np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]]).T).T, sc, f_px, tx, ty)
         rms_px_raw = float(np.sqrt(np.mean(np.sum((px_fit - obs2d) ** 2, axis=1))))
+    # Stage 2g: the front photo's dense points (alae, lip outline, lids, brows) and face edge
+    dense_report = {"accepted": False, "reason": "not run"}
+    front_edited = any(isinstance(p_, dict) and p_.get("edited") for p_ in fv_pts.values())
+    if full_skin and not stereo_used and not front_edited:
+        import photo_dense
+        V_neutral_5023, V_posed_5023, cam_, dense_report = photo_dense.fit(
+            V_neutral_5023, V_posed_5023, np.asarray(gen_fd["shapedirs"]), masks,
+            {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty}, lms, iod_px,
+            posed(np.arange(len(vt)), beta, 0.0 * psi, jaw_rad) - (vt + S50 @ beta) if jaw_rad else 0.0)
+        if dense_report["accepted"]:
+            psi = np.array(dense_report.pop("psi"))
+            R_cam, sc, f_px, tx, ty = (cam_[k] for k in ("R", "sc", "f_px", "tx", "ty"))
+            px_fit, ps_fit = project_persp(np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]]) @ R_cam.T, sc, f_px, tx, ty)
+        print("dense front fit:", json.dumps(dense_report), file=sys.stderr)
     lids_report = None
     if full_skin:
         balls = [np.asarray(masks["right_eyeball"]), np.asarray(masks["left_eyeball"])]
@@ -2408,7 +2430,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     trust = np.zeros(68, bool)
     trust[17:31] = True     # brows + nose bridge / tip line
     trust[36:48] = True     # eyes
-    if stereo_used:
+    if stereo_used or dense_report["accepted"]:
         trust[:] = False    # a measured surface is not bent back toward landmark guesses
     d3_lmk[~trust] = 0.0
     d3_norm = np.linalg.norm(d3_lmk, axis=1, keepdims=True)
@@ -2451,6 +2473,18 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             outline_report.update(report)
             L_p_5023 = np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]])
 
+    # the base head's own relief stays off this person's face
+    import studio_surface
+    settle = studio_surface.Settle(verts_f5, F, parse_skin_triangles(NEUTRAL_OBJ)[1], masks,
+                                   np.r_[masks["left_eyeball"], masks["right_eyeball"]])
+    V_obj = settle.place(V_obj, V_obj[:5023])
+    V_obj_posed = settle.place(V_obj_posed, V_obj_posed[:5023])
+    if (ears_report or {}).get("accepted"):
+        import ear_surface
+        head = ear_surface.read_skin(NEUTRAL_OBJ)
+        auricles = ear_surface.ear_points(V_obj, head[1], head[2], head[3])
+        V_obj, V_obj_posed = (ear_surface.smooth(q, head[2], auricles) for q in (V_obj, V_obj_posed))
+
     # Measure post-RBF landmark RMS including the independent silhouette correction
     L_warped = L_p_5023 + (K_ll @ W_rbf)
     X_after = (R_cam @ L_warped.T).T
@@ -2475,6 +2509,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     rig = json.load(open(NEUTRAL_RIG))
     rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
+    smile = settle.place(np.asarray(rig["photo_flame_expression"]["vertex_delta"]), V_posed_5023 - V_neutral_5023)
+    rig["photo_flame_expression"]["vertex_delta"] = smile.tolist()
+    if lids_report and all(v["photo_mm"] >= 3.5 for v in lids_report.values()):
+        # the fitted expression has the photo's eyelid opening already; the blink estimate on top would close the eyes further
+        rig["photo_flame_expression"].update(blink=0.0, blink_left=0.0, blink_right=0.0)
     uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
     if eye_render and not (al_views or landmarks_json or left_path or right_path):
         from photo_orbit import socket_field, socket_shifts
@@ -2548,7 +2587,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         json.dump(rig, f)
 
     # Project frontal + optional side skin & extract eye/brow/hair appearance
-    fh_res, fh_meta = analyse_facial_hair(bgr, lms, front_parse)
+    # hair lying over a jaw can read as beard coverage; an explicit "female" says there is none to grow
+    fh_res, fh_meta = (None, {"detected": False, "skipped": "gender female"}) if gender == "female" else analyse_facial_hair(bgr, lms, front_parse)
     iris_tint, iris_bright, brow_eu, hair_eu, hair_pheo = project_frontal_uv_skin(
         bgr, lms, V_obj_posed, R_cam, sc, tx, ty, uvs, tris_v, tris_vt, eyeball_set, SKIN_NEUTRAL, skin_png,
         f_px=f_px, front_parsing=front_parse, side_views=side_views_data, facial_hair=fh_res
@@ -2565,7 +2605,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             # brows and short stubble are in the skin now; strands on top would draw them twice
             # (a generated skin has no hair in it: there every beard, short stubble too, grows as strands)
             import skin_generate
-            if skin_generate.MODE == "generated":
+            if skin_generate.MODE != "photo":
                 pass
             elif fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
                 fh_meta.update(detected=False, in_skin=True)
@@ -2581,9 +2621,9 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     if skin_report["mode"] == "full" and fh_meta.get("detected") and dense:      # the skin under the beard, for another beard or none
         import photo_beard
         shaved = photo_beard.build(out_dir)
-    if skin_report["mode"] == "full" and skin_generate.MODE == "generated":
+    if skin_report["mode"] == "full" and skin_generate.MODE != "photo":
         try:                                                           # the projected photo is measured, the skin is generated
-            made = skin_generate.build(out_dir, fresh=True)
+            made = skin_generate.build(out_dir, fresh=True, psi=psi, hairy=skin_generate.bearded(fh_meta))
             made.pop("skin_png")
             shaved = made
         except (cv2.error, OSError, ValueError, KeyError) as e:
@@ -2630,7 +2670,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                            and not (around and (hair_photo.get("measured") or {}).get("clipped_share", 1.0) < 0.3))
         if colour is not None:
             hair_eu, hair_pheo = melanin_from_colour(hair_analysis.fibre_colour(colour))
-            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo)
+            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo, brow_eu, (hair_photo.get("front") or {}).get("hair_lum"))
             hair_colour_measured = True
             if hair_measured is not None and around:             # seen from all sides: the colour as a map over the head
                 gain = np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0)
@@ -2641,6 +2681,11 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                 if hair_photo.get("init"):
                     hair_photo["init"].setdefault("fields", {})["gray"] = round(gray, 2)
 
+    fields = (hair_photo.get("init") or {}).get("fields") or {}
+    if fields.get("photoHair") and not skin_generate.bearded(fh_meta):
+        fields["photoHair"] = photo_hair.without_sideburns(fields["photoHair"])
+
+    import hair_analysis
     meta = {
         "ok": True,
         "head_obj": str(head_obj),
@@ -2657,7 +2702,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "shape_pc": [float(x) for x in shape_pc],
         "iris_tint": [1.0, 1.0, 1.0] if eye_ok else [float(x) for x in iris_tint],
         "iris_brightness": 0.90 if eye_ok else iris_bright,
-        "brow_eumelanin": brow_eu,
+        "brow_eumelanin": hair_analysis.brow_shade(brow_eu, hair_eu),
         "hair_eumelanin": hair_eu,
         "hair_pheomelanin": hair_pheo,
         "lmk_rms_px_raw": rms_px_raw,
@@ -2667,10 +2712,12 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "euler_deg": [float(x) for x in np.degrees(qx[1:4])],
         "multiview": mv_report,
         "aux_views": aux_report,
+        "dense_fit": dense_report,
         "photo_stereo": stereo["report"] if stereo else {"accepted": False, "reason": "one photo" if not aux_views else "not run"},
         "photo_skin": skin_report,
         "eyelid_opening": lids_report,
         "photo_ears": ears_report,
+        "ears_smoothed": bool((ears_report or {}).get("accepted")),
         "photos_around": around_report,
         "brows_in_skin": skin_report["mode"] == "full",
         "face_outline": outline_report,

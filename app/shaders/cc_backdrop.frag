@@ -39,6 +39,9 @@ void main() {
         vec3 outer = vec3(0.220, 0.232, 0.255);
         vec3 inner = vec3(0.355, 0.368, 0.392);
         col = mix(outer, inner, radial * 0.92);
+    } else if (uBackdropMode == 5) {
+        // Light seamless paper, a little darker towards the corners
+        col = mix(vec3(0.700, 0.705, 0.720), vec3(0.845, 0.848, 0.858), radial);
     }
 
     // Subtle 8-bit dither to prevent gradient banding

@@ -7,6 +7,7 @@
 // between front (two half-panels) and back: chest from BodyLandmarks::chestCircumference, natural waist from the
 // trunk profile minimum (naturalWaistGirth / naturalWaistY), hip from the trunk profile at the hem height.
 // A simplified block from body measurements, not a professionally graded or validated pattern.
+#include <functional>
 #include "AvatarGarments.h"
 #include "BodiceArrangement.h"
 #include "FabricPresets.h"
@@ -31,6 +32,14 @@ struct BlouseStyle {
     // edges continuously from the top button to the bottom button, the mechanical equivalent of the overlapping stand;
     // the buttons and placket stitching stay render details. Default off: clo3d's own blouse behaviour is unchanged.
     bool closedPlacket = false;
+    // CharacterCreator: a shirt worn as a light jacket. openFront fastens nothing, so the two fronts hang free over what is
+    // worn below; collarHeight adds a collar band on the neckline (three panels, 0 = none); sleeveTaper narrows the cuff.
+    bool openFront = false;
+    float collarHeight = 0.0f;
+    float sleeveTaper = 0.05f;
+    float capEase = 0.04f;          // sleeve head longer than its armhole: gathered (puffed) above ~0.05, flat at 0
+    float shoulderExtend = 0.0f;    // the shoulder seam ends this much farther out (dropped) or in
+    float shoulderSlope = 0.0f;     // the outer end of the shoulder seam this much lower: sloping shoulders leave no corner
 };
 
 class BlouseGarments {
@@ -45,8 +54,11 @@ public:
         b.hemY = L.leftHip.y - st.hemBelowHip;
         b.hemX = 0.25f * (L.trunk.girthAt(b.hemY) * (1.0f + st.hipEase) + allowance);
         b.neckHalfWidth = st.neckHalfWidth;
+        b.capEase = st.capEase;
+        b.shoulderX += st.shoulderExtend;
+        b.shoulderY -= st.shoulderSlope;
         b.sleeveWidth = 2.0f * 3.14159265f * L.upperArmRadius * (1.0f + st.sleeveEase);
-        b.sleeveHemWidth = b.sleeveWidth * 0.95f;
+        b.sleeveHemWidth = b.sleeveWidth * (1.0f - std::clamp(st.sleeveTaper, 0.0f, 0.6f));
         p.frontNeckDepth = st.frontNeckDepth;
         p.waistY = L.naturalWaistY;
         p.waistX = 0.25f * (L.naturalWaistGirth * (1.0f + st.waistEase) + allowance);
@@ -71,19 +83,49 @@ public:
         const SetInSleeveTeeParameters& b = p.base;
         g.pattern = BlousePatternGenerator::generate(p);
         const float cap = capHeight(g.pattern);
+        const bool hasCollar = st.collarHeight > 0.004f;
+        if (hasCollar) BlousePatternGenerator::addCollar(g.pattern, p, st.collarHeight);
 
         // Arrangement as the set-in tee: curved planes in front of / behind the torso, sleeves on cylinders.
         const PanelArrangement front = BodiceArrangement::front(L, b.armpitX), back = BodiceArrangement::back(L, b.armpitX);
         // Panel order: front left, front right, back, left sleeve, right sleeve.
-        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, front, back,
+        std::vector<PanelArrangement> arr = {front, front, back,
                                                        BodiceArrangement::sleeve(L, poseJoints, kLeftShoulder, kLeftElbow, 1.0f, b.sleeveWidth, cap),
-                                                       BodiceArrangement::sleeve(L, poseJoints, kRightShoulder, kRightElbow, -1.0f, b.sleeveWidth, cap)}, spacing);
+                                                       BodiceArrangement::sleeve(L, poseJoints, kRightShoulder, kRightElbow, -1.0f, b.sleeveWidth, cap)};
+        if (hasCollar) {
+            // the band stands on the neckline curves, as in the school frock
+            auto band = [](std::shared_ptr<Curve2D> curve, const PanelArrangement& base, std::function<float(float)> param) {
+                PanelArrangement a;
+                a.mapping = [=](const Vec2& q) { return base.place(curve->evaluate(std::clamp(param(q.x), 0.0f, 1.0f))) + Vec3(0.0f, q.y, 0.0f); };
+                a.outwardHint = [](const Vec3& x) { return Vec3(x.x, 0.0f, x.z); };
+                return a;
+            };
+            using BP = BlousePatternGenerator;
+            const auto nl = BP::edgeCurve(g.pattern, 0, BP::kFrontNeck), nr = BP::edgeCurve(g.pattern, 1, BP::kFrontNeck), nb = BP::edgeCurve(g.pattern, 2, BP::kNeck);
+            const float lf = nl->length(), lb = nb->length();
+            arr.push_back(band(nb, back, [lb](float x) { return 0.5f - x / lb; }));
+            arr.push_back(band(nl, front, [lf](float x) { return 1.0f - x / lf; }));
+            arr.push_back(band(nr, front, [lf](float x) { return -x / lf; }));
+        }
+        g.sewn = SewnGarmentBuilder::build(g.pattern, arr, spacing);
 
         // Front opening: keep one sewing pair per button (the pair nearest each button height); the rest of the
         // centre-front edges stay free.
         const float top = BlousePatternGenerator::centreFrontNeckY(p) - 0.025f, bottom = b.hemY + 0.07f;
         std::vector<float> buttonY;
-        if (st.closedPlacket) {
+        if (st.openFront) {
+            std::vector<SewingPair> kept;
+            for (const SewingPair& sp : g.sewn.sewing)
+                (sp.seam != BlousePatternGenerator::kFrontOpeningSeam ? kept : g.sewn.basting).push_back(sp);
+            g.sewn.sewing = std::move(kept);
+            buttonY = BodiceArrangement::evenHeights(top, bottom, st.buttons);
+            // tacked while the sleeves are sewn (a free front half folded back over the shoulder and stayed there), then cut
+            g.sewn.bastingGap = 0.05f;
+            g.sewn.hangers = g.sewn.edgeVertices[{2, BlousePatternGenerator::kNeck}];
+            for (size_t side : {0, 1})      // and the sides of the neck, so the collar cannot tip inwards
+                for (uint32_t v : g.sewn.edgeVertices[{side, BlousePatternGenerator::kFrontNeck}])
+                    if (g.sewn.flatMesh.vertices[v].y > b.neckBaseY - 0.4f * p.frontNeckDepth) g.sewn.hangers.push_back(v);
+        } else if (st.closedPlacket) {
             // keep every front-opening pair between the top and bottom button heights; above (neckline) and below (shirt
             // tails) the front stays open
             std::vector<SewingPair> kept;
@@ -118,6 +160,7 @@ public:
         D.addEdgeOffset(s, "Hem", 0.008f);
         D.addEdgeOffset(s, "Sleeve Hem", 0.010f);
         D.addEdgeOffset(s, "Neckline", 0.006f);
+        if (g.pattern.panels.size() > 5) D.addEdgeOffset(s, "Collar Edge", 0.004f);
         for (float off : {0.003f, 0.022f}) D.addEdgeOffset(s, "Front Edge", off);
         for (float y : buttonY) D.addDisc(s, 1, Vec2(-0.011f, y), 0.0055f, 0.002f);   // right front (x < 0 inside)
         (void)p;

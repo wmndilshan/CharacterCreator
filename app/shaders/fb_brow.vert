@@ -62,7 +62,7 @@ void main() {
 
     float wPx = (aData.w * uWidthMul * uFocalY) / max(cp.w, 1e-4);
     float wDrawPx = max(wPx, 0.90);
-    float coverage = clamp((wPx / wDrawPx) * 1.25, 0.0, 1.0);
+    float coverage = clamp(wPx / wDrawPx, 0.0, 1.0);
 
     cp.xy += nrm * aData.x * (0.5 * wDrawPx) * (2.0 / uViewport) * cp.w;
     gl_Position = cp;
@@ -73,9 +73,9 @@ void main() {
     float shade = step(1.5, aData.z);
     float seed = aData.z - 2.0 * shade;
     float rootEnv = mix(0.45, 1.0, smoothstep(0.0, 0.16, u));       // the root is under the skin's surface: it fades in
-    float tipFade = 1.0 - 0.80 * smoothstep(0.62, 1.0, u);
-    float hairA = clamp(coverage * 0.95 * rootEnv * tipFade, 0.0, 0.93);
-    float shadeA = 0.115 * smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.55, 1.0, u)) * min(1.0, wPx * 0.5);
+    float tipFade = 1.0 - 0.92 * smoothstep(0.35, 1.0, u);      // a brow hair thins out over most of its length
+    float hairA = coverage * (0.55 + 0.35 * seed) * rootEnv * tipFade;       // no two are equally dark: a brow is not one shape
+    float shadeA = 0.090 * smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.55, 1.0, u)) * min(1.0, wPx * 0.5);
     float aOut = mix(hairA, shadeA, shade);
     vCross = aData.x;
     vShade = shade;

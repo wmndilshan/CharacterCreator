@@ -181,6 +181,8 @@ struct HeadAccessory {
     glm::vec3 color{0.1f};
     glm::vec3 presetColor{0.1f};
     float roughness = 0.35f, metallic = 0.0f;
+    void setMetal(bool on) { metallic = on ? 1.0f : 0.0f; roughness = on ? 0.12f : 0.24f; }   // metal, or a pearl / lacquered bead
+    bool canBePearl() const { return name == "studs" || name == "earrings"; }
     std::vector<glm::vec3> p, n;
     std::vector<uint32_t> idx;
     GLuint vao = 0, vbo = 0, ibo = 0;
@@ -191,6 +193,7 @@ struct BodyLights {
     float ambient = 0.3f;
 };
 
+struct BodySolid;
 class BodySystem {
 public:
     BodySystem();
@@ -372,8 +375,11 @@ public:
 
     // ---- rigging (Phase 16) ----
     // Analytic two-bone IK. chain: 0 L arm (16-18-20), 1 R arm (17-19-21), 2 L leg (1-4-7), 3 R leg (2-5-8).
-    // Keeps the current bend plane, clamps to joint limits, iterates; returns the end-effector error (m) after solving.
+    // The elbow / knee takes the direction a person would give it, inside its limits and outside the body (ikAvoidBody);
+    // returns the distance (m) between the end effector and the target after solving.
     float solveIK(int chain, const glm::vec3& targetWorld, int iterations = 4);
+    bool ikAvoidBody = true;
+    float untangleLimbs();                      // hands and feet stay where they can, limbs leave the body; returns the largest move (m)
     // The handles of the body picker. Hands and feet reach (two-bone IK), the hips carry the body while pinned limbs keep
     // their place (feet planted = a crouch or a weight shift), the chest leans the spine, the head turns and nods.
     enum Handle { kHandL = 0, kHandR, kFootL, kFootR, kHips, kChest, kHead, kHandleCount };
@@ -397,7 +403,8 @@ public:
 
     // ---- accessories ----
     // FLAME-local anchors measured on the loaded head (main.cpp): eye centres, ear lobes, skull half-width in front of the ears
-    void setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW);
+    void setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, const glm::vec3& lobeL, const glm::vec3& lobeR, float templeHalfW,
+                        const glm::vec3& studL, const glm::vec3& studR);
     std::vector<HeadAccessory>& headAccessories() { return headAcc_; }
     // fit of the worn body accessories against the posed body surface (nearest posed body vertex, mm)
     struct AccessoryFit { std::string name; int verts = 0; float meanMm = 0, p95Mm = 0, maxMm = 0, floatingFrac = 0, halfWidthMm = 0; glm::vec3 farCentroid{0.0f}; glm::vec3 farthest{0.0f}, farthestBody{0.0f}; int farthestBodyIdx = -1; int farthestAnchorTri = -1; glm::vec3 anchorTriPosed{0.0f}; glm::vec3 anchorLocal{0.0f}; };
@@ -517,6 +524,9 @@ private:
     std::vector<glm::vec3> carryMove_, carryLag_;
     void uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& P);
     void bindToSkin(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body) const;   // Phase 20
+    int limbSolids(int chain, BodySolid* out) const;
+    float limbOverlap(int chain, glm::vec3* way = nullptr) const;
+    void relaxBound(const BodyGarment& g, std::vector<glm::vec3>& P) const;
     void bindGarment(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body,
                      const std::vector<float>* segFit = nullptr, const std::vector<float>* segBody = nullptr) const;
     static void deleteGarmentGL(BodyGarment& g);

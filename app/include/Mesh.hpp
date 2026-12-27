@@ -60,6 +60,7 @@ public:
     std::vector<float> vertexSubunitIds;
     std::vector<float> vertexResearch; // N1.4: optional, size == restPositions.size()
     std::vector<float> vertexAO;       // baked ambient occlusion per OBJ vertex (empty = none)
+    std::vector<float> vertexThin;     // how thin the auricle is at each OBJ vertex, 0 thick .. 1 thin (empty = not measured)
     std::vector<SourceFace> sourceFaces;
 
     // Materials
@@ -90,6 +91,7 @@ public:
     bool upload(const FaceMeshData& data);
     void updateDynamicVertices(const FaceMeshData& data);
     void drawGroup(const MaterialDrawGroup& group) const;
+    void drawBackOfHead() const;   // skin triangles behind the ears: seen from inside they close an open mouth
     void drawAll() const;
 
     bool isUploaded() const { return vao_ != 0; }
@@ -98,6 +100,11 @@ private:
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint ebo_ = 0;
+    GLuint backEbo_ = 0;
+    GLuint restVbo_ = 0;       // resting position + ear thinness, resting normal: skin detail is laid out in millimetres of the head at rest
+    uint64_t restHash_ = 0;
+    void uploadRest(const FaceMeshData& data);
+    uint32_t backCount_ = 0;
     uint32_t indexCount_ = 0;
     uint32_t vertexCount_ = 0;
 };

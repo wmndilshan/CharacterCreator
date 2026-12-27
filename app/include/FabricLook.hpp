@@ -39,7 +39,7 @@ inline const std::vector<const char*>& weaveNames() {   // the numbers are saved
     return n;
 }
 inline const std::vector<const char*>& printNames() {
-    static const std::vector<const char*> n = {"solid", "stripes", "check", "heather", "dots"};
+    static const std::vector<const char*> n = {"solid", "stripes", "check", "heather", "dots", "plaid"};
     return n;
 }
 

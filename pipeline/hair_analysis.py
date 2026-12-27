@@ -186,9 +186,18 @@ def fibre_colour(lin_rgb):
     return a * np.minimum(1.0, 0.80 / np.maximum(a.max(-1, keepdims=True), 1e-6))
 
 
-def black_hair(eu, pheo):
+def brow_shade(brow_eu, hair_eu):
+    """melanin of the brows; the brow ridge's shade makes them read too dark in a photo, and brows are seldom more than a
+    shade or two darker than light hair"""
+    return min(brow_eu, hair_eu + 2.0) if hair_eu < 4.0 else brow_eu
+
+
+def black_hair(eu, pheo, brow_eu=None, lum=None):
     """eumelanin of dark hair without warmth. Black hair reflects no colour of its own: the light a photo shows on it is gloss,
-    which fibre_colour takes for a lighter pigment. The strands add that gloss again, so they need the pigment of black hair"""
+    which fibre_colour takes for a lighter pigment. The strands add that gloss again, so they need the pigment of black hair.
+    Strong gloss hides even that: hair with no warmth at all, dark in the picture (lum), under dark brows (brow_eu) is black"""
+    if brow_eu is not None and lum is not None and pheo < 0.1 and lum < 0.22 and brow_eu > 5.5:
+        return float(max(eu, 10.5))
     k = float(np.clip((eu - 5.0) / 1.5, 0, 1) * np.clip((0.45 - pheo) / 0.25, 0, 1))
     return float(eu + k * (max(eu, 10.5) - eu))
 
