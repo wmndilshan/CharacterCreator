@@ -1,5 +1,6 @@
 #include "Mesh.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -51,6 +52,7 @@ void FaceMeshData::recomputeNormalsAndSyncGPUVertices() {
 
 GPUMesh::~GPUMesh() {
     if (ebo_ != 0) glDeleteBuffers(1, &ebo_);
+    if (backEbo_ != 0) glDeleteBuffers(1, &backEbo_);
     if (vbo_ != 0) glDeleteBuffers(1, &vbo_);
     if (vao_ != 0) glDeleteVertexArrays(1, &vao_);
 }
@@ -110,6 +112,22 @@ bool GPUMesh::upload(const FaceMeshData& data) {
 
     glBindVertexArray(0);
 
+    std::vector<uint32_t> back;
+    for (const auto& g : data.drawGroups) {
+        if (g.materialName != "Material_Skin") continue;
+        for (uint32_t i = g.indexOffset; i + 2 < g.indexOffset + g.indexCount && i + 2 < data.gpuIndices.size(); i += 3) {
+            const uint32_t* t = &data.gpuIndices[i];
+            if (std::max({data.gpuVertices[t[0]].pos.z, data.gpuVertices[t[1]].pos.z, data.gpuVertices[t[2]].pos.z}) < -0.045f) back.insert(back.end(), t, t + 3);
+        }
+    }
+    backCount_ = static_cast<uint32_t>(back.size());
+    if (backCount_) {
+        if (backEbo_ == 0) glGenBuffers(1, &backEbo_);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, backEbo_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(back.size() * sizeof(uint32_t)), back.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+
     indexCount_ = static_cast<uint32_t>(data.gpuIndices.size());
     vertexCount_ = static_cast<uint32_t>(data.gpuVertices.size());
     return true;
@@ -132,6 +150,15 @@ void GPUMesh::drawGroup(const MaterialDrawGroup& group) const {
     const void* byteOffset = reinterpret_cast<const void*>(
         static_cast<uintptr_t>(group.indexOffset) * sizeof(uint32_t));
     glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(group.indexCount), GL_UNSIGNED_INT, byteOffset);
+    glBindVertexArray(0);
+}
+
+void GPUMesh::drawBackOfHead() const {
+    if (vao_ == 0 || backCount_ == 0) return;
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, backEbo_);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(backCount_), GL_UNSIGNED_INT, nullptr);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);      // the binding belongs to the vertex array
     glBindVertexArray(0);
 }
 

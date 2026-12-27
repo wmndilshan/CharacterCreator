@@ -271,6 +271,7 @@ struct ResearchState {
     fb::SkinGradingParams skinGrade;
     fb::EyeGradingParams eyeGrade;
     fb::LipDentalParams lipDental;
+    fb::MakeupParams makeup;            // paint over the skin picture (Makeup.hpp)
     fb::FBBrowParams browParams;
     fb::FBBrowRenderer* browRenderer = nullptr;
     fb::FBLashParams lashParams;
@@ -296,6 +297,7 @@ struct ResearchState {
     int wboitW = 0, wboitH = 0;
 };
 ResearchState gResearch;
+fb::MakeupLayer gMakeup;
 // skin.png of a photo build with the full-face skin: its dark areas are the person's (lashes, brow tails, stubble), so the
 // shader's cleanup of old baked temple smudges must leave it alone while it is the active atlas
 std::string gPhotoSkinPath;
@@ -746,9 +748,26 @@ void drawScene(
         gBody->drawHeadAccessories(view, proj, camPos, bl, model);
     }
 
+    GLuint makeupTex = 0;      // the skin picture with its makeup, mixed again only when something changed
+    if (showHead && !meshData.materials.empty()) {
+        auto it = textures.find(gResearch.skinAtlasOverride);
+        if (gResearch.skinAtlasOverride.empty() || it == textures.end()) {
+            const auto m = meshData.materials.find("Material_Skin");
+            it = m == meshData.materials.end() ? textures.end() : textures.find(m->second.diffuseTexPath);
+        }
+        if (it != textures.end() && it->second) makeupTex = gMakeup.update(*it->second, meshData, gResearch.makeup);
+    }
     auto bindAlbedo = [&](const fb::Shader& sh, const fb::MaterialProps& mat) {
         int hasTex = 0;
-        if (!gResearch.skinAtlasOverride.empty() && mat.name == "Material_Skin") {
+        const bool painted = makeupTex != 0 && mat.name == "Material_Skin";
+        sh.setFloat("uMakeup", painted ? 1.0f : 0.0f);
+        if (painted) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, makeupTex);
+            sh.setInt("uAlbedoTex", 0);
+            hasTex = 1;
+        }
+        if (hasTex == 0 && !gResearch.skinAtlasOverride.empty() && mat.name == "Material_Skin") {
             auto oit = textures.find(gResearch.skinAtlasOverride);
             if (oit != textures.end() && oit->second && oit->second->isValid()) {
                 oit->second->bind(0);
@@ -812,10 +831,14 @@ void drawScene(
                 sh.setVec4("uSkinDetail", glm::vec4(matTuning.enablePoreNormal ? sg.poreStrength : 0.0f, sg.poreScale, sg.specScale, sg.freckleContrast));
                 sh.setVec4("uRegionCtrl", glm::vec4(sg.underEyeConcealer, sg.blushStrength, sg.noseRedness, ld.teethGloss));
                 sh.setVec3("uBlushColor", sg.blushColor);
-                sh.setVec4("uLipColor", glm::vec4(ld.lipTintColor, ld.lipTintStrength));
-                sh.setVec4("uLipSurface", glm::vec4(ld.lipRoughness, ld.lipCreaseDepth, ld.lipWetline, ld.teethWhiteness));
+                const float stick = makeupTex && gResearch.makeup.lips ? gResearch.makeup.lipOpacity : 0.0f;    // lipstick brings its own finish
+                sh.setVec4("uLipColor", glm::vec4(ld.lipTintColor, ld.lipTintStrength * (1.0f - stick)));
+                sh.setVec4("uLipSurface", glm::vec4(glm::mix(ld.lipRoughness, gResearch.makeup.lipRoughness, stick), ld.lipCreaseDepth, ld.lipWetline, ld.teethWhiteness));
                 sh.setVec4("uEarCtrl", glm::vec4(sg.earToneMatch, sg.earRedness, sg.earTranslucency, sg.earCavityAO));
                 sh.setFloat("uGumPinkness", ld.gumPinkness);
+                sh.setVec3("uTeethTint", ld.teethColor);
+                sh.setVec3("uGumTint", ld.gumColor);
+                sh.setVec4("uPlaque", glm::vec4(ld.plaqueColor, ld.plaque));
                 sh.setFloat("uLashDarkness", gResearch.eyeGrade.lashDarkness);
             }
             sh.setInt("uCleanTempleBake", templeBakeMode(meshData));   // the fast skin shaders read it too: unset (0) painted the temples
@@ -978,6 +1001,7 @@ void drawScene(
                     glPolygonOffset(4.0f, 12000.0f);
                     gpuMesh.drawGroup(grp);
                     glDisable(GL_POLYGON_OFFSET_FILL);
+                    gpuMesh.drawBackOfHead();      // at its true depth, or a collar outside the neck is seen through the throat
                     glCullFace(GL_BACK);
                 }
             }
@@ -4230,6 +4254,7 @@ int main(int argc, char** argv) {
                                  exprParams.speechWeight >= 0.05f || exprParams.lipPurseWeight >= 0.15f ||
                                  exprParams.au[4] >= 0.1f || exprParams.au[5] >= 0.1f ||
                                  exprParams.rigx[fb::kRxTongueOut] > 0.02f || exprParams.rigx[fb::kRxBite] > 0.05f || lipsPart() ||
+                                 (exprParams.preset == fb::ExpressionPreset::PhotoMatchFLAME && exprParams.photoFlameWeight > 0.05f) ||
                                  camera.activePreset() == fb::CameraPreset::OralCloseUp);
     };
     syncMouthOpenQ0();

@@ -414,6 +414,12 @@ const bodyTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "body.untangle", risk: "edit", scopes: ["Character", "Animation"],
+    description: "Repair a pose whose arms or legs go through the body or each other: hands and feet stay in place, elbows and knees move out and take a natural direction. Returns the largest move in centimetres.",
+    schema: z.object({}),
+    run: (_a, ctx) => guard(ctx, async () => { const r = await apply(ctx, "body.untangle", {}); return ok(`limbs untangled (moved up to ${r.moved_cm.toFixed(1)} cm)`, ctx, "command", { data: r }); }),
+  }),
+  defineTool({
     name: "body.reach_ik", risk: "edit", scopes: ["Character", "Animation"],
     description: "Two-bone IK: move a hand or foot to a world-space target (metres, Y up, +Z forward; use body.inspect / studio.state hand_l for reference). Returns the remaining error.",
     schema: z.object({ chain: z.enum(["left_arm", "right_arm", "left_leg", "right_leg"]), target: z.array(z.number()).length(3) }),
@@ -2009,11 +2015,28 @@ export const detailTools: ToolDef[] = [
     run: (a, ctx) => guard(ctx, async () => ok("eyelashes set", ctx, "command", { data: await detail(ctx, "face.lashes", a) })),
   }),
   defineTool({
+    name: "face.makeup", risk: "edit", scopes: ["Character"],
+    description: "Makeup painted on this face. foundation: none | natural. eyes: none, thin_liner, soft_smokey, full_thin_liner, cat_eye, panda_smudge, dramatic_smudge, double_mod, classic_bar. blush: none, angled, apple, low_sweep, high_curve. lips: none, natural, hollywood, cupid. values 0..1 (studio.catalog section=detail: makeup_fields): foundation_intensity, foundation_roughness, concealer, eye_roughness, eye_opacity, eye_edge, eye_line_strength, eye_metalness, blush_intensity, blush_roughness, lip_roughness (0.12..0.75, low = gloss), lip_opacity, lip_metalness. colors, screen RGB 0..1: foundation_color, eye_primary (powder), eye_secondary (line), blush_color, lip_color. foundation_match true uses the person's own skin colour. look default puts on a light everyday look, look none takes everything off. For a natural lip tint without makeup keep lips none.",
+    schema: z.object({ look: z.enum(["default", "none"]).optional(), foundation: z.enum(["none", "natural"]).optional(),
+      eyes: z.enum(["none", "thin_liner", "soft_smokey", "full_thin_liner", "cat_eye", "panda_smudge", "dramatic_smudge", "double_mod", "classic_bar"]).optional(),
+      blush: z.enum(["none", "angled", "apple", "low_sweep", "high_curve"]).optional(), lips: z.enum(["none", "natural", "hollywood", "cupid"]).optional(),
+      values: nums.optional(), colors: z.record(z.string(), rgb).optional(), foundation_match: z.boolean().optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok(a.look === "none" ? "makeup removed" : "makeup set", ctx, "command", { data: await detail(ctx, "face.makeup", a) })),
+  }),
+  defineTool({
     name: "face.smile_style", risk: "edit", scopes: ["Character", "Animation"],
     description: "How this person smiles, and mouth previews. values (studio.catalog section=detail: smile_fields) set the style. preview inspect | smile | laugh only shows it (inspect parts the lips so the teeth can be seen; none ends it); apply smile | laugh puts it into the saved pose. Tooth shape itself: character.set_morph teeth.* (lengthPct, worn, gapMm, crowding, canineMm, gumLineMm, lowerShiftMm, archWidthMm ...).",
     schema: z.object({ values: nums.optional(), preview: z.enum(["none", "inspect", "smile", "laugh"]).optional(), inspect_jaw_deg: z.number().min(4).max(24).optional(),
       apply: z.enum(["smile", "laugh"]).optional(), amount: z.number().min(0).max(1.2).optional(), reset: z.boolean().optional() }),
     run: (a, ctx) => guard(ctx, async () => ok(a.apply ? `${a.apply} applied to the pose` : a.preview ? `mouth preview: ${a.preview}` : "smile style set", ctx, "command", { data: await detail(ctx, "face.smile", a) })),
+  }),
+  defineTool({
+    name: "face.teeth", risk: "edit", scopes: ["Character"],
+    description: "Teeth of this person. preset: natural, front_pair, spaced, pointed, uneven, rounded, worn. values (studio.catalog section=detail: tooth_fields): lengthPct, sizePct, archWidthMm, frontPairMm, roundness, spacingMm, gapMm, canineMm, crowding, worn, overbiteMm, upperProtrusionMm (overjet), upperShiftMm, upperDropMm (how much of the upper teeth a smile shows), lowerShiftMm, gumLineMm. whiteness 0.6..1.5, gloss 0.3..2, gum_tone 0.5..1.5, plaque 0..1, and colours. preview inspect | smile | laugh shows them without changing the pose.",
+    schema: z.object({ preset: z.enum(["natural", "front_pair", "spaced", "pointed", "uneven", "rounded", "worn"]).optional(), values: nums.optional(),
+      whiteness: z.number().min(0.6).max(1.5).optional(), gloss: z.number().min(0.3).max(2).optional(), gum_tone: z.number().min(0.5).max(1.5).optional(), plaque: z.number().min(0).max(1).optional(),
+      teeth_color: rgb.optional(), gum_color: rgb.optional(), plaque_color: rgb.optional(), preview: z.enum(["none", "inspect", "smile", "laugh"]).optional(), reset: z.boolean().optional() }),
+    run: (a, ctx) => guard(ctx, async () => ok("teeth set", ctx, "command", { data: await detail(ctx, "face.teeth", a) })),
   }),
   defineTool({
     name: "face.list_markers", risk: "read", scopes: ["Character"],

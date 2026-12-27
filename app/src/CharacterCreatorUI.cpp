@@ -281,6 +281,7 @@ struct StudioSnapshot {
     SkinGradingParams skin;
     EyeGradingParams eye;
     LipDentalParams lip;
+    MakeupParams makeup;
     FBBrowParams brow;
     FBLashParams lash;
     SmileStyle smile;
@@ -352,8 +353,14 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
         !feq(sa.teethGapMm, sb.teethGapMm) ||
         !feq(sa.teethCrowding, sb.teethCrowding) ||
         !feq(sa.teethCanineMm, sb.teethCanineMm) ||
-        !feq(sa.teethGumLineMm, sb.teethGumLineMm)) return false;
+        !feq(sa.teethGumLineMm, sb.teethGumLineMm) ||
+        !feq(sa.teethSpacingMm, sb.teethSpacingMm) ||
+        !feq(sa.teethFrontPairMm, sb.teethFrontPairMm) ||
+        !feq(sa.teethRoundness, sb.teethRoundness) ||
+        !feq(sa.teethOverbiteMm, sb.teethOverbiteMm) ||
+        !feq(sa.teethUpperShiftMm, sb.teethUpperShiftMm) || !feq(sa.teethUpperDropMm, sb.teethUpperDropMm)) return false;
     for (const auto& f : kSmileFields) if (!feq(a.smile.*(f.ptr), b.smile.*(f.ptr))) return false;
+    if (!(a.makeup == b.makeup)) return false;
     if (a.lash.enabled != b.lash.enabled || a.lash.style != b.lash.style || !veq(a.lash.dyeColor, b.lash.dyeColor)) return false;
     for (const auto& f : kLashFields) if (!feq(a.lash.*(f.ptr), b.lash.*(f.ptr))) return false;
     // Phase 20 mesh sculpt layer: exact (a stroke is one undo step)
@@ -405,7 +412,8 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
     if (!veq(la.lipTintColor, lb.lipTintColor) || !feq(la.lipTintStrength, lb.lipTintStrength) ||
         !feq(la.lipRoughness, lb.lipRoughness) || !feq(la.lipCreaseDepth, lb.lipCreaseDepth) ||
         !feq(la.lipWetline, lb.lipWetline) || !feq(la.teethWhiteness, lb.teethWhiteness) ||
-        !feq(la.teethGloss, lb.teethGloss) || !feq(la.gumPinkness, lb.gumPinkness)) return false;
+        !feq(la.teethGloss, lb.teethGloss) || !feq(la.gumPinkness, lb.gumPinkness) || !feq(la.plaque, lb.plaque) ||
+        !veq(la.teethColor, lb.teethColor) || !veq(la.gumColor, lb.gumColor) || !veq(la.plaqueColor, lb.plaqueColor)) return false;
 
     const auto& ba = a.brow; const auto& bb = b.brow;
     if (ba.enabled != bb.enabled || ba.preset != bb.preset || !feq(ba.density, bb.density) ||
@@ -438,6 +446,7 @@ static StudioSnapshot captureSnapshot(const CharacterCreatorContext& ctx) {
     if (ctx.skin) s.skin = *ctx.skin;
     if (ctx.eye)  s.eye  = *ctx.eye;
     if (ctx.lipDental) s.lip = *ctx.lipDental;
+    if (ctx.makeup) s.makeup = *ctx.makeup;
     if (ctx.brow) s.brow = *ctx.brow;
     if (ctx.lash) s.lash = *ctx.lash;
     if (ctx.smile) s.smile = *ctx.smile;
@@ -488,6 +497,7 @@ static void applySnapshot(const StudioSnapshot& s, CharacterCreatorContext& ctx,
     if (ctx.skin) *ctx.skin = s.skin;
     if (ctx.eye)  *ctx.eye  = s.eye;
     if (ctx.lipDental) *ctx.lipDental = s.lip;
+    if (ctx.makeup) *ctx.makeup = s.makeup;
     if (ctx.brow) *ctx.brow = s.brow;
     if (ctx.lash) *ctx.lash = s.lash;
     if (ctx.smile) *ctx.smile = s.smile;
@@ -1024,24 +1034,6 @@ static constexpr std::array<EyePresetDef, 6> kEyePresets{{
     {"Amber Gold",    "eyes/eye_3.png", {1.22f, 0.96f, 0.46f}, 0.94f, 1.15f,  0.05f},
     {"Ocean Blue",    "eyes/eye_4.png", {0.62f, 0.88f, 1.32f}, 0.92f, 1.12f, -0.02f},
     {"Emerald Jade",  "eyes/eye_5.png", {0.66f, 1.14f, 0.72f}, 0.92f, 1.14f,  0.00f},
-}};
-
-struct SkinPresetDef {
-    const char* label;
-    const char* thumb;
-    int atlasPreset;
-    float melanin;
-    float warmth;
-    float undertone;
-    float oiliness;
-};
-static constexpr std::array<SkinPresetDef, 6> kSkinPresets{{
-    {"Natural Matte",  "skin/skin_0.png", 0,  0.00f, 0.02f,  0.00f, 0.14f},
-    {"Porcelain Fair", "skin/skin_0.png", 0, -0.20f, 0.01f, -0.03f, 0.12f},
-    {"Rosy Fair",      "skin/skin_0.png", 0, -0.12f, 0.06f, -0.04f, 0.14f},
-    {"Warm Ivory",     "skin/skin_0.png", 0, -0.05f, 0.04f,  0.04f, 0.15f},
-    {"Golden Olive",   "skin/skin_0.png", 0,  0.14f, 0.04f,  0.12f, 0.16f},
-    {"Deep Bronze",    "skin/skin_0.png", 0,  0.30f, 0.08f,  0.06f, 0.18f},
 }};
 
 static constexpr std::array<const char*, 5> kBrowNames{{
@@ -2121,8 +2113,7 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     nextSlot();
                     gDragCardPayload = std::string("builtin:eye:") + std::to_string(i);
                     gDragCardHint = std::string("Apply to Character (") + ep.label + ")";
-                    GLuint tex = gThumbCache.loadRel(ui.thumbsDir, ep.thumb);
-                    if (studioAssetCard(300 + int(i), tex, ep.label, "Click or drag onto 3D viewport to fit", ui.activeEyePreset == int(i), cardW, ep.tint * 0.45f)) {
+                    if (previewCard(ctx, 300 + int(i), "eyes/" + std::to_string(i), 0, ep.label, "Click or drag onto 3D viewport to fit", ui.activeEyePreset == int(i), cardW, true)) {
                         ui.activeEyePreset = int(i);
                         if (ctx.eye) {
                             ctx.eye->irisTint = ep.tint;
@@ -2142,11 +2133,10 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                     nextSlot();
                     gDragCardPayload = std::string("builtin:skin:") + std::to_string(i);
                     gDragCardHint = std::string("Apply to Character (") + sp.label + ")";
-                    GLuint tex = gThumbCache.loadRel(ui.thumbsDir, sp.thumb);
                     bool sel = ctx.skin && (ctx.skin->skinAtlasPreset == sp.atlasPreset) &&
                                std::abs(ctx.skin->melaninShift - sp.melanin) < 0.03f &&
                                std::abs(ctx.skin->undertoneShift - sp.undertone) < 0.03f;
-                    if (studioAssetCard(400 + int(i), tex, sp.label, "Click or drag onto 3D viewport to fit", sel, cardW, {0.55f, 0.40f, 0.34f})) {
+                    if (previewCard(ctx, 400 + int(i), "skin/" + std::to_string(i), 0, sp.label, "Click or drag onto 3D viewport to fit", sel, cardW, true)) {
                         if (ctx.skinBuilder) ctx.skinBuilder->useProceduralBase = false;
                         if (act.applySkinAtlasPreset) act.applySkinAtlasPreset(sp.atlasPreset);
                         if (ctx.skin) {
@@ -2179,11 +2169,8 @@ static void drawLeftAssetBrowser(CharacterCreatorContext& ctx, CharacterCreatorA
                 for (size_t i = 0; i < kLightNames.size(); ++i) {
                     if (*ui.contentSearch && !containsCI(kLightNames[i], ui.contentSearch)) continue;
                     nextSlot();
-                    char rpath[64];
-                    std::snprintf(rpath, sizeof(rpath), "lighting/L%zu.png", i);
-                    GLuint tex = gThumbCache.loadRel(ui.thumbsDir, rpath);
                     bool sel = ctx.lightPresetIdx && (*ctx.lightPresetIdx == int(i));
-                    if (studioAssetCard(600 + int(i), tex, kLightNames[i], nullptr, sel, cardW)) {
+                    if (previewCard(ctx, 600 + int(i), "light/" + std::to_string(i), 0, kLightNames[i], nullptr, sel, cardW, true)) {
                         if (act.applyLightingPreset) act.applyLightingPreset(int(i));
                         gHistory.pushIfChanged(ctx);
                     }
@@ -2240,6 +2227,7 @@ namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, Char
 #include "detail_ui.inl"
 #include "beard_ui.inl"
 #include "feature_editor_ui.inl"
+#include "makeup_ui.inl"
 #include "navigation_ui.inl"
 #include "garment_ui.inl"
 #include "pattern_ui.inl"
@@ -2262,10 +2250,12 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
         const float innerW = vm.rightW - 20.0f;
         // one row of icon tabs (property-editor style); the active tab is named in the panel title
         struct RTab { int id; const char* icon; const char* lbl; const char* desc; };
-        static const RTab kRTabs[10] = {
+        static const RTab kRTabs[12] = {
             {1, fbicon::kScanFace, "Sculpt", "Head and face shape: morphs, regions and direct mesh sculpt"},
             {2, fbicon::kDroplets, "Skin", "Skin material, tone and detail"},
             {3, fbicon::kEye, "Eyes", "Iris, sclera, gaze and eyelids"},
+            {11, "", "Teeth & smile", "Teeth shape, bite, colours, gums and how this person smiles"},
+            {12, fbicon::kPalette, "Makeup", "Foundation, eye makeup, blush and lipstick"},
             {4, fbicon::kWind, "Hair", "Groom, colour and dynamics"},
             {5, fbicon::kSmile, "Facial", "Expressions, FACS action units and visemes"},
             {6, fbicon::kPersonStanding, "Body", "Body shape and measurements"},
@@ -2274,7 +2264,7 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
             {8, fbicon::kListTree, "Scene", "Scene hierarchy and lights"},
             {10, fbicon::kAperture, "Render", "Render quality and stills"}};
         int activeIdx = 0;
-        for (int i = 0; i < 10; ++i)
+        for (int i = 0; i < 12; ++i)
             if (ui.rightTab == kRTabs[i].id) activeIdx = i;
         {
             const ImVec2 hp = ImGui::GetCursorScreenPos();
@@ -2288,9 +2278,9 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
             ImGui::TextColored(kColTextPrimary, "%s", kRTabs[activeIdx].lbl);
         }
         {
-            const float tw = std::floor((innerW - 9.0f) / 10.0f);
+            const float tw = std::floor((innerW - 11.0f) / 12.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, 0.0f));
-            for (int i = 0; i < 10; ++i) {
+            for (int i = 0; i < 12; ++i) {
                 if (i) ImGui::SameLine();
                 const bool actv = (i == activeIdx);
                 char lbl[64];
@@ -2299,9 +2289,23 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, actv ? kColAccentSoft : kColSurfaceHi);
                 ImGui::PushStyleColor(ImGuiCol_Border, actv ? kColAccent : kColBorderCol);
                 ImGui::PushStyleColor(ImGuiCol_Text, actv ? kColAccentHover : kColTextMuted);
-                if (ImGui::Button(lbl, ImVec2(tw, ui20::kTool))) ui.rightTab = kRTabs[i].id;
+                if (ImGui::Button(lbl, ImVec2(tw, ui20::kTool)) && ui.rightTab != kRTabs[i].id) {
+                    if (kRTabs[i].id == 11) { ui.mouthPreview = 1; frameTeeth(ctx); }      // straight to the teeth, lips out of the way
+                    else if (ui.rightTab == 11 && ui.mouthPreview == 1) ui.mouthPreview = 0;
+                    ui.rightTab = kRTabs[i].id;
+                }
                 uiProbeSetSelected(actv);
                 ImGui::PopStyleColor(4);
+                if (kRTabs[i].id == 11) {      // the icon font has no tooth
+                    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                    const float cx = 0.5f * (a.x + b.x), cy = 0.5f * (a.y + b.y), k = 0.30f * std::min(b.x - a.x, b.y - a.y);
+                    static const float kT[12][2] = {{0, -0.62f}, {0.45f, -0.95f}, {0.92f, -0.62f}, {0.80f, 0.05f}, {0.62f, 0.95f}, {0.36f, 0.98f}, {0.16f, 0.30f},
+                                                    {-0.16f, 0.30f}, {-0.36f, 0.98f}, {-0.62f, 0.95f}, {-0.80f, 0.05f}, {-0.92f, -0.62f}};
+                    ImVec2 q[13];
+                    for (int t = 0; t < 12; ++t) q[t] = ImVec2(cx + kT[t][0] * k, cy + kT[t][1] * k);
+                    q[12] = ImVec2(cx - 0.45f * k, cy - 0.95f * k);
+                    ImGui::GetWindowDrawList()->AddPolyline(q, 13, actv ? kU32Accent : kU32TextMuted, ImDrawFlags_Closed, 1.5f);
+                }
                 ui20::tip(kRTabs[i].lbl, nullptr, kRTabs[i].desc);
             }
             ImGui::PopStyleVar();
@@ -2807,6 +2811,8 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                 drawBodyPoseTab(ctx, act, ui, flt, anyCommit);
             }
             if (ctx.body && ctx.body->ready() && (ui.rightTab == 9 || searching)) drawWardrobeTab(ctx, act, ui, flt, anyCommit);
+            if (ui.rightTab == 11 && !searching) drawTeethTab(ctx, act, ui, anyCommit);
+            if (ui.rightTab == 12 && !searching) drawMakeupTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 8 && !searching) drawSceneTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 10 && !searching) drawRenderTab(ctx, act, ui, anyCommit);
             if (ui.rightTab == 4 && !searching) {
@@ -4538,7 +4544,7 @@ CustomPartAsset captureCustomPartAsset(const std::string& kind, const std::strin
             {"lipTintColor", {ld.lipTintColor.r, ld.lipTintColor.g, ld.lipTintColor.b}},
             {"lipTintStrength", ld.lipTintStrength}, {"lipRoughness", ld.lipRoughness},
             {"lipCreaseDepth", ld.lipCreaseDepth}, {"lipWetline", ld.lipWetline},
-            {"teethWhiteness", ld.teethWhiteness}, {"teethGloss", ld.teethGloss}, {"gumPinkness", ld.gumPinkness}
+            {"teethWhiteness", ld.teethWhiteness}, {"teethGloss", ld.teethGloss}, {"gumPinkness", ld.gumPinkness}, {"oral", oralToJson(ld)}
         };
     } else if (a.kind == "hair" && ctx.studio) {
         a.params["spec"] = ctx.studio->spec;
@@ -4673,6 +4679,7 @@ bool applyAndFitCustomPart(const CustomPartAsset& asset, CharacterCreatorContext
         ld.teethWhiteness = l.value("teethWhiteness", ld.teethWhiteness);
         ld.teethGloss = l.value("teethGloss", ld.teethGloss);
         ld.gumPinkness = l.value("gumPinkness", ld.gumPinkness);
+        oralFromJson(l.value("oral", nlohmann::json::object()), ld);
     } else if (asset.kind == "hair" && p.contains("spec") && p["spec"].is_object() && ctx.studio) {
         // Fit hair onto current FLAME head via requestRegenerate + auto collider sync
         ctx.studio->spec = p["spec"].get<fbh::StyleSpec>();

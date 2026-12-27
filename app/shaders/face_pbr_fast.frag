@@ -37,6 +37,7 @@ uniform int uEnableSSS;
 uniform float uSSSStrength;
 uniform vec3 uBaseColor;
 uniform vec3 uEarToneScale;
+uniform float uMakeup;      // 1: the skin picture carries makeup, its alpha the finish (Makeup.hpp)
 
 #ifndef FAST_SKIN_LEAN
 uniform vec4 uSkinGradeA;   // x: melaninShift, y: hemoglobinWarmth, z: undertoneShift, w: contrast
@@ -48,6 +49,9 @@ uniform vec4 uLipColor;     // rgb: tint, w: strength
 uniform vec4 uLipSurface;   // x: lipRoughness, y: lipCreaseDepth, z: lipWetline, w: teethWhiteness
 uniform vec4 uEarCtrl;      // x: earToneMatch, y: earRedness, z: earTranslucency, w: earCavityAO
 uniform float uGumPinkness;
+uniform vec3 uTeethTint;    // enamel tint
+uniform vec3 uGumTint;
+uniform vec4 uPlaque;       // rgb: film colour, w: amount
 uniform float uLashDarkness;
 #endif
 
@@ -211,9 +215,11 @@ void main() {
 
 #ifdef FAST_SKIN_ONLY
     vec3 albedo = uBaseColor;
+    float paint = 0.0;
     if (uHasTexture == 1) {
-        vec3 texSample = texture(uAlbedoTex, vTexCoord).rgb;
-        albedo = mix(texSample, texSample * uBaseColor, 0.10);
+        vec4 skinTex = texture(uAlbedoTex, vTexCoord);
+        paint = (1.0 - skinTex.a) * uMakeup;
+        albedo = mix(skinTex.rgb, skinTex.rgb * uBaseColor, 0.10);
     }
     albedo *= vec3(1.0) - groove * vec3(0.34, 0.44, 0.46);   // light is caught in the groove
 
@@ -239,8 +245,9 @@ void main() {
     }
     float baseR = mix(mix(0.588, 0.524, tZone), 0.599, earMask);
     baseR = mix(baseR, 0.626, neckMask);
-    float roughness = clamp(mix(baseR, 0.42, lipMask * 0.88), 0.12, 0.88);
-    float specScale = (hdOn ? 0.34 : 0.34) * mix(1.0, 1.10, lipMask);
+    float paintShine = clamp((paint - 0.25) * 1.333, 0.0, 1.0);
+    float roughness = mix(clamp(mix(baseR, 0.42, lipMask * 0.88), 0.12, 0.88), 0.24, paintShine * 0.85);
+    float specScale = 0.34 * mix(1.0, 1.10, lipMask) * (1.0 + 1.8 * paintShine);
     float oilMix = 0.0;
     float maxFresnel = mix(0.20, 0.34, lipMask);
     float wrapSSS = mix(mix(0.32, 0.37, noseMask), 0.42, lipMask) * sssMul;
@@ -265,14 +272,15 @@ void main() {
 
     if (hdOn) {
         // Complexion color grading
+        float bare = 1.0 - clamp(paint * 4.0, 0.0, 1.0);      // dark paint is not a shadow to lift
         float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
         if (uSkinGradeB.y > 1e-3 && lipMask < 0.35) {
             float shadowZone = clamp((0.30 - luma) / 0.22, 0.0, 1.0) * (1.0 - earMask * 0.6);
-            albedo = mix(albedo, max(albedo, vec3(0.32, 0.23, 0.19)), shadowZone * uSkinGradeB.y * 0.60);
+            albedo = mix(albedo, max(albedo, vec3(0.32, 0.23, 0.19)), shadowZone * uSkinGradeB.y * 0.60 * bare);
         }
         if (ueMask > 0.02 && uRegionCtrl.x > 1e-3) {
             float darkOrb = clamp((0.28 - luma) / 0.20, 0.0, 1.0);
-            albedo = mix(albedo, max(albedo, vec3(0.36, 0.26, 0.21)), ueMask * darkOrb * uRegionCtrl.x);
+            albedo = mix(albedo, max(albedo, vec3(0.36, 0.26, 0.21)), ueMask * darkOrb * uRegionCtrl.x * bare);
         }
         vec3 midMean = vec3(luma);
         albedo = mix(midMean, albedo, clamp(uSkinGradeA.w, 0.65, 1.45));
@@ -320,8 +328,9 @@ void main() {
     float baseR = mix(mix(0.545, 0.485, tZone), 0.555, earMask);
     baseR = mix(baseR, 0.580, neckMask) * (hdOn ? clamp(uSkinGradeB.z, 0.55, 1.6) : 1.0);
     float lipR = hdOn ? clamp(uLipSurface.x, 0.18, 0.78) : 0.420;
-    float roughness = clamp(mix(baseR, lipR, lipMask * 0.90), 0.16, 0.88);
-    float specScale = (hdOn ? uSkinDetail.z * 0.46 : 0.34) * mix(1.0, 1.08 + 0.32 * uLipSurface.z, lipMask);
+    float paintShine = clamp((paint - 0.25) * 1.333, 0.0, 1.0);
+    float roughness = mix(clamp(mix(baseR, lipR, lipMask * 0.90), 0.16, 0.88), 0.24, paintShine * 0.85);
+    float specScale = (hdOn ? uSkinDetail.z * 0.46 : 0.34) * mix(1.0, 1.08 + 0.32 * uLipSurface.z, lipMask) * (1.0 + 1.8 * paintShine);
     float oilMix = hdOn ? clamp(0.08 + 0.30 * (0.30 + uSkinGradeB.w) * max(tZone, 0.25), 0.03, 0.34) : 0.0;
     float maxFresnel = mix(0.20, 0.34, lipMask);
     float wrapSSS = mix(mix(0.32, 0.36, noseMask), 0.42, lipMask) * sssMul;
@@ -435,11 +444,11 @@ void main() {
     } else if (uMaterialId == 3) {
         // High-speed physical teeth enamel in q0 + High Tiers!
         float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
-        vec3 colCerv = vec3(0.84, 0.77, 0.67);
-        vec3 colBody = vec3(0.92, 0.89, 0.82);
-        vec3 colInc = vec3(0.88, 0.88, 0.86);
+        vec3 colCerv = vec3(0.86, 0.81, 0.76);
+        vec3 colBody = vec3(0.94, 0.94, 0.98);
+        vec3 colInc = vec3(0.89, 0.92, 1.00);
         vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
-        albedo *= enamelGrad * clamp(uLipSurface.w, 0.5, 1.6);
+        albedo *= enamelGrad * clamp(uLipSurface.w, 0.5, 1.6) * uTeethTint * mix(vec3(1.0), uPlaque.rgb, uPlaque.w * (1.0 - smoothstep(0.10, 0.30 + 0.45 * uPlaque.w, sFrac)));
         float cornerAO = mix(0.54, 1.0, smoothstep(0.028, 0.011, abs(vRelC.x)));
         float upperLipShadow = mix(0.68, 1.0, smoothstep(-0.042, -0.052, vRelC.y));
         ao *= cornerAO * upperLipShadow * mix(0.78, 1.0, smoothstep(0.0, 0.26, sFrac));
@@ -451,7 +460,7 @@ void main() {
         N = normalize(N + vec3(perikym, 0.0, 0.0));
     } else if (uMaterialId == 4) {
         // Gingiva
-        albedo *= vec3(0.98, 0.82, 0.84) * vec3(1.0 + 0.18 * (uGumPinkness - 1.0), 1.0 - 0.12 * (uGumPinkness - 1.0), 1.0);
+        albedo *= uGumTint * vec3(0.98, 0.82, 0.84) * vec3(1.0 + 0.18 * (uGumPinkness - 1.0), 1.0 - 0.12 * (uGumPinkness - 1.0), 1.0);
         float cornerAO = mix(0.42, 1.0, smoothstep(0.028, 0.012, abs(vRelC.x)));
         ao *= cornerAO * 0.82;
         roughness = 0.18;

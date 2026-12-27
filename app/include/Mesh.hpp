@@ -90,6 +90,7 @@ public:
     bool upload(const FaceMeshData& data);
     void updateDynamicVertices(const FaceMeshData& data);
     void drawGroup(const MaterialDrawGroup& group) const;
+    void drawBackOfHead() const;   // skin triangles behind the ears: seen from inside they close an open mouth
     void drawAll() const;
 
     bool isUploaded() const { return vao_ != 0; }
@@ -98,6 +99,8 @@ private:
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint ebo_ = 0;
+    GLuint backEbo_ = 0;
+    uint32_t backCount_ = 0;
     uint32_t indexCount_ = 0;
     uint32_t vertexCount_ = 0;
 };

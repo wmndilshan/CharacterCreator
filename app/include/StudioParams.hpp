@@ -1,5 +1,6 @@
 #pragma once
 
+#include <nlohmann/json.hpp>
 #include <glm/glm.hpp>
 
 namespace fb {
@@ -54,6 +55,10 @@ struct LipDentalParams {
     float teethWhiteness = 1.02f;    // [0.6, 1.5]
     float teethGloss = 1.05f;        // [0.3, 2.0]
     float gumPinkness = 1.0f;        // [0.5, 1.5]
+    glm::vec3 teethColor{1.0f};      // tint of the enamel
+    glm::vec3 gumColor{1.0f};        // tint of the gums
+    glm::vec3 plaqueColor{0.86f, 0.68f, 0.36f};
+    float plaque = 0.0f;             // [0, 1] film along the gum line and between the teeth
 };
 
 // How this person smiles. Used by the smile and laugh previews and by "Use as expression"; saved with the character.
@@ -77,5 +82,20 @@ inline constexpr SmileField kSmileFields[] = {
     {"lip_thinning", "Lip thinning", 0.0f, 1.0f, &SmileStyle::lipThinning, "Lips get thinner as they stretch"},
     {"cheek_lift", "Cheek lift", -0.5f, 1.0f, &SmileStyle::cheekLift, "How much the cheeks push up under the eyes"},
     {"jaw_open", "Jaw", -1.0f, 1.0f, &SmileStyle::jawOpen, "Less or more open than usual"}};
+
+// the mouth colours in saved characters (missing = no tint, as in files from before)
+inline nlohmann::json oralToJson(const LipDentalParams& d) {
+    auto c = [](const glm::vec3& v) { return nlohmann::json{v.r, v.g, v.b}; };
+    return {{"teeth", c(d.teethColor)}, {"gums", c(d.gumColor)}, {"plaque", c(d.plaqueColor)}, {"plaque_amount", d.plaque}};
+}
+inline void oralFromJson(const nlohmann::json& j, LipDentalParams& d) {
+    const LipDentalParams def;
+    auto c = [&](const char* k, const glm::vec3& f) {
+        if (!j.is_object() || !j.contains(k) || !j[k].is_array() || j[k].size() != 3) return f;
+        return glm::vec3(j[k][0].get<float>(), j[k][1].get<float>(), j[k][2].get<float>());
+    };
+    d.teethColor = c("teeth", def.teethColor); d.gumColor = c("gums", def.gumColor); d.plaqueColor = c("plaque", def.plaqueColor);
+    d.plaque = j.is_object() ? j.value("plaque_amount", 0.0f) : 0.0f;
+}
 
 } // namespace fb

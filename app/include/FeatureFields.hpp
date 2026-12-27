@@ -1,4 +1,5 @@
 #pragma once
+// (tooth presets and the mouth colours' save format are at the end)
 // the ONE table of editable facial-feature parameters, shared by the Feature Editor (manual sliders and viewport
 // handles, mesh20/feature20 UI) and the typed command face.morph (apply19 / bridge). Names, ranges, labels and units live
 // here only, so a GUI edit and an agent edit of the same field are the same state change.
@@ -47,6 +48,12 @@ inline const std::vector<FeatureField>& featureFields() {
         {"teeth.crowding", "teeth", 0, 1, "Crowding", ""},
         {"teeth.canineMm", "teeth", -1, 2, "Canine length", "mm"},
         {"teeth.gumLineMm", "teeth", -1.5f, 2, "Gum line", "mm"},
+        {"teeth.spacingMm", "teeth", 0, 1.5f, "Spacing", "mm"},
+        {"teeth.frontPairMm", "teeth", -0.8f, 1.6f, "Front pair", "mm"},
+        {"teeth.roundness", "teeth", -1, 1, "Roundness", ""},
+        {"teeth.overbiteMm", "teeth", -2, 3, "Overbite", "mm"},
+        {"teeth.upperShiftMm", "teeth", -3, 3, "Upper shift", "mm"},
+        {"teeth.upperDropMm", "teeth", -3, 5, "Upper teeth shown", "mm"},
         {"genderBlend", "identity", -1, 1, "Gender", ""}, {"ageFactor", "identity", -0.5f, 1, "Age", ""},
         {"weightFactor", "identity", -1, 1, "Facial weight", ""},
         {"nose.bridgeHeightMm", "nose", -6, 6, "Bridge height", "mm"}, {"nose.bridgeWidthMm", "nose", -5, 5, "Bridge width", "mm"},
@@ -89,7 +96,13 @@ inline float* featurePtr(HeadSculptParams& s, NoseParams& n, const std::string& 
         {"teeth.gapMm", &HeadSculptParams::teethGapMm},
         {"teeth.crowding", &HeadSculptParams::teethCrowding},
         {"teeth.canineMm", &HeadSculptParams::teethCanineMm},
-        {"teeth.gumLineMm", &HeadSculptParams::teethGumLineMm}};
+        {"teeth.gumLineMm", &HeadSculptParams::teethGumLineMm},
+        {"teeth.spacingMm", &HeadSculptParams::teethSpacingMm},
+        {"teeth.frontPairMm", &HeadSculptParams::teethFrontPairMm},
+        {"teeth.roundness", &HeadSculptParams::teethRoundness},
+        {"teeth.overbiteMm", &HeadSculptParams::teethOverbiteMm},
+        {"teeth.upperShiftMm", &HeadSculptParams::teethUpperShiftMm},
+        {"teeth.upperDropMm", &HeadSculptParams::teethUpperDropMm}};
     static const std::map<std::string, float NoseParams::*> N = {
         {"nose.bridgeHeightMm", &NoseParams::bridgeHeightMm}, {"nose.bridgeWidthMm", &NoseParams::bridgeWidthMm},
         {"nose.dorsumCurvatureMm", &NoseParams::dorsumCurvatureMm}, {"nose.tipProjectionMm", &NoseParams::tipProjectionMm},
@@ -148,6 +161,24 @@ inline const std::vector<SkinField>& skinFields() {
         {"nose_redness", -0.5f, 1.0f, "Nose redness", &S::noseRedness}, {"ear_tone", 0.0f, 1.0f, "Ear tone match", &S::earToneMatch},
         {"ear_translucency", 0.0f, 2.0f, "Ear translucency", &S::earTranslucency}};
     return f;
+}
+
+// Starting points for the teeth. They set the shape of the teeth, never the bite or the size of the arch.
+struct ToothPreset { const char* id; const char* label; const char* help; float frontPair, roundness, spacing, gap, canine, crowding, worn, length; };
+inline const std::vector<ToothPreset>& toothPresets() {
+    static const std::vector<ToothPreset> p = {
+        {"natural", "Natural", "Even teeth", 0, 0, 0, 0, 0, 0, 0, 0},
+        {"front_pair", "Front pair", "The two front teeth are longer", 1.0f, 0.35f, 0, 0, -0.2f, 0.1f, 0, 0},
+        {"spaced", "Spaced", "Small gaps between the teeth", 0, 0.2f, 0.7f, 0.8f, 0, 0.05f, 0, 0},
+        {"pointed", "Pointed", "Long canines", 0, -0.2f, 0, 0, 1.4f, 0.1f, 0, 0},
+        {"uneven", "Uneven", "Turned and crossed teeth", 0.2f, 0.1f, 0, 0, 0.3f, 0.75f, 0.1f, 0},
+        {"rounded", "Rounded", "Soft corners", 0.2f, 0.9f, 0.1f, 0, -0.3f, 0, 0, -4},
+        {"worn", "Worn", "Short, ground flat", -0.2f, -0.3f, 0.1f, 0, -0.5f, 0.2f, 0.75f, -6}};
+    return p;
+}
+inline void applyToothPreset(const ToothPreset& t, HeadSculptParams& s) {
+    s.teethFrontPairMm = t.frontPair; s.teethRoundness = t.roundness; s.teethSpacingMm = t.spacing; s.teethGapMm = t.gap;
+    s.teethCanineMm = t.canine; s.teethCrowding = t.crowding; s.teethWorn = t.worn; s.teethLengthPct = t.length;
 }
 
 }  // namespace fb

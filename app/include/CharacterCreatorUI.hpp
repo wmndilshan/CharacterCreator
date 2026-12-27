@@ -10,6 +10,7 @@
 #include "Camera.hpp"
 #include "FBBrowRenderer.hpp"
 #include "FBLashRenderer.hpp"
+#include "Makeup.hpp"
 #include "FBBeardRenderer.hpp"
 #include "FBHairStudio.hpp"
 #include "StudioParams.hpp"
@@ -326,6 +327,8 @@ struct CharacterCreatorContext {
     SkinGradingParams* skin = nullptr;
     EyeGradingParams* eye = nullptr;
     LipDentalParams* lipDental = nullptr;
+    MakeupParams* makeup = nullptr;
+    glm::vec3 skinTone{0.6f, 0.4f, 0.3f};    // the person's cheek colour, linear
     SkinBuilderState* skinBuilder = nullptr;
     EyeBuilderState* eyeBuilder = nullptr;
     PartAssetLibrary* partLibrary = nullptr;

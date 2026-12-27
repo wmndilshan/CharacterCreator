@@ -42,8 +42,12 @@ uniform vec4 uRegionCtrl;
 uniform vec3 uBlushColor;
 uniform vec4 uLipColor;
 uniform vec4 uLipSurface;
+uniform float uMakeup;     // 1: the skin picture carries makeup, its alpha the finish (Makeup.hpp)
 uniform vec4 uEarCtrl;
 uniform float uGumPinkness;
+uniform vec3 uTeethTint;    // enamel tint
+uniform vec3 uGumTint;
+uniform vec4 uPlaque;       // rgb: film colour, w: amount
 uniform float uLashDarkness;
 uniform int uSkinMode; // N1.8/N1.9: 0 = N1.7 baseline shader (C0), 1 = N1.8 refined PBR shader, 2 = N1.9 oral/vestibule, 3 = N1.10 full
 uniform int uMaterialId; // N1.10 deterministic flat material class: 1=Skin, 2=NasalVestibule, 3=TeethEnamel, 4=Gingiva, 5=Tongue, 6=OralCavity/Palate/Cheeks, 9=HairTie, 10=Eyelash, 11=ScalpCap
@@ -361,6 +365,7 @@ void main() {
     float roughness = clamp(uRoughness, 0.06, 0.98);
     float metallic = clamp(uMetallic, 0.0, 1.0);
     float ao = clamp(uMaterialAO, 0.02, 1.0);
+    float paintCover = 0.0, paintShine = 0.0;    // makeup
     float wrapSSS = uWrapSSS;
     float specScale = uSpecularStrength;
     float thinTransMask = 0.0;
@@ -384,7 +389,11 @@ void main() {
         // Modes 0, 7..12: PBR Textured & Skin Forensics Diagnostic Modes
         if (uHasTexture == 1 && (uMaterialId == 1 || uMaterialId == 12)) {
             // Note: uAlbedoTex uploaded as GL_SRGB8_ALPHA8 so OpenGL hardware decodes sRGB -> Linear RGB automatically!
-            vec3 texSample = texture(uAlbedoTex, vTexCoord).rgb;
+            vec4 skinTex = texture(uAlbedoTex, vTexCoord);
+            vec3 texSample = skinTex.rgb;
+            float paint = (1.0 - skinTex.a) * uMakeup;
+            paintCover = clamp(paint * 4.0, 0.0, 1.0);
+            paintShine = clamp((paint - 0.25) / 0.75, 0.0, 1.0);
             if (uMaterialId == 12) {
                 texSample *= uEarToneScale;
             }
@@ -402,11 +411,11 @@ void main() {
                 float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
                 if (uSkinGradeB.y > 1e-3 && lipM < 0.35) {
                     float shadowZ = clamp((0.30 - luma) / 0.22, 0.0, 1.0);
-                    albedo = mix(albedo, max(albedo, vec3(0.32, 0.23, 0.19)), shadowZ * uSkinGradeB.y * 0.60);
+                    albedo = mix(albedo, max(albedo, vec3(0.32, 0.23, 0.19)), shadowZ * uSkinGradeB.y * 0.60 * (1.0 - paintCover));
                 }
                 if (rmask.g > 0.02 && uRegionCtrl.x > 1e-3) {
                     float darkOrb = clamp((0.28 - luma) / 0.20, 0.0, 1.0);
-                    albedo = mix(albedo, max(albedo, vec3(0.36, 0.26, 0.21)), rmask.g * darkOrb * uRegionCtrl.x);
+                    albedo = mix(albedo, max(albedo, vec3(0.36, 0.26, 0.21)), rmask.g * darkOrb * uRegionCtrl.x * (1.0 - paintCover));
                 }
                 albedo = mix(vec3(luma), albedo, clamp(uSkinGradeA.w, 0.65, 1.45));
                 albedo = pow(max(albedo, vec3(1e-4)), vec3(1.0 + uSkinGradeA.x * 0.75));
@@ -494,6 +503,8 @@ void main() {
             }
             specScale *= (1.0 - 0.52 * upperLidRim * (uSkinMode >= 2 ? 1.0 : 0.0));
             wrapSSS = mix(mix(0.32, 0.35, noseMask), 0.40, lipMask) * sssMul;
+            roughness = mix(roughness, 0.24, paintShine * 0.85);
+            specScale *= 1.0 + 1.8 * paintShine;
             if (lipMask > 0.05 && uRenderMode != 10) {
                 // Subtle natural vertical vermilion lip micro-sulci
                 float lipSulcus = sin(vWorldPos.x * 1380.0 + sin(vWorldPos.y * 420.0) * 1.4) * 0.026 * lipMask;
@@ -552,20 +563,20 @@ void main() {
         } else if (uMaterialId == 3) {
             // Teeth Enamel (uDentalMode == 1 enables multi-lobe natural translucent enamel + subtle cervical warmth)
             float oralFront = smoothstep(-0.006, 0.046, vWorldPos.z);
-            float cornerAO = mix(0.56, 1.0, smoothstep(0.028, 0.011, abs(vWorldPos.x)));
+            float cornerAO = mix(0.68, 1.0, smoothstep(0.030, 0.014, abs(vWorldPos.x)));
             float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
             if (uDentalMode >= 1) {
                 // Cervical ivory warmth -> pearl body -> delicate opalescent incisal translucency
                 // ivory enamel; the material's own colour is warm already, a yellow here as well makes the teeth look stained
-                vec3 colCerv = vec3(0.88, 0.80, 0.69);
-                vec3 colBody = vec3(0.98, 0.94, 0.86);
-                vec3 colInc  = vec3(0.93, 0.93, 0.91);
+                vec3 colCerv = vec3(0.90, 0.84, 0.78);
+                vec3 colBody = vec3(0.98, 0.98, 1.02);
+                vec3 colInc  = vec3(0.93, 0.96, 1.04);
                 vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
                 // Delicate cervical embrasure & upper-lip shadow (without dark fake black bar stripes!)
                 float cervicalShadow = mix(0.76, 1.0, smoothstep(0.0, 0.28, sFrac));
-                float upperLipShadow = mix(0.80, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
-                albedo *= enamelGrad * (uStudioHD != 0 ? clamp(uLipSurface.w, 0.5, 1.6) : 1.0);
-                ao *= mix(0.28, 1.0, smoothstep(-0.006, 0.036, vWorldPos.z)) * mix(0.35, 1.0, cornerAO) * cervicalShadow * upperLipShadow;
+                float upperLipShadow = mix(0.90, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
+                albedo *= enamelGrad * (uStudioHD != 0 ? clamp(uLipSurface.w, 0.5, 1.6) * uTeethTint * mix(vec3(1.0), uPlaque.rgb, uPlaque.w * (1.0 - smoothstep(0.10, 0.30 + 0.45 * uPlaque.w, sFrac))) : vec3(1.0));
+                ao *= mix(0.35, 1.0, smoothstep(-0.012, 0.026, vWorldPos.z)) * mix(0.45, 1.0, cornerAO) * cervicalShadow * upperLipShadow;
                 roughness = 0.155;
                 specScale = 1.22 * (uStudioHD != 0 ? clamp(uRegionCtrl.w, 0.2, 2.0) : 1.0);
                 wrapSSS = 0.24 * sssMul;
@@ -588,7 +599,7 @@ void main() {
             float upperLipShadow = mix(0.58, 0.96, smoothstep(-0.032, -0.040, vWorldPos.y));
             if (uDentalMode >= 1) {
                 float stipple = 0.96 + 0.04 * sin(vWorldPos.x * 1900.0) * cos(vWorldPos.y * 1900.0);
-                albedo *= vec3(0.98, 0.84, 0.86) * stipple;
+                albedo *= uGumTint * vec3(0.98, 0.84, 0.86) * stipple;
                 ao *= mix(0.22, 1.0, oralFront) * cornerAO * upperLipShadow;
                 roughness = 0.175;
                 specScale = 1.12;
@@ -787,6 +798,8 @@ void main() {
     }
     if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
+    // enamel lets light through and the wet mouth passes it on: the shadow of the upper lip on the teeth is never deep
+    if (isPbrFamily && uMaterialId == 3) keyVis = mix(0.55, 1.0, keyVis);
     gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
     gSkinCurvMm = skinCurvMm;
     gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
