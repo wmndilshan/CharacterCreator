@@ -498,6 +498,14 @@ static void drawWardrobeTab(CharacterCreatorContext& ctx, CharacterCreatorAction
         if (ImGui::IsItemDeactivatedAfterEdit()) anyCommit = true;
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
         ui20::colorProperty("Colour##hc", &ha[i].color.x);
+        if (ha[i].visible && ha[i].canBePearl()) {
+            ImGui::Indent(24.0f);
+            const bool metal = ha[i].metallic > 0.5f;
+            if (ImGui::RadioButton("Metal", metal)) { ha[i].setMetal(true); anyCommit = true; }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Pearl", !metal)) { ha[i].setMetal(false); anyCommit = true; }
+            ImGui::Unindent(24.0f);
+        }
         ImGui::PopID();
     }
     if (ui.selGarment >= 0 && ui.selGarment < int(gs.size())) {

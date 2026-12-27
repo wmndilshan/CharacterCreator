@@ -61,6 +61,15 @@ def test_tone_stays_human_under_coloured_light(light):
     assert abs(float(t @ g.LUM) - float(np.median(im @ g.LUM))) < 0.02
 
 
+def test_overexposed_photo_gives_no_paper_white_skin():
+    one = np.ones((W, W), np.float32)
+    im = skin()
+    y = float(np.median(im @ g.LUM))
+    lit = np.clip(im * (0.62 / y), 0, 1)
+    t = g.person_tone(lit, one, one)
+    assert g.Y_KNEE < float(t @ g.LUM) <= g.Y_TOP
+
+
 def test_generated_skin_keeps_the_tone_and_has_detail():
     tone = np.float32([0.45, 0.24, 0.14])
     s = g.generate(tone, tone * np.float32([0.8, 0.55, 0.65]))

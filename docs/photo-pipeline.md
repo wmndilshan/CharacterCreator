@@ -101,6 +101,16 @@ loose, in one photo only it is a tail. If no hair shows below the ears, short an
 moustache or chin beard, or `--gender male`, then gives the short style, otherwise the tied one. That guess is marked
 `"certain": false` in `hair_photo.init.evidence`. Set the style by hand if it is wrong.
 
+With side and back photos a ponytail is measured, not guessed (`photo_hair.find_ponytail`): when the strands on the back and the
+sides of the head all point to one place, and both ears are free, the hair is tied there. It is then measured again as pulled hair
+and gets a tail as long as the photos show, 10 cm longer when the picture cuts it off. The limits were set on seven medium- and
+long-haired test heads (two tied, five not); they have not been checked on others.
+Tied hair that ends at the nape in all three photos is a low bun (`find_low_bun`); its height and size come from the side photos.
+Hair that falls past the cheeks beside the face is not a fringe.
+
+An overexposed photo makes skin look paler than any skin is. The tone is then held under the luminance of the lightest human skin and
+its hue comes from the parts that are not washed out. `CC_SKIN_TONE` / `CC_LIP_TONE` (#RRGGBB) still state a colour directly.
+
 | Setting | Default | Effect |
 |---|---|---|
 | `CC_PHOTO_SKIN` | `full` | `legacy` keeps the central-face bake from before phase 13 |

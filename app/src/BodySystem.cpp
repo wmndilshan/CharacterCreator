@@ -4058,7 +4058,8 @@ void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, co
                                 const glm::vec3& studL, const glm::vec3& studR) {
     std::vector<bool> vis;
     std::vector<glm::vec3> cols;
-    for (const auto& a : headAcc_) { vis.push_back(a.visible); cols.push_back(a.color); }
+    std::vector<glm::vec2> mats;
+    for (const auto& a : headAcc_) { vis.push_back(a.visible); cols.push_back(a.color); mats.push_back({a.roughness, a.metallic}); }
     for (auto& a : headAcc_) {
         if (a.vao) glDeleteVertexArrays(1, &a.vao);
         GLuint b[2] = {a.vbo, a.ibo};
@@ -4152,7 +4153,7 @@ void BodySystem::setHeadAnchors(const glm::vec3& eyeL, const glm::vec3& eyeR, co
         headAcc_.push_back(std::move(g));
     }
     for (size_t i = 0; i < headAcc_.size(); ++i) {
-        if (i < vis.size()) { headAcc_[i].visible = vis[i]; headAcc_[i].color = cols[i]; }
+        if (i < vis.size()) { headAcc_[i].visible = vis[i]; headAcc_[i].color = cols[i]; headAcc_[i].roughness = mats[i].x; headAcc_[i].metallic = mats[i].y; }
         uploadHeadAccessory(headAcc_[i]);
     }
 }
@@ -4755,7 +4756,7 @@ void BodySystem::toJson(std::string& out) const {
             gj.push_back({{"name", g.name}, {"visible", g.visible}, {"color", {g.color.r, g.color.g, g.color.b}}});
         j["garments"] = gj;
         nlohmann::json hj = nlohmann::json::array();
-        for (const HeadAccessory& a : headAcc_) hj.push_back({{"name", a.name}, {"visible", a.visible}, {"color", {a.color.r, a.color.g, a.color.b}}});
+        for (const HeadAccessory& a : headAcc_) hj.push_back({{"name", a.name}, {"visible", a.visible}, {"color", {a.color.r, a.color.g, a.color.b}}, {"metal", a.metallic > 0.5f}});
         j["head_accessories"] = hj;
         j["cloth"] = {{"dynamics", clothDynamics}, {"wind", windStrength}, {"damping", clothDamping}, {"iterations", clothIterations}};
     }
@@ -4850,6 +4851,10 @@ bool BodySystem::fromJson(const std::string& text) {
                 if (a.name == hj.value("name", std::string())) {
                     a.visible = hj.value("visible", false);
                     if (hj.contains("color") && hj["color"].size() == 3) a.color = glm::vec3(hj["color"][0], hj["color"][1], hj["color"][2]);
+                    if (a.canBePearl()) {   // files from before had metal ones only
+                        const bool metal = hj.value("metal", true);
+                        if (metal != (a.metallic > 0.5f)) a.setMetal(metal);
+                    }
                 }
     if (j.contains("cloth")) {
         const auto& c = j["cloth"];

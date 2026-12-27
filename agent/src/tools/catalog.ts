@@ -732,11 +732,11 @@ const wardrobeTools: ToolDef[] = [
   }),
   defineTool({
     name: "wardrobe.wear", risk: "edit", scopes: ["Wardrobe"],
-    description: "Put on (or take off with on=false) a procedural accessory. Clothing is designed with garment.add / garment.fit.",
-    schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true) }),
+    description: "Put on (or take off with on=false) a procedural accessory. color (linear r,g,b 0..1) works for glasses and earrings, material (metal or pearl) for earrings. Clothing is designed with garment.add / garment.fit.",
+    schema: z.object({ accessory: z.enum(ACCESSORIES), on: z.boolean().default(true), color: z.array(z.number().min(0).max(1)).length(3).optional(), material: z.enum(["metal", "pearl"]).optional() }),
     run: (a, ctx) => guard(ctx, async () => {
       const id: Record<string, string> = { "Glasses": "glasses", "Hoop earrings": "earrings", "Stud earrings": "studs", "Leather belt": "belt", "Necklace": "necklace", "Shoes": "shoes" };
-      await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on });
+      await apply(ctx, "accessory.wear", { name: id[a.accessory], on: a.on, ...(a.color ? { color: a.color } : {}), ...(a.material ? { material: a.material } : {}) });
       return ok(`${a.accessory} ${a.on ? "worn" : "removed"}`, ctx, "command");
     }),
   }),

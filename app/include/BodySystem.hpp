@@ -181,6 +181,8 @@ struct HeadAccessory {
     glm::vec3 color{0.1f};
     glm::vec3 presetColor{0.1f};
     float roughness = 0.35f, metallic = 0.0f;
+    void setMetal(bool on) { metallic = on ? 1.0f : 0.0f; roughness = on ? 0.12f : 0.24f; }   // metal, or a pearl / lacquered bead
+    bool canBePearl() const { return name == "studs" || name == "earrings"; }
     std::vector<glm::vec3> p, n;
     std::vector<uint32_t> idx;
     GLuint vao = 0, vbo = 0, ibo = 0;

@@ -1718,6 +1718,11 @@
                                 h.visible = v.value("on", true); found = true;
                                 if (v.contains("color") && v["color"].is_array() && v["color"].size() == 3 && v["color"][0].is_number() && v["color"][1].is_number() && v["color"][2].is_number())
                                     h.color = glm::clamp(glm::vec3(v["color"][0].get<float>(), v["color"][1].get<float>(), v["color"][2].get<float>()), 0.0f, 1.0f);
+                                if (v.contains("material")) {
+                                    const std::string mt = v["material"].is_string() ? v["material"].get<std::string>() : std::string();
+                                    if (!h.canBePearl() || (mt != "metal" && mt != "pearl")) { bad("INVALID_PARAMS", "material is metal or pearl, for studs and earrings"); return; }
+                                    h.setMetal(mt == "metal");
+                                }
                             }
                             if (!found) { bad("UNKNOWN_ACCESSORY", "unknown accessory (cmd.catalog body.accessories)"); return; }
                             b.markGarmentsDirty();

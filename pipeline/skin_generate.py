@@ -35,6 +35,7 @@ MODE = os.environ.get("CC_SKIN_SOURCE", "generated").strip().lower()       # gen
 SIZE = 2048
 MM_TEXEL = 0.18                                      # size of a texel on the face
 BLOOD, MELANIN = np.float32([0.10, -1.0, -0.72]), np.float32([-0.55, -1.0, -1.45])     # log colour change per unit
+Y_KNEE, Y_TOP = 0.34, 0.45                            # luminance of light and of the lightest human skin (share of the light it returns)
 RG, BG = (1.45, 2.00), (0.52, 0.80)                  # red/green and blue/green of human skin in daylight (linear sRGB)
 # middle of a brow in the shared UV layout, from the nose outwards (distance from the centre line, image row), and the
 # distance searched above and below it: the inner corner of the eye socket is as dark as a brow and close to it
@@ -188,6 +189,11 @@ def person_tone(lin, plain, face):
     lo, hi = np.percentile(lum, (35, 80))                # neither shade nor glare
     r, g, b = np.median(px[(lum > lo) & (lum < hi)], 0)
     y = float(np.dot((r, g, b), LUM))
+    if y > Y_KNEE:                                       # an overexposed photo: no skin is that light, and its colour is washed out
+        y = Y_KNEE + (Y_TOP - Y_KNEE) * float(np.tanh((y - Y_KNEE) / (Y_TOP - Y_KNEE)))
+        clear = px[(px.max(1) < 0.72) & (lum > np.percentile(lum, 5))]
+        if len(clear) > 0.05 * len(px):
+            r, g, b = np.median(clear, 0)
     t = np.float32([np.clip(r / g, *RG), 1.0, np.clip(b / g, *BG)])
     return t * y / float(t @ LUM)
 
@@ -461,7 +467,11 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True):
     skin = generate(tone, lip, cheek, nose, regional=off, uneven=uneven, surface=Surface(mesh))
     rest = resting_folds(psi)
     # marks: on the forehead, cheeks, nose and temples; the underside of the nose shows the edge of what the photo saw
-    ok = cv2.erode((plain * (y < 0.72) * (y > 0.12) * (np.abs(x - CENTRE) < 0.27) * (1 - ellipse(x, y, CENTRE, 0.496, 0.07, 0.04, 0.1))).astype(np.float32), np.ones((5, 5), np.uint8))
+    # lashes painted over the upper lids and the shade at the wings of the nose and the corners of the mouth are no marks
+    shade = np.maximum(ellipse(x, y, CENTRE, 0.518, 0.085, 0.028, 0.1), ellipse(x, y, MOUTH[0], MOUTH[1], MOUTH[2] + 0.030, MOUTH[3] + 0.012, 0.1))
+    for cx, cy in EYES:
+        shade = np.maximum(shade, ellipse(x, y, cx, cy - 0.032, 0.090, 0.066, 0.1))
+    ok = cv2.erode((plain * (shade < 0.5) * (y < 0.72) * (y > 0.12) * (np.abs(x - CENTRE) < 0.27) * (1 - ellipse(x, y, CENTRE, 0.496, 0.07, 0.04, 0.1))).astype(np.float32), np.ones((5, 5), np.uint8))
     marks = find_marks(lin, ok)
     # the lower lip shades the hollow under it in every photo; the head has that hollow already
     h = folds(lin, bare * (ellipse(x, y, CENTRE, 0.668, 0.095, 0.036, 0.1) < 0.5).astype(np.float32)) * rest + marks_relief(marks, lin) / FOLD_MM
