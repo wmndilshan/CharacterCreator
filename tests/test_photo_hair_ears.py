@@ -183,3 +183,10 @@ def test_a_lamps_shine_on_dark_hair_is_no_hair_colour():
                               [0.45, 0.33, 0.20],        # blond
                               [0.40, 0.40, 0.42]])       # white
     assert share[0] < 0.02 and (share[1:] > 0.95).all()
+
+
+def test_brows_of_light_hair_are_not_black():
+    import hair_analysis
+    assert hair_analysis.brow_shade(6.2, 1.0) == 3.0
+    assert hair_analysis.brow_shade(2.0, 1.0) == 2.0        # already light
+    assert hair_analysis.brow_shade(7.9, 10.5) == 7.9       # dark hair: as measured

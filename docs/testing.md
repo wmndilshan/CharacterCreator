@@ -50,6 +50,7 @@ The allowlist:
 - `test_photo_expression`
 - `test_photo_observations`
 - `test_photo_orbit`
+- `test_photo_dense` (a known face seen through a known camera comes back; an overdriven smile is brought back to the photo's; turned photos and nonsense points change nothing; the base head's own skin relief does not reach another face)
 - `test_photo_stereo` (skin stereo on a synthetic head: shape recovered, one-sided and mismatched photos rejected; the full-face skin atlas, eyelid opening and tied-hair class)
 - `test_photo_hair_ears` (personal ears on a synthetic head: moved ears recovered, the unseen one mirrored, covered or broken ear masks change nothing; the hair map: photographed hairline, bald crown)
 - `test_photo_around` (side and back photos: camera behind the head from the mirrored outline, a face in the back photo refused, the outline table of hanging hair, a photo cropped above the hem gives no hem, the three text forms of the hair map)

@@ -263,8 +263,8 @@ def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None):
         blood *= 0.45; melanin *= 0.35
     # uneven the way skin is: broad fields, patches, and fine grain, each with its own pattern for the two pigments
     n = lambda cell, k: value_noise(SIZE, cell, seed * 101 + k)    # noqa: E731
-    blood += 0.026 * n(260, 1) + 0.022 * n(95, 2) + 0.017 * n(38, 3) + 0.013 * n(15, 4)
-    melanin += 0.020 * n(300, 5) + 0.016 * n(110, 6) + 0.014 * n(30, 7) + 0.015 * n(10, 8) + 0.017 * n(4.2, 9)
+    blood += 0.014 * n(260, 1) + 0.016 * n(95, 2) + 0.017 * n(38, 3) + 0.013 * n(15, 4)
+    melanin += 0.010 * n(300, 5) + 0.011 * n(110, 6) + 0.014 * n(30, 7) + 0.015 * n(10, 8) + 0.017 * n(4.2, 9)
     # pores: small dark dots, larger and denser on nose and inner cheeks; absent on lids and lips
     rng = np.random.default_rng(seed)
     zone = np.clip(ellipse(d, y, 0.0, 0.420, 0.062, 0.080, 0.5) + 0.8 * ellipse(d, y, 0.105, 0.480, 0.075, 0.060, 0.8)
@@ -292,8 +292,9 @@ def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None):
     up_h = 0.0155 * a ** 0.8 * (1 - 0.20 * np.exp(-(u / 0.13) ** 2) + 0.10 * np.exp(-((np.abs(u) - 0.27) / 0.14) ** 2))
     low_h = 0.0215 * a ** 0.7
     top, bottom = cy - ry * a - up_h, cy + ry * a + low_h
-    e = 0.0045
-    m = smooth(-e, e, y - top) * smooth(-e, e, bottom - y) * (1 - smooth(0.96, 1.03, np.abs(u)))
+    e = 0.0085                                       # the red of the lip fades into the skin, it has no drawn outline
+    m = smooth(-e, 0.6 * e, y - top) * smooth(-e, 0.6 * e, bottom - y) * (1 - smooth(0.90, 1.05, np.abs(u)))
+    m *= 0.90
     ang = np.arctan2((y - cy) / ry, (x - cx) / rx)
     crease = np.interp(ang.ravel(), np.linspace(-np.pi, np.pi, 721), np.convolve(np.random.default_rng(seed + 5).standard_normal(721), [0.25, 0.5, 0.25], "same")).reshape(ang.shape).astype(np.float32)
     inner = 1 - smooth(1.0, 1.35, np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))
