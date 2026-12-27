@@ -1040,9 +1040,9 @@ static constexpr std::array<const char*, 5> kBrowNames{{
     "Natural Arch", "High Arch", "Straight", "Full Natural", "Soft Tapered"
 }};
 
-static constexpr std::array<const char*, 9> kLightNames{{   // the order of applyLightingPreset (main.cpp)
+static constexpr std::array<const char*, 10> kLightNames{{   // the order of applyLightingPreset (main.cpp)
     "Studio Key", "Soft Portrait", "Dramatic Rim", "Side Key", "Golden Hour",
-    "Editorial Cool", "Raking Light", "Beauty Softbox", "Neutral Daylight"
+    "Editorial Cool", "Raking Light", "Beauty Softbox", "Neutral Daylight", "Photo Studio"
 }};
 
 struct ExprPresetItem {
@@ -1553,8 +1553,8 @@ static void drawTopBar(CharacterCreatorContext& ctx, CharacterCreatorActions& ac
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Studio Backdrop")) {
-                static const char* kBgs[4] = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark"};
-                for (int b = 0; b < 4; ++b) {
+                static const char* kBgs[5] = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"};
+                for (int b = 0; b < 5; ++b) {
                     if (ImGui::MenuItem(kBgs[b], nullptr, ui.backdropMode == b)) ui.backdropMode = b;
                 }
                 ImGui::EndMenu();
@@ -3263,8 +3263,8 @@ static void drawViewportHudOverlays(CharacterCreatorContext& ctx, CharacterCreat
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Backdrop")) {
-            static const char* kBgs[4] = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark"};
-            for (int b = 0; b < 4; ++b) {
+            static const char* kBgs[5] = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"};
+            for (int b = 0; b < 5; ++b) {
                 if (ImGui::MenuItem(kBgs[b], nullptr, ui.backdropMode == b)) ui.backdropMode = b;
             }
             ImGui::EndMenu();

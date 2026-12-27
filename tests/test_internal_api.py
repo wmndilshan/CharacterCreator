@@ -126,6 +126,15 @@ def main():
             ap("render.lighting", name=n); light[n] = dict(ap("render.light"), size=ap("render.features")["shadows"]["light_size"])
         soft, hard = light["Neutral Daylight"], light["Raking Light"]
         check("Neutral Daylight is softer than Raking Light", soft["size"] > 2 * hard["size"] and soft["ambient"] > 3 * hard["ambient"] and soft["fill"] > 3 * hard["fill"], light)
+        # the light and the background of passport photos
+        ap("render.lighting", name="Photo Studio"); studio = dict(ap("render.light"), size=ap("render.features")["shadows"]["light_size"])
+        check("Photo Studio is an even light", studio["fill"] > 0.8 * studio["key"] and studio["size"] == soft["size"], studio)
+        try:
+            ap("render.backdrop", name="Beach"); refused = False
+        except BridgeError as e:
+            refused = "UNKNOWN_PRESET" in str(e)
+        check("render.backdrop knows its names", refused and ap("render.backdrop", name="Light Studio")["name"] == "Light Studio")
+        ap("render.backdrop", name="Dark Slate"); ap("render.lighting", name="Raking Light")
         r = ap("render.light", key=1.5, key_azimuth_deg=-20)
         check("render.light sets what is named and leaves the rest", abs(r["key"] - 1.5) < 1e-4 and abs(r["key_azimuth_deg"] + 20) < 1e-3 and r["fill"] == hard["fill"], r)
         try:

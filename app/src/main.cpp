@@ -110,7 +110,7 @@ struct LightingConfig {
 };
 
 void applyLightingPreset(int presetIdx, LightingConfig& l) {
-    l.presetIdx = std::clamp(presetIdx, 0, 8);
+    l.presetIdx = std::clamp(presetIdx, 0, 9);
     l.fillTint = glm::vec3(0.76f, 0.84f, 0.98f);
     switch (l.presetIdx) {
         case 0: // L0: Neutral Studio
@@ -161,6 +161,12 @@ void applyLightingPreset(int presetIdx, LightingConfig& l) {
             l.keyIntensity = 2.05f; l.fillIntensity = 0.90f; l.rimIntensity = 0.65f; l.ambientStrength = 0.72f;
             l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
             l.fillTint = glm::vec3(0.88f, 0.94f, 1.0f);
+            break;
+        case 9: // Photo studio: the bright, nearly shadowless light of passport and character-sheet photographs
+            l.keyAzimuthDeg = 20.0f; l.keyElevationDeg = 22.0f;
+            l.keyIntensity = 2.10f; l.fillIntensity = 2.00f; l.rimIntensity = 1.10f; l.ambientStrength = 1.25f;
+            l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
+            l.fillTint = glm::vec3(0.97f, 0.98f, 1.0f);
             break;
     }
 }
@@ -660,7 +666,7 @@ void drawScene(
     }
 
     glDisable(GL_SCISSOR_TEST);
-    if (gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3) {
+    if (gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4) {
         glClearColor(0.067f, 0.075f, 0.094f, 1.0f);
     } else {
         glClearColor(gResearch.bgColor.r, gResearch.bgColor.g, gResearch.bgColor.b, 1.0f);
@@ -672,7 +678,7 @@ void drawScene(
         glScissor(vpX, vpY, fbWidth, fbHeight);
     }
     glViewport(vpX, vpY, fbWidth, fbHeight);
-    if (renderMode == 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3 &&
+    if (renderMode == 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4 &&
         gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0 &&
         camera.photoAspect() <= 0.0f) {
         if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);
@@ -1033,7 +1039,7 @@ void drawScene(
             }
         }
         fbprof::mark("head_eyes");
-        if (!onlyScalpCap && mode != 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode <= 3 &&
+        if (!onlyScalpCap && mode != 2 && gResearch.ccBackdropMode > 0 && gResearch.ccBackdropMode != 4 &&
             gResearch.ccBackdropShader && gResearch.ccBackdropShader->id() != 0 &&
             camera.photoAspect() <= 0.0f) {
             if (gResearch.ccBackdropVao == 0) glGenVertexArrays(1, &gResearch.ccBackdropVao);

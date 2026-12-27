@@ -686,9 +686,10 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
     }
     studioSectionHeader("Backdrop & Stage", ctx.fontBold);
     {
-        static const ui20::Seg kBgs[4] = {{nullptr, "Slate", "Dark slate", nullptr}, {nullptr, "Warm", "Warm portrait", nullptr},
-                                          {nullptr, "Studio", "Neutral studio", nullptr}, {nullptr, "Minimal", "Minimal", nullptr}};
-        ui20::segmented("##bgs", &ui.backdropMode, kBgs, 4, ui20::kDense, std::floor((avail - 3.0f) / 4.0f));
+        static const ui20::Seg kBgs[5] = {{nullptr, "Slate", "Dark slate", nullptr}, {nullptr, "Warm", "Warm portrait", nullptr},
+                                          {nullptr, "Studio", "Neutral studio", nullptr}, {nullptr, "Minimal", "Minimal", nullptr},
+                                          {nullptr, "Light", "Light studio, as in passport photos", nullptr}};
+        ui20::segmented("##bgs", &ui.backdropMode, kBgs, 5, ui20::kDense, std::floor((avail - 4.0f) / 5.0f));
     }
     if (ctx.body) ImGui::Checkbox("Studio floor", &ctx.body->showFloor);
     studioSectionHeader("Capture", ctx.fontBold);

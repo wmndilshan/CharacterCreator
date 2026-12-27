@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a head's skin. The photograph is measured, not wrapped over the head.
+"""Generate a head's skin. The photograph is measured here; skin_clean.py then lays its cleaned skin over the result.
 
 photo_skin.py projects the photos on the head. That picture carries the light of the room, the beard, the brows, the lashes
 and the misfit of every fold; as a colour map it makes the head look like a mask. Here it is only the thing to measure:
@@ -27,11 +27,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from photo_beard import LUM, MOUTH, W, beard_mask, blur, membrane, opening, region_masks    # noqa: E402
+import skin_clean    # noqa: E402
 from photo_skin import to_linear, to_srgb    # noqa: E402
 from face_detail import install_normal_map, mesh_texel_size_mm    # noqa: E402
 from skin_measure import folds, read_skin, regional, relief_normal, uv_normals    # noqa: E402
 
-MODE = os.environ.get("CC_SKIN_SOURCE", "generated").strip().lower()       # generated | photo (the projected atlas, as before)
+MODE = os.environ.get("CC_SKIN_SOURCE", "clean").strip().lower()       # clean (skin_clean.py) | generated | photo (the raw projection)
 SIZE = 2048
 MM_TEXEL = 0.18                                      # size of a texel on the face
 BLOOD, MELANIN = np.float32([0.10, -1.0, -0.72]), np.float32([-0.55, -1.0, -1.45])     # log colour change per unit
@@ -416,10 +417,11 @@ def write(path, lin):
     cv2.imwrite(str(path), img)
 
 
-def build(out_dir, fresh=False, log=print, psi=None, hairy=True):
+def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     """replace skin.png by the generated skin; returns the entries for character_meta.json. fresh: skin.png was just projected
     (a new photo build), otherwise an existing skin_photo.png is the photograph; hairy False: the photos were found to show no
-    beard, so a shadow under the lip is not taken for one"""
+    beard, so a shadow under the lip is not taken for one; stated: the colour a character sheet gave (linear), if the
+    environment does not name one"""
     d = Path(out_dir)
     if fresh or not (d / "skin_photo.png").exists():
         shutil.copy2(d / "skin.png", d / "skin_photo.png")
@@ -447,7 +449,8 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True):
     # the lip that shows below any moustache; only its hue and depth relative to the skin, inside what lips look like
     ring = (lips > 0) & (opening(W) < 0.5) & (y > MOUTH[1] + 0.6 * MOUTH[3]) & (seen > 0.5)
     own = np.log(np.maximum(np.median(lin[ring], 0), 2e-3) / seen_tone) if ring.sum() > 50 else np.float32([-0.25, -0.62, -0.45])
-    stated = stated_colour("CC_SKIN_TONE")                             # a character sheet may state the colour itself
+    named = stated_colour("CC_SKIN_TONE")
+    stated = named if named is not None else None if stated is None else np.float32(stated)       # a character sheet may state the colour itself
     tone = seen_tone if stated is None else stated
     typical = np.float32([-0.22, -0.62, -0.45])
     lip = tone * np.exp(0.3 * typical + 0.7 * np.clip(own, typical - 0.35, typical + 0.25))
@@ -479,12 +482,20 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True):
     normal = np.rint((relief_normal(h, texel, FOLD_MM) * 0.5 + 0.5) * 255).astype(np.uint8)
     cv2.imwrite(str(d / "skin_folds.png"), normal[..., ::-1])
     install_normal_map(d / "head.mtl", "skin_folds.png")
-    write(d / "skin_base.png", skin)
-    skin *= np.exp(marks_layer(lin, marks) + blemishes(1, min(len(marks) / 60.0, 1.0)))
+    layer = marks_layer(lin, marks)
+    if MODE == "clean":                                               # the marks are in it; the plain skin is what is left without
+        px = lin[(plain * face) > 0.5]
+        gain = np.clip(tone / np.maximum(np.median(px, 0), 1e-3), 0.4, 2.0)
+        skin = skin_clean.clean(to_linear(src[..., ::-1].astype(np.float32) / 255.0).astype(np.float32), skin, cov, beard, lips, seen, gain, tone)
+        write(d / "skin_base.png", skin * np.exp(-layer / MARK_GAIN))
+        layer *= 1 - 1 / MARK_GAIN
+    else:
+        write(d / "skin_base.png", skin)
+    skin *= np.exp(layer + blemishes(1, min(len(marks) / 60.0, 1.0)))
     write(d / "skin.png", skin)
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
-                "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
+                "source": MODE,                 "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
                 "tone_stated": stated is not None, "fold_share": round(rest, 3), "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
                 "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
     if min(rep.values()) > 0.4:                                       # both brows were followed
@@ -512,7 +523,9 @@ def register(out_dir):
     if (meta.get("facial_hair") or {}).get("detected") and ((d / "skin_shaven.png").exists() or meta.get("skin_shaven_png")):
         import photo_beard                                            # the coverage of the beard comes from the photograph
         photo_beard.build(d)
-    meta.update(build(d, fresh=True, psi=meta.get("expression_psi"), hairy=bearded(meta.get("facial_hair"))))
+    was = meta.get("skin_generated") or {}
+    meta.update(build(d, fresh=True, psi=meta.get("expression_psi"), hairy=bearded(meta.get("facial_hair")),
+                      stated=was.get("tone_linear") if was.get("tone_stated") else None))
     if "hair_eumelanin" in meta:
         from hair_analysis import black_hair
         meta["hair_eumelanin"] = black_hair(meta["hair_eumelanin"], meta.get("hair_pheomelanin", 0.4), meta.get("brow_eumelanin"),

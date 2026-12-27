@@ -696,7 +696,7 @@
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "skin.look", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
-                             "render.lighting", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
+                             "render.lighting", "render.backdrop", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
                         n.insert(n.end(), fb::detailOpNames().begin(), fb::detailOpNames().end());
                         return n;
                     }()},
@@ -1840,6 +1840,12 @@
                         if (i < 0 || !act.applyLightingPreset) { bad("UNKNOWN_PRESET", "unknown lighting (cmd.catalog lighting)"); return; }
                         act.applyLightingPreset(i);
                         if (ctx.lightPresetIdx) *ctx.lightPresetIdx = i;
+                    } else if (op == "render.backdrop") {
+                        static const std::vector<std::string> kNames = {"Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"};
+                        const int i = apply19::indexOf(kNames, v.value("name", std::string()));
+                        if (i < 0) { bad("UNKNOWN_PRESET", "backdrop: Dark Slate | Warm Portrait | Neutral Studio | Minimal Dark | Light Studio"); return; }
+                        ccUi.backdropMode = i;
+                        res["name"] = kNames[size_t(i)];
                     } else if (op == "render.quality") {
                         const int i = apply19::indexOf(apply19::qualityTiers(), v.value("name", std::string()));
                         if (i < 0) { bad("UNKNOWN_PRESET", "unknown quality tier (cmd.catalog quality)"); return; }

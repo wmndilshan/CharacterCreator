@@ -57,7 +57,7 @@ static const std::vector<std::pair<std::string, std::string>>& hairStyles() {
     return h;
 }
 static const std::vector<std::string>& lightNames() {
-    static const std::vector<std::string> l = {"Studio Key", "Soft Portrait", "Dramatic Rim", "Side Key", "Golden Hour", "Editorial Cool", "Raking Light", "Beauty Softbox", "Neutral Daylight"};
+    static const std::vector<std::string> l = {"Studio Key", "Soft Portrait", "Dramatic Rim", "Side Key", "Golden Hour", "Editorial Cool", "Raking Light", "Beauty Softbox", "Neutral Daylight", "Photo Studio"};
     return l;
 }
 static const std::vector<std::string>& qualityTiers() {

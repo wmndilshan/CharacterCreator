@@ -44,6 +44,7 @@ The allowlist:
 - `test_identity_fusion` (several photos to one identity: weights, order, duplicates, a different person, the fusion switch, three-quarter photos in a side slot; no model is loaded)
 - `test_identity_prior`
 - `test_numerics` (the builder's thread contract; starts short-lived Python processes, no reconstruction)
+- `test_skin_clean` (the photographed skin keeps marks and lip colour; brows, beard, thin hairs, glare, coloured and one-sided light are taken out)
 - `test_skin_generate` (round spots are copied as marks, creases, shade and covered skin are not; tone stays human under coloured light; brows are followed with their hair direction; the photo's light is divided out of the regional colour, creases become relief; a smile leaves no folds on the resting face; glossy black hair is black; a stated skin colour is used; a mole opposite a shadow is kept, pimples stand up, small spots stay faint; a dark iris has no coloured rings)
 - `test_ear_surface` (smoothing the ears of photo heads removes jagged edges, keeps their size and moves nothing else; skin patterns keep their proportions where the texture layout is stretched)
 - `test_profile_refine` (a side photo whose face parse loses the nose is parsed again on crops; nothing better changes nothing)

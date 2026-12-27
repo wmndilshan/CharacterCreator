@@ -2605,7 +2605,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
             # brows and short stubble are in the skin now; strands on top would draw them twice
             # (a generated skin has no hair in it: there every beard, short stubble too, grows as strands)
             import skin_generate
-            if skin_generate.MODE == "generated":
+            if skin_generate.MODE != "photo":
                 pass
             elif fh_meta.get("detected") and fh_meta.get("peak_region_coverage", 0.0) < BEARD_STRANDS_MIN:
                 fh_meta.update(detected=False, in_skin=True)
@@ -2621,7 +2621,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     if skin_report["mode"] == "full" and fh_meta.get("detected") and dense:      # the skin under the beard, for another beard or none
         import photo_beard
         shaved = photo_beard.build(out_dir)
-    if skin_report["mode"] == "full" and skin_generate.MODE == "generated":
+    if skin_report["mode"] == "full" and skin_generate.MODE != "photo":
         try:                                                           # the projected photo is measured, the skin is generated
             made = skin_generate.build(out_dir, fresh=True, psi=psi, hairy=skin_generate.bearded(fh_meta))
             made.pop("skin_png")

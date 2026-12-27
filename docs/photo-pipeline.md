@@ -59,10 +59,24 @@ The result is used only if all of these hold; otherwise the build continues with
 
 `CC_PHOTO_STEREO=off` disables the stage. It adds about 35–55 s.
 
-## Generated skin
+## Skin of a photo head
 
-The projected photograph (next section) is only measured, it is not worn. `pipeline/skin_generate.py` makes the skin that the
-head gets:
+The head wears the person's own skin, cleaned (`pipeline/skin_clean.py`), over a generated one (`pipeline/skin_generate.py`). A
+generated skin alone has the right statistics but nobody's face; the raw projection has the face and also painted brows, smeared
+lashes, stubble, glare and room light. What the cleaning does, in log colour on the projected photograph:
+
+| Step | What happens |
+|---|---|
+| Mask | brows, beard, mouth opening, thin hairs beside the hairline and unseen skin are left out |
+| Fill | these places continue the skin around them; under a brow 45 % of its darkness stays, as roots |
+| Lids | lashes are pressed down to the depth of a crease, the soft hollow of the eye stays |
+| Light | glare and deep shadows are limited, colour that is no skin colour too, slow left-right differences are mostly evened out |
+| Lips | the photographed outline and colour, without gloss |
+| Finish | grain and pores finer than the photo, the neck, the ears and what no photo saw come from the generated skin |
+
+`CC_SKIN_SOURCE` chooses: `clean` (default), `generated` (nothing but marks and slow colours from the photo), `photo` (raw).
+
+The generated skin, and what is measured for it:
 
 | Part | Source |
 |---|---|
@@ -81,7 +95,7 @@ Marks under a beard, a brow or on the lids are not found, and light scars are no
 A character sheet that states its colours can set them: `CC_SKIN_TONE=#RRGGBB` and `CC_LIP_TONE=#RRGGBB`. The colours of the photos are
 used without them. The creases of a smiling photo are mostly left out of the relief, since the resting face does not have them.
 
-`CC_SKIN_SOURCE=photo` builds with the projection as before. An older build gets the generated skin with
+An older build gets the current skin with
 `python pipeline/skin_generate.py <build folder>` (about 0.7 GB, 10 s).
 
 ## Full-face skin

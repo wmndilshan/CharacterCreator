@@ -108,7 +108,7 @@ struct CharacterCreatorUIState {
     char poseName[64] = "my_pose";
     std::string poseDir;
     int morphTreeNode = 0;     // 0=FullHead, 1=Skull, 2=Forehead/Brow, 3=Eye, 4=Ear, 5=Cheek/Jaw, 6=Nose, 7=Mouth, 8=Cavity
-    int backdropMode = 0;      // 0=Dark Studio, 1=Warm Studio, 2=Neutral Gray, 3=Solid
+    int backdropMode = 0;      // 0=Dark Studio, 1=Warm Studio, 2=Neutral Gray, 3=Solid, 4=Light Studio
     int interactiveTool = 0;   // 0=Orbit, 1=Pan, 2=Zoom
     int hairCategory = 0;      // 0=All, 1=Short, 2=Medium, 3=Long, 4=Updo
     int activeSubjectIdx = 0;

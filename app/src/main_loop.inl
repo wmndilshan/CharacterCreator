@@ -1268,7 +1268,7 @@
         }
         perfLap.lap(kPsPreviews);
         const bool ccUiActive = !istate.hideUi && !useLegacyUiGlobal;
-        gResearch.ccBackdropMode = ccUiActive ? (ccUi.backdropMode + 1) : 0;
+        gResearch.ccBackdropMode = ccUiActive ? (ccUi.backdropMode == 4 ? 5 : ccUi.backdropMode + 1) : 0;   // 4 copies the still picture
         if (ccUiActive) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             if (camera.photoAspect() <= 0.0f) {
@@ -1719,6 +1719,7 @@
                     const auto& br = gResearch.browParams;
                     nlohmann::json app = {
                         {"light_preset", light.presetIdx},
+                        {"backdrop", ccUi.backdropMode},
                         {"head_export_obj", hExp.objPath},
                         {"skin_atlas_override", gResearch.skinAtlasOverride},
                         {"skin_atlas_preset", sg.skinAtlasPreset},
@@ -1889,7 +1890,8 @@
                         return p >= int(fb::ExpressionPreset::Neutral) && p <= int(fb::ExpressionPreset::PhotoMatchFLAME)
                              ? static_cast<fb::ExpressionPreset>(p) : fallback;
                     };
-                    applyLightingPreset(app.value("light_preset", light.presetIdx), light);
+                    ccAct.applyLightingPreset(app.value("light_preset", light.presetIdx));     // with the width of its shadows
+                    ccUi.backdropMode = std::clamp(app.value("backdrop", ccUi.backdropMode), 0, 4);
                     if (gBody && app.contains("body")) gBody->fromJson(app["body"].dump());
                     if (gGarmentEngine && app.contains("garment_document")) {
                         std::string ge;
@@ -2459,7 +2461,14 @@
                 if (ccCtx.dirtyBrows) {
                     browRenderer.rebuildAndUpload(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.browParams);
                 }
-                if (gPhotoHairVisibleRequest >= 0) { istate.showHair = gPhotoHairVisibleRequest == 1; gPhotoHairVisibleRequest = -1; }
+                if (gPhotoHairVisibleRequest >= 0) {
+                    istate.showHair = gPhotoHairVisibleRequest == 1;
+                    if (light.presetIdx == 0 && ccUi.backdropMode == 0) {   // a head made from photos starts in the light photos are taken in
+                        ccAct.applyLightingPreset(9);
+                        ccUi.backdropMode = 4;
+                    }
+                    gPhotoHairVisibleRequest = -1;
+                }
                 // facial hair: rebuilds itself when the head or its settings changed (cheap check otherwise)
                 if (gFBH) {   // no follicles on the ears of this head
                     const fbh::HeadModel& hm = gFBH->head();

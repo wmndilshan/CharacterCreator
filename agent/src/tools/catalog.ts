@@ -40,7 +40,7 @@ const GARMENT_STYLES = ["jeans", "shorts", "boxer_shorts", "briefs", "boxer_brie
   "fitted_tee", "pattern"] as const;
 const FABRIC_PRESETS = ["cotton_jersey", "denim", "woven_blouse", "silk_like", "cotton_saree", "synthetic_saree", "cotton_petticoat",
   "zari_border", "school_cotton", "tie_woven"] as const;
-const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Neutral Daylight", "Golden Hour", "Editorial Cool", "Dramatic Rim", "Side Key", "Raking Light"] as const;
+const LIGHTS = ["Studio Key", "Soft Portrait", "Beauty Softbox", "Neutral Daylight", "Photo Studio", "Golden Hour", "Editorial Cool", "Dramatic Rim", "Side Key", "Raking Light"] as const;
 const QUALITY = ["Interactive", "Balanced", "High preview", "Still capture"] as const;
 const VIEWS = ["Full", "Upper", "Back", "Face", "3/4"] as const;
 
@@ -1144,9 +1144,15 @@ const renderTools: ToolDef[] = [
   }),
   defineTool({
     name: "render.set_lighting", risk: "edit", scopes: ["Scene"],
-    description: "Lighting preset. Neutral Daylight and Beauty Softbox are large soft lamps and flatter skin; Raking Light is a hard inspection light that shows every defect.",
+    description: "Lighting preset. Neutral Daylight and Beauty Softbox are large soft lamps and flatter skin; Photo Studio is the bright even light of passport photos, best for comparing a head with its photograph; Raking Light is a hard inspection light that shows every defect.",
     schema: z.object({ preset: z.enum(LIGHTS) }),
     run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.lighting", { name: a.preset }); return ok(`lighting ${a.preset}`, ctx, "command"); }),
+  }),
+  defineTool({
+    name: "render.set_backdrop", risk: "edit", scopes: ["Scene"],
+    description: "Background of the viewport. Light Studio is the plain light grey of a passport photo.",
+    schema: z.object({ name: z.enum(["Dark Slate", "Warm Portrait", "Neutral Studio", "Minimal Dark", "Light Studio"]) }),
+    run: (a, ctx) => guard(ctx, async () => { await apply(ctx, "render.backdrop", a); return ok(`backdrop ${a.name}`, ctx, "command"); }),
   }),
   defineTool({
     name: "render.set_light", risk: "edit", scopes: ["Scene"],
