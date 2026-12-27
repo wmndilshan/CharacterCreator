@@ -252,3 +252,11 @@ def test_dark_iris_has_no_coloured_rings():
     assert np.allclose(p[:, 1] / p[:, 2], p[0, 1] / p[0, 2]) and 0.6 < p[0, 1] / p[0, 2] < 0.8 and p[1:5, 2].min() > 0.12
     blue = np.tile(np.float32([.55, .42, .30]), (8, 1))
     assert np.allclose(plain_iris(c, blue)[3], blue[3], rtol=0.05)
+
+
+def test_a_swatch_gives_brightness_and_the_photo_the_hue():
+    stated, seen = np.float32([0.716, 0.381, 0.216]), np.float32([0.70, 0.40, 0.31])
+    t = g.agreed_tone(stated, seen)
+    assert abs(float(t @ g.LUM) - float(stated @ g.LUM)) < 1e-4
+    assert stated[2] / stated[1] < t[2] / t[1] < seen[2] / seen[1]
+    assert abs(t[2] / t[1] - seen[2] / seen[1]) < abs(t[2] / t[1] - stated[2] / stated[1])

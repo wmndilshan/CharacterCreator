@@ -142,10 +142,15 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
     float wrappedDiffuse = clamp((rawNdotL + wrapSSS) / (1.0 + wrapSSS), 0.0, 1.0);
 
     vec3 F0 = mix(vec3(0.04 * specScale), albedo, metallic);
-    if (gLampAlpha > 0.0) roughness = min(sqrt(roughness * roughness + gLampAlpha), 0.95);
+    // the oil film mirrors the lamp more sharply than the skin under it: it takes less of the lamp's width
+    float oilRough = max(0.20, roughness * gOilRough);
+    if (gLampAlpha > 0.0) {
+        oilRough = min(sqrt(oilRough * oilRough + 0.30 * gLampAlpha), 0.95);
+        roughness = min(sqrt(roughness * roughness + gLampAlpha), 0.95);
+    }
     // Dual-lobe human skin micro-specular (84% broad epidermal lobe + 16% fine pore/sebum lobe)
     float D = (metallic < 0.01)
-            ? mix(DistributionGGX(N, H, roughness), DistributionGGX(N, H, max(0.20, roughness * gOilRough)), gOilMix)
+            ? mix(DistributionGGX(N, H, roughness), DistributionGGX(N, H, oilRough), gOilMix)
             : DistributionGGX(N, H, roughness);
     float G = GeometrySmith(N, V, L, roughness);
     vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
@@ -515,13 +520,13 @@ void main() {
                                 max(0.55 * (1.0 - smoothstep(0.30, 1.20, length((vec2(abs(fUV.x), fUV.y) - vec2(0.150, 0.545)) / vec2(0.060, 0.050)))),
                                     0.45 * (1.0 - smoothstep(0.30, 1.20, length((fUV - vec2(0.0, 0.305)) / vec2(0.055, 0.045)))))));
                 float slow = (uHasPoreNormal == 1) ? clamp((textureLod(uPoreNormalTex, vTexCoord * 2.3, 5.0).a - 0.93) * 14.0, -1.0, 1.0) : 0.0;
-                float oil = clamp((0.30 + uSkinGradeB.w) * (0.35 + 1.15 * oilZone) * (1.0 + 0.45 * slow), 0.0, 1.0) * (1.0 - 0.8 * neckMask);
+                float oil = clamp((0.55 + uSkinGradeB.w) * (0.35 + 1.15 * oilZone) * (1.0 + 0.45 * slow), 0.0, 1.0) * (1.0 - 0.8 * neckMask);
                 // the sharp edge of the brow ridge would collect the whole lamp in one line
                 oil *= 0.25 + 0.75 * smoothstep(0.4, 1.3, length((fUV - vec2(0.0, 0.330)) / vec2(0.075, 0.032)));
-                gOilMix = mix(0.04 + 0.26 * oil, 0.30, lipMask);
-                gOilRough = mix(0.74, 0.62, oil);
+                gOilMix = mix(0.05 + 0.40 * oil, 0.42, lipMask);
+                gOilRough = mix(0.72, 0.54, oil);
                 roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
-                specScale = mix(uSkinDetail.z * 0.76, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+                specScale = mix(uSkinDetail.z * 1.35, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
             } else {
                 specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
             }

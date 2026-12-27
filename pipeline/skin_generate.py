@@ -207,6 +207,14 @@ def stated_colour(name):
     return to_linear(np.float32([int(v[k:k + 2], 16) for k in (0, 2, 4)]) / 255.0).astype(np.float32)
 
 
+def agreed_tone(stated, seen, share=0.35):
+    """a sheet's colour swatch is as light as the person's skin, but often yellower than the photographs beside it: its
+    brightness, and mostly the photographs' hue. share: how much of the swatch's hue is kept"""
+    stated, seen = np.maximum(np.float32(stated), 1e-4), np.maximum(np.float32(seen), 1e-4)
+    t = (stated / stated[1]) ** share * (seen / seen[1]) ** (1 - share)
+    return (t * float(stated @ LUM) / float(t @ LUM)).astype(np.float32)
+
+
 def resting_folds(psi):
     """share of the photo's creases that a resting face keeps: a smile folds the lids, cheeks and mouth corners, and the rig
     makes those folds again when the character smiles. psi: the fitted expression in standard deviations"""
@@ -451,7 +459,7 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     own = np.log(np.maximum(np.median(lin[ring], 0), 2e-3) / seen_tone) if ring.sum() > 50 else np.float32([-0.25, -0.62, -0.45])
     named = stated_colour("CC_SKIN_TONE")
     stated = named if named is not None else None if stated is None else np.float32(stated)       # a character sheet may state the colour itself
-    tone = seen_tone if stated is None else stated
+    tone = seen_tone if stated is None else agreed_tone(stated, seen_tone)
     typical = np.float32([-0.22, -0.62, -0.45])
     lip = tone * np.exp(0.3 * typical + 0.7 * np.clip(own, typical - 0.35, typical + 0.25))
     if stated_colour("CC_LIP_TONE") is not None:                       # a palette names the lit colour of the lip, gloss included
@@ -496,7 +504,7 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
                 "source": MODE,                 "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
-                "tone_stated": stated is not None, "fold_share": round(rest, 3), "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
+                "tone_stated": stated is not None, "stated_linear": None if stated is None else [round(float(v), 4) for v in stated], "fold_share": round(rest, 3), "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
                 "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
     if min(rep.values()) > 0.4:                                       # both brows were followed
         cv2.imwrite(str(d / "brow_map.png"), np.clip(bmap[..., [2, 1, 0, 3]] * 255, 0, 255).round().astype(np.uint8))
@@ -525,7 +533,7 @@ def register(out_dir):
         photo_beard.build(d)
     was = meta.get("skin_generated") or {}
     meta.update(build(d, fresh=True, psi=meta.get("expression_psi"), hairy=bearded(meta.get("facial_hair")),
-                      stated=was.get("tone_linear") if was.get("tone_stated") else None))
+                      stated=(was.get("stated_linear") or was.get("tone_linear")) if was.get("tone_stated") else None))
     if "hair_eumelanin" in meta:
         from hair_analysis import black_hair
         meta["hair_eumelanin"] = black_hair(meta["hair_eumelanin"], meta.get("hair_pheomelanin", 0.4), meta.get("brow_eumelanin"),

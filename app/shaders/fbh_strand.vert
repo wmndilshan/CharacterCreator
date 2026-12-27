@@ -288,7 +288,7 @@ void main() {
     float alpha = coverage * (uLines == 1 ? 1.12 : 1.44);
     alpha *= 1.0 - (blunt ? 0.34 * smoothstep(0.88, 1.0, u) : 0.76 * smoothstep(0.78, 1.0, u));
     alpha *= mix(0.35, 1.0, smoothstep(0.0, 0.022, u));
-    if (vellus) alpha *= 0.26;
+    if (vellus) alpha *= 0.38;
     float aOut = clamp(alpha, 0.0, 1.0);
 
 #ifdef FBH_DEBUG_ON

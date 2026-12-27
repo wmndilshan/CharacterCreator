@@ -163,8 +163,8 @@ void applyLightingPreset(int presetIdx, LightingConfig& l) {
             l.fillTint = glm::vec3(0.88f, 0.94f, 1.0f);
             break;
         case 9: // Photo studio: the bright, nearly shadowless light of passport and character-sheet photographs
-            l.keyAzimuthDeg = 20.0f; l.keyElevationDeg = 22.0f;
-            l.keyIntensity = 2.10f; l.fillIntensity = 2.00f; l.rimIntensity = 1.10f; l.ambientStrength = 1.25f;
+            l.keyAzimuthDeg = 16.0f; l.keyElevationDeg = 20.0f;
+            l.keyIntensity = 2.50f; l.fillIntensity = 1.55f; l.rimIntensity = 1.10f; l.ambientStrength = 1.00f;
             l.keyTint = glm::vec3(1.0f, 0.985f, 0.965f);
             l.fillTint = glm::vec3(0.97f, 0.98f, 1.0f);
             break;

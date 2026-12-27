@@ -123,7 +123,13 @@ Tied hair that ends at the nape in all three photos is a low bun (`find_low_bun`
 Hair that falls past the cheeks beside the face is not a fringe.
 
 An overexposed photo makes skin look paler than any skin is. The tone is then held under the luminance of the lightest human skin and
-its hue comes from the parts that are not washed out. `CC_SKIN_TONE` / `CC_LIP_TONE` (#RRGGBB) still state a colour directly.
+its hue comes from the parts that are not washed out. `CC_LIP_TONE` (#RRGGBB) still states a colour. `CC_SKIN_TONE` sets
+the brightness and 35 % of the hue; the rest of the hue comes from the photos, because printed swatches are often yellower than the
+photographs beside them (`skin_generate.agreed_tone`).
+
+A saved project holds its own copy of the skin and of the grown hair. After `skin_generate.py` has remade a build's skin, copy
+`skin.png`, `skin_base.png` and `skin_folds.png` into the project's `photo_head/` folder; the hair is grown again when any hair value
+changes.
 
 | Setting | Default | Effect |
 |---|---|---|

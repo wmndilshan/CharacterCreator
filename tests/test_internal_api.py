@@ -128,7 +128,9 @@ def main():
         check("Neutral Daylight is softer than Raking Light", soft["size"] > 2 * hard["size"] and soft["ambient"] > 3 * hard["ambient"] and soft["fill"] > 3 * hard["fill"], light)
         # the light and the background of passport photos
         ap("render.lighting", name="Photo Studio"); studio = dict(ap("render.light"), size=ap("render.features")["shadows"]["light_size"])
-        check("Photo Studio is an even light", studio["fill"] > 0.8 * studio["key"] and studio["size"] == soft["size"], studio)
+        # soft, but with a side: under an even light skin has no shape and no shine
+        check("Photo Studio is a soft light with a side", 0.5 * studio["key"] < studio["fill"] < 0.8 * studio["key"] and studio["ambient"] > 3 * hard["ambient"]
+              and studio["size"] == soft["size"], studio)
         try:
             ap("render.backdrop", name="Beach"); refused = False
         except BridgeError as e:

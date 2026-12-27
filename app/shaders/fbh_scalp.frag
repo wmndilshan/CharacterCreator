@@ -91,7 +91,9 @@ void main() {
             if (trans < 0.02) break;
         }
         a = (1.0 - trans) * smoothstep(uHlOuter - 0.0030, uHlOuter + 0.0010, sd);
-        a = max(a, mix(0.18, 1.0, dens) * dens * dens);
+        // between the strokes the skin darkens slowly and unevenly, with the roots under it: a steep step here was a painted cap
+        float root = 0.60 + 0.8 * vnoise(vObj * vec3(900.0));
+        a = max(a, clamp(mix(0.40, 1.0, dens) * dens * mix(root, 1.0, dens), 0.0, 1.0));
     }
     a *= edgeAux;
     if (a < 0.004) { FragColor = vec4(0.0); return; }

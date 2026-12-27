@@ -22,6 +22,8 @@ DEEP = 0.42               # and a shadow below it
 LASH = 0.05               # the same for the fine lines on the lids, which are lashes and creases
 HUE, HUE_FINE = 0.085, 0.10       # log units the colour of bare skin may differ from the person's tone: more is coloured light
 BROW_TINT = 0.45          # share of the brow's darkness left on the skin: the roots and the finest hairs
+MID, MID_MAX = 1.6, 0.16      # the unevenness between pores and shades, which the projection and the clean-up soften; the light
+                              # side of it gets a fifth: that is where glare would grow back
 FINE = 2.6                # texels of the full size: below that the generated grain is laid over the photo
 EYES = ((0.392, 0.402), (0.606, 0.402))
 
@@ -86,8 +88,9 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     person's; tone: that colour, linear; returns linear, the size of gen"""
     size = gen.shape[0]
     y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
-    full = np.log(np.maximum(cv2.resize(photo, (size, size), interpolation=cv2.INTER_CUBIC) * gain, 3e-3)).astype(np.float32)
-    p = cv2.resize(full, (W, W), interpolation=cv2.INTER_AREA)
+    # one colour channel at a time wherever the full size is needed: the photo builder has little memory to spare
+    fine = lambda c: np.log(np.maximum(cv2.resize(photo[..., c], (size, size), interpolation=cv2.INTER_CUBIC) * np.float32(gain[c]), np.float32(3e-3)))    # noqa: E731
+    p = np.dstack([cv2.resize(fine(c), (W, W), interpolation=cv2.INTER_AREA) for c in range(3)])
     d = np.abs(x - CENTRE)
     ring = np.zeros((W, W), np.float32)                             # the lids
     for cx, cy in EYES:
@@ -108,6 +111,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     ry = (ref - t) @ LUM
     slow = t + press(ry, 0.10, 0.20)[..., None] + press(ref - t - ry[..., None], HUE, HUE) * (1 - 0.8 * smooth(0.0, 0.18, ry))[..., None]   # light has no pigment
     slow = t + ((slow - t) @ LUM)[..., None] + human(slow - t - ((slow - t) @ LUM)[..., None])
+    asis = p
     p, ref = p + (slow - ref), slow
     # where the photo shows hair, its neighbours show skin
     hole = np.clip(np.maximum.reduce([brow_w * (1 - lip), beard * (1 - lip), blur(hairs, 1.5)]), 0, 1)[..., None]
@@ -136,8 +140,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     calm = human(calm)
     hue = calm * (1 - lipzone[..., None]) + wet * lipzone[..., None]
     skin = ref + dy2[..., None] + hue
-    g = np.log(np.maximum(gen, 3e-3)).astype(np.float32)
-    gs = cv2.resize(g, (W, W), interpolation=cv2.INTER_AREA)
+    gs = np.dstack([cv2.resize(np.log(np.maximum(gen[..., c], np.float32(3e-3))), (W, W), interpolation=cv2.INTER_AREA) for c in range(3)])
     # the photographed red never lies exactly on the head's lips: where they are still skin coloured they get the lips' own
     # colour, with the light and dark of the photo
     redder = lambda q: (q[..., 0] - q[..., 1]) - (t[0] - t[1])    # noqa: E731
@@ -153,6 +156,12 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
         ly = np.clip((skin - blur(skin, 5.0)) @ LUM, -0.12, 0.08)[..., None]
         skin = skin * (1 - need) + (own + ly) * need
         creases = need[..., 0]
+    # spots, open pores and blotches of a few millimetres: as strong as in the photograph again
+    band = skin - blur(skin, 10.0)
+    band -= blur(band, 16.0)                                       # the bend of a slow shade is no spot
+    band = band * 0.25 + (band @ LUM)[..., None] * 0.95             # in brightness more than in redness, which survives better
+    calmer = ((1 - ring) * (1 - lipzone) * (1 - hole[..., 0]) * (seen > 0.5))[..., None]
+    skin += (press((MID - 1) * band, 0.2 * MID_MAX, MID_MAX)) * blur(calmer[..., 0], 3.0)[..., None]
     # slow light: what the two sides do not share. No photo, no side
     w = (seen > 0.5).astype(np.float32) * (beard < 0.5)
     ws = blur(w, 26.0)
@@ -169,11 +178,18 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     # the generated skin meets the photo in the photo's colour, and returns to the person's own colour a few centimetres away
     off = blur(fill(skin - gs, (area > 0.5) * (lipzone < 0.05) * (ring < 0.3)), 8.0)
     fade = np.maximum(reach, np.exp(-(cv2.distanceTransform((area < 0.5).astype(np.uint8), cv2.DIST_L2, 5) / 70.0) ** 2))[..., None]
-    up = lambda q: cv2.resize(q, (size, size), interpolation=cv2.INTER_LINEAR).reshape(size, size, -1)    # noqa: E731
-    # detail between the working size and the atlas: from the photo where it is clean
-    crisp = np.clip(full - up(p), -0.10, 0.03) * up(((1 - hole[..., 0]) * (1 - ring) * reach).astype(np.float32))
-    k = up(reach)
-    grain = (g - blur(g, FINE)) * (1 - 0.6 * up(lip))
-    patch = np.clip(up(np.maximum(hole[..., 0], np.maximum(creases, 0.6 * model * (1 - mouth)))), 0, 1) * (blur(g, FINE) - blur(g, 28.0))      # filled places need the slower unevenness as well
-    out = (up(skin) + crisp + grain + patch) * k + (g + up(off * fade)) * (1 - k)
-    return np.exp(np.minimum(out, 0.0)).astype(np.float32)
+    up = lambda q: cv2.resize(q.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)    # noqa: E731
+    # detail between the working size and the atlas: from the photo where it is clean (against the photo itself: against the
+    # corrected p the room light came back in)
+    sharp = up((1 - hole[..., 0]) * (1 - ring) * reach)
+    k, soft = up(reach), 1 - 0.6 * up(lip)
+    # filled places need the slower unevenness as well
+    patch = np.clip(up(np.maximum(hole[..., 0], np.maximum(creases, 0.6 * model * (1 - mouth)))), 0, 1)
+    out = np.empty((size, size, 3), np.float32)
+    for c in range(3):
+        q = up(skin[..., c]) + np.clip(1.5 * (fine(c) - up(asis[..., c])), -0.14, 0.05) * sharp
+        g = np.log(np.maximum(gen[..., c], np.float32(3e-3)))
+        low = blur(g, FINE)
+        q += (g - low) * soft + patch * (low - blur(g, 28.0))
+        out[..., c] = np.exp(np.minimum(q * k + (g + up((off * fade)[..., c])) * (1 - k), 0.0))
+    return out

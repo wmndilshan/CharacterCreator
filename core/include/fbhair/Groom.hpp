@@ -299,8 +299,8 @@ public:
         fol.reserve(roots.size());
         for (auto& r : roots) {
             // uneven over a few millimetres, as follicles are: a clean contour line reads as a wig
-            const float edge = r.scalpDist - 0.0030f * vnoise(r.p * 190.0f);
-            float keep = 0.40f + 0.60f * glm::smoothstep(0.0f, 0.008f, edge);
+            const float edge = r.scalpDist - 0.0055f * vnoise(r.p * 110.0f) - 0.0025f * vnoise(r.p * 420.0f);
+            float keep = 0.30f + 0.70f * glm::smoothstep(-0.001f, 0.012f, edge);
             if (ph()) keep *= photo_.at(r.p).density;
             if (u01(rng) < keep) fol.push_back(r);
         }
@@ -314,7 +314,7 @@ public:
             (void)added;
         }
         // baby hairs: on short cuts (a few cm or less) they read as a line of squiggles along the hairline, so fewer of them
-        int nVellus = std::getenv("FBH_NO_VELLUS") ? 0 : int(float(fol.size()) * 0.02f * vellusShortness()); // (env: diagnostic)
+        int nVellus = std::getenv("FBH_NO_VELLUS") ? 0 : int(float(fol.size()) * (0.02f + 0.03f * glm::smoothstep(0.5f, 1.0f, vellusShortness())) * vellusShortness()); // (env: diagnostic)
         auto vel = H.sampleScalp(nVellus * 3, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, -0.002f, rng, 1.0f, ph());
         std::vector<ScalpPoint> vellus;
         for (auto& v : vel) if (v.scalpDist < 0.006f && (int)vellus.size() < nVellus) vellus.push_back(v);
@@ -769,7 +769,7 @@ public:
             }
             float wmul = 0.75f + 0.5f * hash11(seedKey ^ 0x51u);
             if (it.vel) wmul *= 0.45f;
-            else if (grp[it.src] == 0) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), std::max(edgeShort(), sweptEdge()));   // fine hair at the edge
+            else if (grp[it.src] != 1) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), std::max(std::max(edgeShort(), sweptEdge()), 0.75f));   // fine hair at the edge, tied or loose
             else if (grp[it.src] == 1) wmul *= 0.95f + 0.55f * (1.0f - S.bangsWispy);
             out.strandWidth.push_back(G.fiberWidthMm * 1e-3f * wmul * std::min(widthComp, 2.6f));
             // pigment: per-strand variation, highlights assigned per clump so streaks follow locks
@@ -2559,6 +2559,7 @@ private:
         bool frontRoot = (f.p.z > H.C.z + 0.03f && f.scalpDist < 0.02f);
         bool flyaway = !frontRoot && grp != 1 && hash11(key ^ 0x34u) < S.flyaways * 0.05f;
 
+        const float edgeStray = grp != 1 && L > 0.05f ? 0.0030f * (1.0f - edgeIn(f)) : 0.0f;
         float frizzA = S.frizz * 0.0010f * (0.5f + hash11(key ^ 0x35u)) * (stray ? 2.0f : 1.0f) * (1.0f - 0.85f * edgeW);
         out.resize(n);
         baseT.resize(n);
@@ -2571,6 +2572,9 @@ private:
             float sArc = t * L;
             baseT[k] = t * L;
             glm::vec3 p = P[k];
+            // the first hairs do not leave the skin parallel to each other: combed together after a few centimetres
+            if (edgeStray > 0.0f && k > 0 && sArc < 0.045f)
+                p += vnoise3(glm::vec3(float(key % 1013) * 1.37f, float(key % 389) * 2.11f, sArc * 55.0f)) * (edgeStray * std::sin(kPi * sArc / 0.045f));
             float tt = (t - tieStart) / std::max(0.05f, 1.0f - tieStart);
             float active = (tieStart > 0.0f) ? glm::clamp(tt, 0.0f, 1.0f) : t;
             const float onset = glm::clamp(S.curlOnset, 0.0f, 0.8f);
@@ -2903,7 +2907,7 @@ private:
     }
     void growVellus(const ScalpPoint& f, uint32_t key, std::vector<glm::vec3>& out, std::vector<float>& t) const {
         const float k = vellusShortness();
-        float L = (0.003f + 0.007f * hash11(key ^ 1u)) * (0.4f + 0.6f * k);
+        float L = (0.003f + 0.011f * hash11(key ^ 1u)) * (0.4f + 0.6f * k);
         glm::vec3 fl = flowDir(f.p, f.n, 0);
         glm::vec3 inward = safeNorm(projT(H.C + glm::vec3(0, 0.08f, -0.04f) - f.p, f.n), fl);
         glm::vec3 dir = safeNorm(fl * (0.5f + 0.8f * (1.0f - k)) + inward * 0.6f * k + f.n * 0.25f + vnoise3(f.p * 200.0f) * (0.15f + 0.35f * k));
@@ -2924,7 +2928,7 @@ private:
             }
             out.push_back(p);
             t.push_back(0.0f);
-            dir = safeNorm(dir + vnoise3(p * 400.0f + glm::vec3(float(key % 97))) * (0.1f + 0.25f * k));
+            dir = safeNorm(dir + vnoise3(p * 160.0f + glm::vec3(float(key % 97))) * (0.1f + 0.10f * k));
             p += dir * (L / float(n - 1));
         }
     }
