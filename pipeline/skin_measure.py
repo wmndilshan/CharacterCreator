@@ -15,7 +15,7 @@ from photo_beard import LUM, blur, membrane
 LOW = 9.0                      # texels of the 1024 atlas; ~3 mm
 CENTRE = 0.4985                # the middle of the face in the atlas (skin_generate.CENTRE)
 ASYMMETRY = 0.2                # share of the left-right difference that is taken as skin, not light
-SOCKET = 0.22                                        # log units
+SOCKET = 0.15                                        # log units: darker skin there; the rest of the shade is the hollow's shadow
 
 
 def read_skin(obj):

@@ -162,3 +162,35 @@ def test_folds_become_relief_only_on_bare_skin():
 def test_black_hair_gets_black_pigment_and_brown_stays_brown():
     from hair_analysis import black_hair
     assert black_hair(6.5, 0.0) == 10.5 and black_hair(6.5, 0.8) == 6.5 and black_hair(3.0, 0.1) == 3.0
+
+
+def test_glossy_black_hair_under_dark_brows_is_black():
+    from hair_analysis import black_hair
+    assert black_hair(3.5, 0.0, 5.9, 0.185) == 10.5
+    assert black_hair(3.0, 0.0, 6.2, 0.48) == 3.0          # light in the picture: grey or bleached
+    assert black_hair(3.5, 0.0, 3.0, 0.185) == 3.5         # fair brows
+    assert black_hair(3.5, 0.6, 5.9, 0.185) == 3.5         # warm: brown
+
+
+def test_a_smile_does_not_wrinkle_the_resting_face():
+    assert g.resting_folds(None) == 1.0 and g.resting_folds([0.1] * 15) == 1.0
+    assert g.resting_folds([2.5, 0.3, 0.4, 2.7, 0.4, 0.3, 0.8, -2.9, -0.1, 0.8, 0, 0, 0, 0, 0]) == pytest.approx(0.2)
+
+
+def test_stated_colour(monkeypatch):
+    monkeypatch.setenv("CC_SKIN_TONE", "#D9A884")
+    t = g.stated_colour("CC_SKIN_TONE")
+    assert np.allclose(np.round(g.to_srgb(t) * 255), [0xD9, 0xA8, 0x84])
+    monkeypatch.setenv("CC_SKIN_TONE", "tan")
+    assert g.stated_colour("CC_SKIN_TONE") is None
+
+
+def test_socket_shade_stays_light():
+    """a shadow in the eye socket is not painted into the skin"""
+    n, tone = ball(), np.float32([0.45, 0.24, 0.14])
+    y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
+    im = np.ones((W, W, 3), np.float32) * tone
+    eye = np.maximum(g.ellipse(x, y, 0.392, 0.40, 0.08, 0.06), g.ellipse(x, y, 0.606, 0.40, 0.08, 0.06))
+    im *= np.exp(-0.7 * eye)[..., None]
+    off = g.regional(im, n, np.ones((W, W), np.float32), tone)
+    assert off[int(0.40 * W), int(0.392 * W)].min() > -0.16

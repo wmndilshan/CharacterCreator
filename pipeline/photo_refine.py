@@ -83,15 +83,18 @@ def fit_lids(V_neutral, V_posed, lmk_neutral, lmk_posed, px_posed, px_scale, obs
         base = err[corners].mean()                                                   # whole-eye offset is not the opening
         want = float((lmk_posed[up, 1] + err[up]).mean() - (lmk_posed[lo, 1] + err[lo]).mean())
         rep[side] = {"photo_mm": round(1e3 * want, 2)}
+        posed_open = float(lmk_posed[up, 1].mean() - lmk_posed[lo, 1].mean())
         eye = eyeballs[k]
         for j, (V, L) in enumerate(((V_neutral, lmk_neutral), (V_posed, lmk_posed))):
             have = float(L[up, 1].mean() - L[lo, 1].mean())
             rep[side]["neutral_mm" if j == 0 else "posed_mm"] = round(1e3 * have, 2)
+            # a smile narrows the eyes: the resting lids get the person's own difference from the model, not the squint
+            grow = float(np.clip(have / max(posed_open, 1e-4), 1.0, 1.6)) if j == 0 else 1.0
             if want < 0.0035:                                                         # shut or nearly: not a resting opening
                 continue
             c = V[eye].mean(0)
             for ids in (up, lo):
-                dy = np.clip((lmk_posed[ids, 1] + err[ids] - base).mean() - L[ids, 1].mean(), -LID_CAP_M, LID_CAP_M)
+                dy = np.clip((err[ids] - base).mean() * grow, -LID_CAP_M, LID_CAP_M)
                 m = L[ids].mean(0)
                 d = V[skin_ids] - m
                 w = np.exp(-(d[:, 0] / (1.9 * LID_SIGMA_M)) ** 2 / 2 - (d[:, 1] / LID_SIGMA_M) ** 2 / 2) * (d[:, 2] > -0.02)

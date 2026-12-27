@@ -159,6 +159,23 @@ def person_tone(lin, plain, face):
     return t * y / float(t @ LUM)
 
 
+def stated_colour(name):
+    """a colour the person's own sheet states (#RRGGBB in the environment variable), linear; None without one"""
+    v = os.environ.get(name, "").strip().lstrip("#")
+    if len(v) != 6 or any(c not in "0123456789abcdefABCDEF" for c in v):
+        return None
+    return to_linear(np.float32([int(v[k:k + 2], 16) for k in (0, 2, 4)]) / 255.0).astype(np.float32)
+
+
+def resting_folds(psi):
+    """share of the photo's creases that a resting face keeps: a smile folds the lids, cheeks and mouth corners, and the rig
+    makes those folds again when the character smiles. psi: the fitted expression in standard deviations"""
+    if psi is None or not len(psi):
+        return 1.0
+    r = float(np.sqrt(np.mean(np.square(np.asarray(psi, np.float64)[:10]))))
+    return float(np.clip(1.0 - (r - 0.4) / 0.8, 0.2, 1.0))
+
+
 def redness(lin, plain, tone, cx, cy, rx, ry):
     """how much redder than the person's tone a region is (blood units)"""
     y, x = (np.mgrid[0:W, 0:W].astype(np.float32) + 0.5) / W
@@ -297,7 +314,7 @@ def write(path, lin):
     cv2.imwrite(str(path), img)
 
 
-def build(out_dir, fresh=False, log=print):
+def build(out_dir, fresh=False, log=print, psi=None):
     """replace skin.png by the generated skin; returns the entries for character_meta.json. fresh: skin.png was just projected
     (a new photo build), otherwise an existing skin_photo.png is the photograph"""
     d = Path(out_dir)
@@ -318,17 +335,21 @@ def build(out_dir, fresh=False, log=print):
     seen = (cv2.resize(prov, (W, W), interpolation=cv2.INTER_AREA)[..., 2] > 215).astype(np.float32) if prov is not None else np.ones((W, W), np.float32)
     plain = open_ * (1 - brow) * seen
     face = np.maximum(donors, 0) * (y < 0.60)
-    tone = person_tone(lin, plain, face)
-    ck = [redness(lin, plain, tone, CENTRE + q * 0.135, 0.480, 0.055, 0.045) for q in (-1, 1)]
+    seen_tone = person_tone(lin, plain, face)
+    ck = [redness(lin, plain, seen_tone, CENTRE + q * 0.135, 0.480, 0.055, 0.045) for q in (-1, 1)]
     ck = [q for q in ck if q is not None]
-    nz = redness(lin, plain, tone, CENTRE, 0.440, 0.035, 0.030)
+    nz = redness(lin, plain, seen_tone, CENTRE, 0.440, 0.035, 0.030)
     cheek = float(np.clip(0.045 + 0.5 * (np.mean(ck) if ck else 0.09), 0.03, 0.17))
     nose = float(np.clip(0.060 + 0.5 * (nz if nz is not None else 0.12), 0.05, 0.20))
     # the lip that shows below any moustache; only its hue and depth relative to the skin, inside what lips look like
     ring = (lips > 0) & (opening(W) < 0.5) & (y > MOUTH[1] + 0.6 * MOUTH[3]) & (seen > 0.5)
-    own = np.log(np.maximum(np.median(lin[ring], 0), 2e-3) / tone) if ring.sum() > 50 else np.float32([-0.25, -0.62, -0.45])
+    own = np.log(np.maximum(np.median(lin[ring], 0), 2e-3) / seen_tone) if ring.sum() > 50 else np.float32([-0.25, -0.62, -0.45])
+    stated = stated_colour("CC_SKIN_TONE")                             # a character sheet may state the colour itself
+    tone = seen_tone if stated is None else stated
     typical = np.float32([-0.22, -0.62, -0.45])
     lip = tone * np.exp(0.5 * typical + 0.5 * np.clip(own, typical - 0.30, typical + 0.25))
+    if stated_colour("CC_LIP_TONE") is not None:                       # a palette names the lit colour of the lip, gloss included
+        lip = np.sqrt(lip * stated_colour("CC_LIP_TONE"))
     # skin up to the lid edge and between the hair: what the slow colours and the folds are measured on
     eye = np.zeros((W, W), np.float32)
     for cx, cy in EYES:
@@ -338,9 +359,10 @@ def build(out_dir, fresh=False, log=print):
             * (y < 0.80) * (y > 0.10) * (np.abs(x - CENTRE) < 0.30)).astype(np.float32)
     bare = cv2.erode(bare, np.ones((5, 5), np.uint8))
     mesh = read_skin(d / "head.obj")
-    off = regional(lin, uv_normals(mesh, W), bare, tone)
+    off = regional(lin, uv_normals(mesh, W), bare, seen_tone)
     skin = generate(tone, lip, cheek, nose, regional=off)
-    h = folds(lin, bare)
+    rest = resting_folds(psi)
+    h = folds(lin, bare) * rest
     texel = mesh_texel_size_mm(mesh[0], mesh[2], mesh[1], mesh[3], (W, W))
     normal = np.rint((relief_normal(h, texel, FOLD_MM) * 0.5 + 0.5) * 255).astype(np.uint8)
     cv2.imwrite(str(d / "skin_folds.png"), normal[..., ::-1])
@@ -354,7 +376,7 @@ def build(out_dir, fresh=False, log=print):
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
                 "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
-                "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
+                "tone_stated": stated is not None, "fold_share": round(rest, 3), "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
                 "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
     if min(rep.values()) > 0.4:                                       # both brows were followed
         cv2.imwrite(str(d / "brow_map.png"), np.clip(bmap[..., [2, 1, 0, 3]] * 255, 0, 255).round().astype(np.uint8))
@@ -375,10 +397,11 @@ def register(out_dir):
     if (meta.get("facial_hair") or {}).get("detected") and ((d / "skin_shaven.png").exists() or meta.get("skin_shaven_png")):
         import photo_beard                                            # the coverage of the beard comes from the photograph
         photo_beard.build(d)
-    meta.update(build(d, fresh=True))
+    meta.update(build(d, fresh=True, psi=meta.get("expression_psi")))
     if "hair_eumelanin" in meta:
         from hair_analysis import black_hair
-        meta["hair_eumelanin"] = black_hair(meta["hair_eumelanin"], meta.get("hair_pheomelanin", 0.4))
+        meta["hair_eumelanin"] = black_hair(meta["hair_eumelanin"], meta.get("hair_pheomelanin", 0.4), meta.get("brow_eumelanin"),
+                                            ((meta.get("hair_photo") or {}).get("front") or {}).get("hair_lum"))
     meta.pop("skin_shaven_png", None)                                 # no beard is in this skin
     p.write_text(json.dumps(meta, indent=1))
     return meta

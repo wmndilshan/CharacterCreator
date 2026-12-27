@@ -76,6 +76,9 @@ head gets:
 Marks under a beard, a brow or on the lids are not found, and light scars are not copied. Files: `skin.png`, `skin_base.png`
 (without marks), `skin_photo.png` (the projected photograph). In the Skin tab, "Photo Marks" sets the strength of the marks and
 "Use the photograph as skin" goes back to the projection; the command is `skin.look {photo_marks, photo_skin}`.
+A character sheet that states its colours can set them: `CC_SKIN_TONE=#RRGGBB` and `CC_LIP_TONE=#RRGGBB`. The colours of the photos are
+used without them. The creases of a smiling photo are mostly left out of the relief, since the resting face does not have them.
+
 `CC_SKIN_SOURCE=photo` builds with the projection as before. An older build gets the generated skin with
 `python pipeline/skin_generate.py <build folder>` (about 0.7 GB, 10 s).
 

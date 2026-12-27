@@ -1189,6 +1189,11 @@ def build_side_targets(side_views_data, F, side_names=None) -> list:
             print(f"side view {k}: both eyes visible (three-quarter view), not used as a profile", file=sys.stderr)
             continue
         face = np.isin(sparse, pp.FACE)
+        import profile_observations as pobs
+        if (sparse == pp.NOSE).sum() < pobs.NOSE_MIN_AREA * face.sum():
+            # the parse lost the front of the face: its edge runs across the cheek and would bend the head to that line
+            print(f"side view {k}: no nose in the face parse, not used as a profile", file=sys.stderr)
+            continue
         facing = "right" if spts["pronasale"][0] > spts.get("tragus", (spts["nasion"][0] - 1, 0))[0] else "left"
         dirn = 1 if facing == "right" else -1
         fr = pp._rows_front(face, dirn)
@@ -2478,6 +2483,9 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
 
     rig = json.load(open(NEUTRAL_RIG))
     rig["photo_flame_expression"] = photo_flame_rig_entry(V_neutral_5023, V_posed_5023, op, bs)
+    if lids_report and all(v["photo_mm"] >= 3.5 for v in lids_report.values()):
+        # the fitted expression has the photo's eyelid opening already; the blink estimate on top would close the eyes further
+        rig["photo_flame_expression"].update(blink=0.0, blink_left=0.0, blink_right=0.0)
     uvs, tris_v, tris_vt = parse_skin_triangles(NEUTRAL_OBJ)
     if eye_render and not (al_views or landmarks_json or left_path or right_path):
         from photo_orbit import socket_field, socket_shifts
@@ -2587,7 +2595,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         shaved = photo_beard.build(out_dir)
     if skin_report["mode"] == "full" and skin_generate.MODE == "generated":
         try:                                                           # the projected photo is measured, the skin is generated
-            made = skin_generate.build(out_dir, fresh=True)
+            made = skin_generate.build(out_dir, fresh=True, psi=psi)
             made.pop("skin_png")
             shaved = made
         except (cv2.error, OSError, ValueError, KeyError) as e:
@@ -2634,7 +2642,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                            and not (around and (hair_photo.get("measured") or {}).get("clipped_share", 1.0) < 0.3))
         if colour is not None:
             hair_eu, hair_pheo = melanin_from_colour(hair_analysis.fibre_colour(colour))
-            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo)
+            hair_eu = hair_analysis.black_hair(hair_eu, hair_pheo, brow_eu, (hair_photo.get("front") or {}).get("hair_lum"))
             hair_colour_measured = True
             if hair_measured is not None and around:             # seen from all sides: the colour as a map over the head
                 gain = np.asarray(skin_report["cast_gain"]) * np.clip(0.30 / max(lum, 1e-3), 1.0, 2.0)
