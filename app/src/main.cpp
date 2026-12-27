@@ -2564,7 +2564,9 @@ int main(int argc, char** argv) {
         const bool isGirl = (sub->identity == "girl");
         const bool isER3 = (sub->id.find("_er3") != std::string::npos || sub->headPath.find("_er3") != std::string::npos);
         // Subject-calibrated natural 3D eyebrow pigments & natural eyes
-        if (isGirl) {
+        if (photoSkinActive(meshData)) {
+            // a photo head brings its own brow colour and iris (photo_adopt.inl); this runs again after it is loaded
+        } else if (isGirl) {
             gResearch.browParams.eumelanin = 4.8f;
             gResearch.browParams.pheomelanin = 1.10f;
             gResearch.browParams.messiness = 0.28f;

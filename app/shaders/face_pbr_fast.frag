@@ -444,13 +444,14 @@ void main() {
     } else if (uMaterialId == 3) {
         // High-speed physical teeth enamel in q0 + High Tiers!
         float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
-        vec3 colCerv = vec3(0.86, 0.81, 0.76);
-        vec3 colBody = vec3(0.94, 0.94, 0.98);
-        vec3 colInc = vec3(0.89, 0.92, 1.00);
+        vec3 colCerv = vec3(1.08, 1.10, 1.18);
+        vec3 colBody = vec3(1.18, 1.27, 1.50);
+        vec3 colInc = vec3(1.10, 1.22, 1.50);
         vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
         albedo *= enamelGrad * clamp(uLipSurface.w, 0.5, 1.6) * uTeethTint * mix(vec3(1.0), uPlaque.rgb, uPlaque.w * (1.0 - smoothstep(0.10, 0.30 + 0.45 * uPlaque.w, sFrac)));
-        float cornerAO = mix(0.54, 1.0, smoothstep(0.028, 0.011, abs(vRelC.x)));
-        float upperLipShadow = mix(0.68, 1.0, smoothstep(-0.042, -0.052, vRelC.y));
+        float cornerAO = mix(0.70, 1.0, smoothstep(0.028, 0.011, abs(vRelC.x)));
+        albedo *= 1.25;
+        float upperLipShadow = mix(0.85, 1.0, smoothstep(-0.042, -0.052, vRelC.y));
         ao *= cornerAO * upperLipShadow * mix(0.78, 1.0, smoothstep(0.0, 0.26, sFrac));
         roughness = 0.155;
         specScale = 1.20 * clamp(uRegionCtrl.w, 0.2, 2.0);

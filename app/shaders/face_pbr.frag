@@ -567,16 +567,17 @@ void main() {
             float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
             if (uDentalMode >= 1) {
                 // Cervical ivory warmth -> pearl body -> delicate opalescent incisal translucency
-                // ivory enamel; the material's own colour is warm already, a yellow here as well makes the teeth look stained
-                vec3 colCerv = vec3(0.90, 0.84, 0.78);
-                vec3 colBody = vec3(0.98, 0.98, 1.02);
-                vec3 colInc  = vec3(0.93, 0.96, 1.04);
+                // the material's own colour is dentine yellow; enamel over it scatters blue-white, and a yellow here as well looks stained
+                vec3 colCerv = vec3(1.08, 1.10, 1.18);
+                vec3 colBody = vec3(1.18, 1.27, 1.50);
+                vec3 colInc  = vec3(1.10, 1.22, 1.50);
                 vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
                 // Delicate cervical embrasure & upper-lip shadow (without dark fake black bar stripes!)
-                float cervicalShadow = mix(0.76, 1.0, smoothstep(0.0, 0.28, sFrac));
+                float cervicalShadow = mix(0.85, 1.0, smoothstep(0.0, 0.28, sFrac));
                 float upperLipShadow = mix(0.90, 1.0, smoothstep(-0.035, -0.042, vWorldPos.y));
                 albedo *= enamelGrad * (uStudioHD != 0 ? clamp(uLipSurface.w, 0.5, 1.6) * uTeethTint * mix(vec3(1.0), uPlaque.rgb, uPlaque.w * (1.0 - smoothstep(0.10, 0.30 + 0.45 * uPlaque.w, sFrac))) : vec3(1.0));
-                ao *= mix(0.35, 1.0, smoothstep(-0.012, 0.026, vWorldPos.z)) * mix(0.45, 1.0, cornerAO) * cervicalShadow * upperLipShadow;
+                ao *= mix(0.35, 1.0, smoothstep(-0.012, 0.026, vWorldPos.z)) * mix(0.60, 1.0, cornerAO) * cervicalShadow * upperLipShadow;
+                albedo *= 1.25;                  // light that entered a tooth leaves it again next to where it came in
                 roughness = 0.155;
                 specScale = 1.22 * (uStudioHD != 0 ? clamp(uRegionCtrl.w, 0.2, 2.0) : 1.0);
                 wrapSSS = 0.24 * sssMul;
@@ -799,7 +800,7 @@ void main() {
     if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
     // enamel lets light through and the wet mouth passes it on: the shadow of the upper lip on the teeth is never deep
-    if (isPbrFamily && uMaterialId == 3) keyVis = mix(0.55, 1.0, keyVis);
+    if (isPbrFamily && uMaterialId == 3) keyVis = mix(0.80, 1.0, keyVis);
     gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
     gSkinCurvMm = skinCurvMm;
     gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
