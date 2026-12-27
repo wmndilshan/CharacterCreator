@@ -692,7 +692,7 @@
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
                              "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video",
-                             "body.ik", "body.grab", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
+                             "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
                              "skin.layer", "skin.look", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
@@ -1704,7 +1704,12 @@
                             const std::string c = v.value("chain", std::string());
                             if (!kChains.count(c) || !v.contains("target") || v["target"].size() != 3) { bad("INVALID_PARAMS", "body.ik needs chain (left_arm|right_arm|left_leg|right_leg) and target [x,y,z] (world m)"); return; }
                             const glm::vec3 t(v["target"][0].get<float>(), v["target"][1].get<float>(), v["target"][2].get<float>());
+                            const bool was = b.ikAvoidBody;
+                            b.ikAvoidBody = v.value("avoid_body", was);
                             res["error_m"] = b.solveIK(kChains.at(c), t, 8);
+                            b.ikAvoidBody = was;
+                        } else if (op == "body.untangle") {
+                            res["moved_cm"] = b.untangleLimbs() * 100.0f;
                         } else if (op == "accessory.wear") {
                             const std::string n = apply19::lc(v.value("name", std::string()));
                             bool found = false;

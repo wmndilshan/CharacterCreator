@@ -191,6 +191,7 @@ struct BodyLights {
     float ambient = 0.3f;
 };
 
+struct BodySolid;
 class BodySystem {
 public:
     BodySystem();
@@ -372,8 +373,11 @@ public:
 
     // ---- rigging (Phase 16) ----
     // Analytic two-bone IK. chain: 0 L arm (16-18-20), 1 R arm (17-19-21), 2 L leg (1-4-7), 3 R leg (2-5-8).
-    // Keeps the current bend plane, clamps to joint limits, iterates; returns the end-effector error (m) after solving.
+    // The elbow / knee takes the direction a person would give it, inside its limits and outside the body (ikAvoidBody);
+    // returns the distance (m) between the end effector and the target after solving.
     float solveIK(int chain, const glm::vec3& targetWorld, int iterations = 4);
+    bool ikAvoidBody = true;
+    float untangleLimbs();                      // hands and feet stay where they can, limbs leave the body; returns the largest move (m)
     // The handles of the body picker. Hands and feet reach (two-bone IK), the hips carry the body while pinned limbs keep
     // their place (feet planted = a crouch or a weight shift), the chest leans the spine, the head turns and nods.
     enum Handle { kHandL = 0, kHandR, kFootL, kFootR, kHips, kChest, kHead, kHandleCount };
@@ -518,6 +522,9 @@ private:
     std::vector<glm::vec3> carryMove_, carryLag_;
     void uploadGarment(BodyGarment& g, const std::vector<glm::vec3>& P);
     void bindToSkin(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body) const;   // Phase 20
+    int limbSolids(int chain, BodySolid* out) const;
+    float limbOverlap(int chain, glm::vec3* way = nullptr) const;
+    void relaxBound(const BodyGarment& g, std::vector<glm::vec3>& P) const;
     void bindGarment(BodyGarment& g, const std::vector<float>& fit, const std::vector<float>& body,
                      const std::vector<float>* segFit = nullptr, const std::vector<float>* segBody = nullptr) const;
     static void deleteGarmentGL(BodyGarment& g);
