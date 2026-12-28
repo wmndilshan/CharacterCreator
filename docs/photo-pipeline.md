@@ -118,6 +118,8 @@ moustache or chin beard, or `--gender male`, then gives the short style, otherwi
 Hair that is tied shows a parting when the photos do: `photo_hair.parting` finds where the combing direction over the forehead
 turns from one side to the other (none found: combed straight back). Thin locks that slipped out of the tie are a manual setting
 (Hair > Hairline, fringe & cut > Loose strands by the face, agent `hair.set_groom`).
+Hair beside a parting stands up from its roots before it falls over, so the outline of the head has no step there. Loose locks are
+led past the ear, because hair that touches the ear is cut off (`Groomer::growFaceStrand`).
 
 Hair brushed to a bun or ponytail lies in flat locks (`Groomer::combLock`). A lock is what runs together on the way to the tie, not
 what shares a root, because hair from the front lies over hair rooted behind it. The lock size setting makes them wider or finer,

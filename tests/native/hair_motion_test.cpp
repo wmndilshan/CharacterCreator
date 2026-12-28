@@ -64,6 +64,24 @@ int main(int argc, char** argv) {
             const double between = std::sqrt(std::max(0.0, mq / n - m / n * (m / n))), within = std::sqrt(in / n);
             CHECK(finite, "(no broken point)");
             CHECK(n > 200 && between > 6.0 && within < 1.2 * between, "(shade differs by %.1f from spot to spot, %.1f inside a spot, %.0f spots)", between, within, n);
+            // locks that slipped out of the tie hang beside the face in smooth bends, on both sides, and are not cut off at the ear
+            StyleSpec slipped = sp;
+            slipped.faceStrands = 0.5f; slipped.faceStrandsCm = 16.0f;
+            GroomSettings full;                                       // (8000 strands leave too few of them to judge)
+            const Groom lg = generateGroom(H, slipped, full);
+            size_t left = 0, right = 0, bends = 0, corners = 0;
+            for (size_t s = 0; s < lg.strandFirst.size(); ++s) {
+                const vec3* p = &lg.pos[lg.strandFirst[s]];
+                const uint32_t c = lg.strandCount[s];
+                if (lg.strandVellus[s] || c < 4 || p[0].z < H.C.z + 0.008f || p[c - 1].z < H.C.z - 0.03f || p[c - 1].y > H.C.y - 0.06f) continue;
+                ++(p[0].x > H.C.x ? left : right);
+                for (uint32_t k = 1; k + 1 < c; ++k) {
+                    ++bends;
+                    corners += glm::dot(glm::normalize(p[k] - p[k - 1]), glm::normalize(p[k + 1] - p[k])) < 0.94f;   // 20 degrees
+                }
+            }
+            CHECK(left >= 5 && right >= 5, "(%zu and %zu loose hairs reach below the cheek)", left, right);
+            CHECK(corners * 50 < bends, "(%zu corners in %zu bends)", corners, bends);
             StyleSpec dark = sp, fair = sp, loose = sp;
             dark.eumelanin = 9.0f; fair.eumelanin = 1.0f; loose.eumelanin = 9.0f; loose.ties.clear();
             CHECK(Groomer::combGloss(dark) > 1.4f && Groomer::combGloss(fair) == 1.0f && Groomer::combGloss(loose) == 1.0f, "(only dark tied hair is glossier)");
