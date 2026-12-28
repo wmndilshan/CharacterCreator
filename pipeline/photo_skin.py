@@ -371,7 +371,7 @@ def bake(atlas, views, ear=None, ears_fitted=False, log=print):
     Ws = [sum(x ** power[b] for x in W) + 1e-12 for b in range(4)]
 
     def soft(b, i):
-        return blur(atlas.image(W[i] ** power[b] / Ws[b]), rad[b]) * (atlas.image(layers[i]["w"]) > 1e-3)
+        return blur(atlas.image(W[i] ** power[b] / Ws[b]), rad[b]) * np.clip(atlas.image(layers[i]["w"]) / 0.06, 0, 1)      # a hard end here drew an oval round the eyes
     den = [np.maximum(sum(soft(b, i) for i in range(len(layers))), 1e-4) for b in range(4)]
     fine = None
     for i, la in enumerate(layers):

@@ -729,11 +729,15 @@ void main() {
                 // three times as large it is also the open pores one sees in a face, 0.3-0.5 mm wide and a good millimetre apart
                 vec4 wide = vec4(0.0, 0.0, 0.0, 1.0);
                 float reliefLen = 1.0;
+                // a head with a relief of its own for every area of the face (skin_regions.py) says in alpha how much of the
+                // tiled pores each area keeps, and needs no enlarged ones: those put one crackle over the whole face
+                float ownRelief = uHasHeadNormal == 1 && uFaceDetailParams.z < 0.5 ? texture(uHeadNormalTex, vTexCoord).a : 1.0;
+                float wideOn = smoothstep(0.92, 0.98, ownRelief);
                 if (uStudioHD != 0) {
                     vec3 w = pow(abs(vRestN) + 1e-4, vec3(6.0));
                     w /= w.x + w.y + w.z;
                     vec3 q = vRest.xyz * (uSkinDetail.y / 0.369);      // the texture layout spans 369 mm of face
-                    wide = skinRelief(q * 0.31 + 0.37, w);
+                    wide = mix(vec4(0.0, 0.0, 0.0, 1.0), skinRelief(q * 0.31 + 0.37, w), wideOn);
                     mapSample = skinRelief(q, w);
                     reliefLen = gReliefLen;
                     mapN = mapSample.xyz + 1.25 * wide.xyz;
@@ -751,6 +755,7 @@ void main() {
                     regionScale *= 0.75 + 0.75 * max(noseMask, 1.0 - smoothstep(0.35, 1.2, length(ck)));
                 }
                 regionScale *= mix(1.0, 0.85, earMask);
+                regionScale *= mix(ownRelief / 0.9, 1.0, wideOn);
                 N = (uStudioHD != 0) ? tiltByRestSlope(N, mapN * (pEff * regionScale)) : perturbNormalFromPoreMap(N, vWorldPos, poreUV, mapN, pEff * regionScale);
                 if (uStudioHD != 0) {
                     ao *= mix(0.45, 1.0, mapSample.a);

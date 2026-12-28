@@ -85,6 +85,8 @@ The generated skin, and what is measured for it:
 | Pigment, pores, lip creases | generated, 2048 px, the same detail everywhere |
 | Slow colour changes (dark round the eyes, golden forehead) | `skin_measure.regional`: the photo's light is estimated from the head's shape and divided out, then low-passed (3 mm) so that no feature or hair survives |
 | Creases and bags | `skin_measure.folds`: lines darker than both sides become relief (`skin_folds.png`, the skin's `map_Bump`), lit by the renderer |
+| Areas of the face | `skin_regions.py`: forehead lines, round nose pores, drawn-out cheek pores, lid crepe and veins, orange peel on the chin. Relief is baked into `skin_folds.png` (2048, RGBA), as strong as the photos show it in each area compared with the rest of the face, plus the photo's own fine structure. Alpha tells `face_pbr.frag` how much of its finest tiled pores an area keeps; a normal map without alpha keeps the old single pattern |
+| Eyes and glitter | `skin_clean.py`: lashes, liner and their smears are cut out round the eyes and filled from the skin beside them; below the lower lashes the photo stays. A patch where pores glitter in the lamp counts no more than the rest of the face |
 | Moles, pimples, freckles, spots | found one by one on skin a photo really saw, copied as an offset. Creases, hairs and shade are not round and stay out |
 | Beard | not in the skin; `beard_coverage.png` grows strands, stubble too |
 | Brows | not in the skin; `brow_map.png` (r coverage, g/b direction as cos and sin of twice the angle, a confidence) places and combs strands |
