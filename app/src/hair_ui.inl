@@ -1047,6 +1047,10 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
             hair20::pSlider("fringe", "Fringe length", &sp.bangsLengthCm, 0.0f, 22.0f, 0.0f, "%.1f cm", ctx.fontMono); commitIf(true);
             hair20::pSlider("fringe", "Fringe width", &sp.bangsWidth, 0.2f, 1.0f, 0.6f, "%.2f", ctx.fontMono); commitIf(true);
             hair20::pSlider("fringe", "Fringe see-through", &sp.bangsWispy, 0.0f, 1.0f, 0.4f, "%.2f", ctx.fontMono); commitIf(true);
+            if (!sp.ties.empty()) {
+                hair20::pSlider("flyaway", "Loose strands by the face", &sp.faceStrands, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(true);
+                hair20::pSlider("side", "Loose strand length", &sp.faceStrandsCm, 3.0f, 35.0f, 16.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+            }
             bool cut = sp.cutEnabled;
             if (ImGui::Checkbox("Blunt cut line", &cut)) { sp.cutEnabled = cut; regen = true; anyCommit = true; }
             if (sp.cutEnabled) {

@@ -63,6 +63,8 @@ struct StyleSpec {
     float bangsLengthCm = 0.0f;    // 0 = no bangs
     float bangsWidth = 0.6f;       // fraction of the forehead covered (0..1)
     float bangsWispy = 0.4f;       // see-through fringe (0 heavy .. 1 wispy)
+    float faceStrands = 0.0f;      // hair that slipped out of a tie: 0 none .. 1 many thin locks at the temples and the nape
+    float faceStrandsCm = 16.0f;   // and how long the ones beside the face are
     float bangsSweep = 0.0f;       // side-swept fringe: +1 sweeps to the character's left (+x), -1 to the right, 0 follows the part
 
     // Direction
@@ -156,7 +158,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TieRegion, {{TieRegion::All, "all"}, {TieRegion::To
 
 #define FBH_STYLE_FIELDS(X) X(name) X(density) X(hairlineOffsetMm) X(napeOffsetMm) X(lengthTopCm) X(lengthSideCm) \
     X(lengthBackCm) X(lengthJitter) X(cutEnabled) X(cutHeightCm) X(cutFrontDropCm) X(layering) X(bangsLengthCm) \
-    X(bangsWidth) X(bangsWispy) X(bangsSweep) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
+    X(bangsWidth) X(bangsWispy) X(bangsSweep) X(faceStrands) X(faceStrandsCm) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
     X(taper) X(taperHeightDeg) X(sideVolume) X(crownVolume) X(shortCurlDamping) \
     X(curlPattern) X(curlRadiusScale) X(curlIrregularity) X(curlOnset) X(clumping) X(clumpSizeMm) X(frizz) X(flyaways) \
     X(eumelanin) X(pheomelanin) X(pigmentVariation) X(highlightFraction) X(highlightEumelanin) \

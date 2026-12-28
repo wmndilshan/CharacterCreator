@@ -115,6 +115,10 @@ loose, in one photo only it is a tail. If no hair shows below the ears, short an
 moustache or chin beard, or `--gender male`, then gives the short style, otherwise the tied one. That guess is marked
 `"certain": false` in `hair_photo.init.evidence`. Set the style by hand if it is wrong.
 
+Hair that is tied shows a parting when the photos do: `photo_hair.parting` finds where the combing direction over the forehead
+turns from one side to the other (none found: combed straight back). Thin locks that slipped out of the tie are a manual setting
+(Hair > Hairline, fringe & cut > Loose strands by the face, agent `hair.set_groom`).
+
 With side and back photos a ponytail is measured, not guessed (`photo_hair.find_ponytail`): when the strands on the back and the
 sides of the head all point to one place, and both ears are free, the hair is tied there. It is then measured again as pulled hair
 and gets a tail as long as the photos show, 10 cm longer when the picture cuts it off. The limits were set on seven medium- and

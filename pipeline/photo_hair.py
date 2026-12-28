@@ -599,6 +599,10 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print, tail=None):
     elif tail:
         fields.update({**tail[2], **fields, "ties": [tail[0]], "tuckBehindEars": True, "lengthTopCm": 40.0, "lengthSideCm": 40.0, "lengthBackCm": 40.0, "cutEnabled": False})
         rep["ponytail"] = {**tail[0], "agreement": tail[1]}
+    if fields.get("ties") and "part" not in fields:                 # gathered hair shows its parting at the front, and clearly or not at all
+        part = parting(flow[..., 0], head.el[::FINE], head.az[::FINE], (34, 56), 0.76, 0.30)
+        fields.update(part=part[0] if part else "none", partOffset=part[1] if part else 0.0)
+        rep["part"] = [fields["part"], fields["partOffset"]]
     s = FINE
     ch = np.stack([sd[::s, ::s] / 0.5e-3 + 128, 255 * hw[::s, ::s], h[::s, ::s] / 0.4e-3, 255 * hc[::s, ::s], 128 + 32 * np.log2(np.maximum(ratio[::s, ::s], 1e-2)),
                    128 + 127 * flow[..., 0], 128 + 127 * flow[..., 1], 255 * dens[::s, ::s]])
@@ -747,6 +751,17 @@ def _chin_y(head):
     return float(V[m, 1].min()) if m.any() else float(C[1] - 0.125)
 
 
+def parting(east, el, az, rows=(44, 72), wide=0.6, least=0.12):
+    """where the combing direction turns from one side to the other over the forehead: ("center" | "side", offset), or None.
+    east: sideways part of the direction (rows el, columns az); wide: half width of those rows, of the skull's"""
+    e = smooth(east, 1.0)[(el > rows[0]) & (el < rows[1])].mean(0)
+    for j in np.nonzero((e[:-1] < -0.12) & (e[1:] >= -0.12))[0]:
+        if abs(az[j]) < 60 and e[j + 1: j + 5].max() > least and e[max(j - 4, 0): j + 1].min() < -least:
+            x = float(np.sin(np.radians(az[j] + STEP / 2)) * wide)
+            return "center" if abs(x) < 0.12 else "side", round(float(np.clip(x / 0.75, -0.8, 0.8)), 2)
+    return None
+
+
 def _hem(head, c, seen, flow, fields, init, rep, views, obs):
     """where loose hair ends: density 0 on the neck the side and back photos see bare, and lengths that reach down to there.
     Hair longer than the neck is cut at the lowest height the photos show"""
@@ -780,14 +795,10 @@ def _hem(head, c, seen, flow, fields, init, rep, views, obs):
         fields.update(lengthSideCm=round(float(np.clip(max(100 * low + 5, 8), 8, 70)), 1), lengthBackCm=round(float(np.clip(max(100 * low + 6, 8), 8, 70)), 1),
                       lengthTopCm=round(float(np.clip(over, 10, 75)), 1), cutEnabled=not rep["hem_cut_by_photo"], cutFrontDropCm=0.0,
                       cutHeightCm=round(float(np.clip(100 * (head.C[1] - low - _chin_y(head)) - 0.3, -60, 10)), 1))
-    # a parting is where the combing direction turns from one side to the other over the forehead
-    e = smooth(flow[..., 0], 1.0)[(head.el2[::FINE, 0] > 44) & (head.el2[::FINE, 0] < 72)].mean(0)
-    a_ = head.az[::FINE]
-    i = [j for j in np.nonzero((e[:-1] < -0.12) & (e[1:] >= -0.12))[0] if abs(a_[j]) < 60 and e[j + 1: j + 5].max() > 0.12]
-    if i:
-        x = float(np.sin(np.radians(a_[i[0]] + STEP / 2)) * 0.6)                    # of the half width of the skull
-        fields.update(part="center" if abs(x) < 0.12 else "side", partOffset=round(x / 0.75, 2))
-        rep["part"] = [fields["part"], fields["partOffset"]]
+    part = parting(flow[..., 0], head.el[::FINE], head.az[::FINE])
+    if part:
+        fields.update(part=part[0], partOffset=part[1])
+        rep["part"] = list(part)
     vis = [float(np.isin(o["L"], EARS).sum()) / o["m_px"] ** 2 for v, o in zip(views, obs) if v.get("around") and v["name"] != "back"]
     if vis:                                                                        # an ear seen whole measures ~14 cm^2
         fields["tuckBehindEars"] = bool(np.median(vis) > 0.0009)

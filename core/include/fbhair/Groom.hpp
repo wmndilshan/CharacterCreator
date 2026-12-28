@@ -302,7 +302,23 @@ public:
             const float edge = r.scalpDist - 0.0055f * vnoise(r.p * 110.0f) - 0.0025f * vnoise(r.p * 420.0f);
             float keep = 0.30f + 0.70f * glm::smoothstep(-0.001f, 0.012f, edge);
             if (ph()) keep *= photo_.at(r.p).density;
+            if (hasPartLine(S)) {   // no root on the parting itself
+                const float w = glm::smoothstep(H.C.z + 0.002f, H.C.z + 0.020f, r.p.z) * glm::smoothstep(H.C.y + 0.02f, H.C.y + 0.05f, r.p.y);
+                keep *= 1.0f - 0.95f * w * (1.0f - glm::smoothstep(0.0003f, 0.0014f, std::abs(r.p.x - partX() - partWobble(r.p.z))));
+            }
             if (u01(rng) < keep) fol.push_back(r);
+        }
+        // a lock that slipped out of a tie is a few dozen hairs; the thinning to the point budget below leaves one in five
+        for (size_t i = 0, n = S.faceStrands > 0.01f && !S.ties.empty() ? fol.size() : 0; i < n; ++i) {
+            const ScalpPoint f = fol[i];
+            int c = 0, c2 = 0;
+            if (!isFaceStrand(f, &c)) continue;
+            for (int k = 0; k < 5; ++k) {
+                ScalpPoint q = f;
+                const glm::vec3 d(u01(rng) - 0.5f, u01(rng) - 0.5f, u01(rng) - 0.5f);
+                q.p += projT(d, f.n) * 0.0016f;
+                if (isFaceStrand(q, &c2) && c2 == c) fol.push_back(q);
+            }
         }
         // a fringe is cut from a small, dense section: scale extra follicles inversely with bangsWispy so wispy/pixie fringes stay airy!
         if (S.bangsLengthCm > 0.1f) {
@@ -769,6 +785,7 @@ public:
             }
             float wmul = 0.75f + 0.5f * hash11(seedKey ^ 0x51u);
             if (it.vel) wmul *= 0.45f;
+            else if (isFaceStrand(fol[it.src])) wmul *= 1.25f;
             else if (grp[it.src] != 1) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), std::max(std::max(edgeShort(), sweptEdge()), 0.75f));   // fine hair at the edge, tied or loose
             else if (grp[it.src] == 1) wmul *= 0.95f + 0.55f * (1.0f - S.bangsWispy);
             out.strandWidth.push_back(G.fiberWidthMm * 1e-3f * wmul * std::min(widthComp, 2.6f));
@@ -779,7 +796,8 @@ public:
             // highlights are balayage-like: dark roots, pigment shifting toward the highlight along the lengths
             float hiW = (hiSel < S.highlightFraction) ? 0.75f + 0.25f * hash11(seedKey ^ 0x3cu) : 0.0f;
             out.strandHighlight.push_back(hiW);
-            if (ph() && grp[it.src] < 2 && !P.empty()) sig *= photo_.tint(P[P.size() * (S.lengthTopCm > 9.0f ? 6 : 3) / 10]);     // photographed colour where the strand shows
+            if (ph() && grp[it.src] < 2 && !P.empty()) sig *= photo_.tint(isFaceStrand(fol[it.src]) ? P[0] : P[P.size() * (S.lengthTopCm > 9.0f ? 6 : 3) / 10]);   // (a loose lock hangs over skin)
+                // photographed colour where the strand shows
             if (hash11(seedKey ^ 0x99u) < S.gray) sig *= 0.03f;
             out.strandSigma.push_back(sig);
             float L = polyLength(P);
@@ -965,6 +983,7 @@ private:
     // groups: 0 loose, 1 bangs, 2+i tie i
     int classify(const ScalpPoint& f) const {
         if (isBang(f)) return 1;
+        if (isFaceStrand(f)) return 0;
         float px = partX();
         for (size_t i = 0; i < S.ties.size(); ++i) {
             const auto& t = S.ties[i];
@@ -981,9 +1000,62 @@ private:
         }
         return 0;
     }
-    float partX() const {
-        if (S.part == PartType::Side) return H.C.x + S.partOffset * float(H.anat.rx) * 0.75f;
-        return H.C.x;
+    float partX() const { return partLineX(S, H); }
+public:
+    static float partLineX(const StyleSpec& s, const HeadModel& h) { return h.C.x + (s.part == PartType::Side ? s.partOffset * float(h.anat.rx) * 0.75f : 0.0f); }
+    // a parting is combed by hand: not a ruled line (the same curve in fbh_scalp.frag)
+    static float partWobble(float z) { return 0.0011f * std::sin(z * 95.0f) + 0.0005f * std::sin(z * 260.0f + 1.0f); }
+    // hair gathered as one from both sides of a parting shows it; hair combed straight back has none
+    static bool hasPartLine(const StyleSpec& s) {
+        return s.part != PartType::None && s.ties.size() == 1 && s.ties[0].region == TieRegion::All && s.ties[0].kind != TieKind::ScalpBraid;
+    }
+private:
+    // Hair that slipped out of the tie: small groups of roots at the hairline before the ears and at the nape.
+    // which: the group, side: +1 / -1, nape: behind the ear
+    bool isFaceStrand(const ScalpPoint& f, int* which = nullptr, bool* nape = nullptr) const {
+        if (S.faceStrands < 0.01f || S.ties.empty() || f.scalpDist > 0.011f || f.scalpDist < 0.002f) return false;
+        const glm::vec3 d = f.p - H.C;
+        if (std::abs(d.x) < 0.012f || d.y > 0.050f) return false;
+        const float az = std::abs(std::atan2(d.x, d.z));
+        const bool back = az > 2.0f;
+        if (!back && (az < 1.02f || az > 1.46f)) return false;
+        // along the hairline: by height beside the face, by the angle round the nape
+        const float along = back ? az * 0.080f : d.y + 0.5f;
+        const float cell = back ? 0.014f : 0.011f;
+        const int c = int(std::floor(along / cell)) * 4 + (d.x > 0.0f ? 1 : 0) + (back ? 2 : 0);
+        const uint32_t h = uint32_t(c) * 2654435761u + 0x5bd1u;
+        // both sides loosen at about the same places, not in the same way
+        if (hash11(uint32_t(c & ~1) * 2654435761u + 0x5bd1u) >= glm::clamp(S.faceStrands * (back ? 0.8f : 2.0f), 0.0f, 1.0f)) return false;
+        const float mid = (std::floor(along / cell) + 0.3f + 0.4f * hash11(h ^ 0x11u)) * cell;
+        if (std::abs(along - mid) > (back ? 0.0016f : 0.0011f) + 0.0012f * hash11(h ^ 0x12u)) return false;
+        if (which) *which = c;
+        if (nape) *nape = back;
+        return true;
+    }
+    // one such lock: out of the hairline, round the cheek or down the neck in a loose bend of its own, hanging free
+    std::vector<glm::vec3> growFaceStrand(const ScalpPoint& f, uint32_t key) const {
+        int c = 0; bool back = false;
+        isFaceStrand(f, &c, &back);
+        const uint32_t h = uint32_t(c) * 2246822519u + 0x77u;
+        float L = S.faceStrandsCm * 0.01f * (0.60f + 0.55f * hash11(h)) * (0.70f + 0.30f * std::sqrt(hash11(key ^ 0x7u)));
+        if (back) L *= 0.45f;
+        const float sx = f.p.x >= H.C.x ? 1.0f : -1.0f;
+        glm::vec3 dir = safeNorm(projT(back ? glm::vec3(sx * 0.2f, -1.0f, 0.1f) : glm::vec3(0.0f, -1.0f, 0.10f + 0.35f * hash11(h ^ 3u)), f.n) + f.n * 0.45f);
+        const float wave = 0.055f + 0.050f * hash11(h ^ 5u), ph0 = 2.0f * kPi * hash11(h ^ 6u);
+        const float sway = 0.30f + 0.35f * hash11(h ^ 7u);
+        const float shell = 0.0022f + 0.0030f * hash11(h ^ 8u) + 0.0010f * hash11(key ^ 0x9u);
+        std::vector<glm::vec3> pts{f.p + f.n * 0.0004f};
+        const float ds = 0.004f;
+        for (float s = ds; s < L; s += ds) {
+            const float a = 2.0f * kPi * s / wave + ph0, k = glm::smoothstep(0.0f, 0.04f, s);
+            const glm::vec3 want = safeNorm(glm::vec3(sx * 0.35f * std::cos(a * 0.8f) * sway * k, -1.0f, std::sin(a) * sway * k));
+            dir = safeNorm(dir + (want - dir) * 0.22f);
+            glm::vec3 q = pts.back() + dir * ds, g;
+            const float sd = H.sdf(q, g), need = shell * glm::smoothstep(0.0f, 0.02f, s) + 0.0006f;
+            if (sd < need) q += g * (need - sd);
+            pts.push_back(q);
+        }
+        return pts;
     }
     bool isBang(const ScalpPoint& f) const {
         if (S.bangsLengthCm <= 0.1f) return false;
@@ -1384,6 +1456,7 @@ private:
     // ---- growth of an un-curled centre line
     std::vector<glm::vec3> grow(const ScalpPoint& f, int grp, uint32_t key, bool, std::vector<float>* crest = nullptr, float* bareRun = nullptr) const {
         if (grp >= 2) return growTied(f, grp - 2, key, crest);
+        if (isFaceStrand(f)) return growFaceStrand(f, key);
         std::vector<glm::vec3> pts;
         float jitter = 1.0f + S.lengthJitter * (hash11(key ^ 0x1u) * 2.0f - 1.0f);
         float L;
@@ -1782,6 +1855,7 @@ private:
         // route along the scalp to the destination (tight, slicked layers)
         float ds = 0.003f, s = 0.0f;
         float shellBase = 0.0005f + 0.0012f * hash11(key ^ 0x6u);
+        const bool parted = hasPartLine(S);
         for (int it = 0; it < 400; ++it) {
             glm::vec3 g;
             H.sdf(p, g);
@@ -1793,6 +1867,14 @@ private:
             float dist = glm::length(to);
             if (dist < (scalpBraid ? 0.006f : tr * 1.6f)) break;
             glm::vec3 dir = safeNorm(projT(to, g) * 1.0f + to * 0.15f);
+            if (parted) {   // combed away from the parting first, over the side of the head, and only then back to the tie
+                const float w = 0.92f * glm::smoothstep(H.C.z - 0.045f, H.C.z + 0.020f, p.z) * glm::smoothstep(H.C.y + 0.025f, H.C.y + 0.080f, p.y);
+                if (w > 0.01f) {
+                    glm::vec3 side = glm::vec3(f.p.x >= partX() ? 1.0f : -1.0f, 0.0f, -0.50f);
+                    if (H.scalpDist(p, g, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) < 0.003f) side.z -= 0.8f;    // not over the bare forehead
+                    dir = safeNorm(glm::mix(dir, safeNorm(projT(side, g), dir), w), dir);
+                }
+            }
             glm::vec3 q = p + dir * std::min(ds, dist);
             float shell = shellBase + 0.0022f * std::min(1.0f, s / 0.15f);
             if (ph() && !scalpBraid) {   // loosely gathered hair stands off the head as photographed and closes in on the tie

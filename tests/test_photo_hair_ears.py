@@ -253,3 +253,14 @@ def test_a_low_bun_is_no_tail(model):
         return {"name": name, "around": True, "project": project}, {"hair": hair, "m_px": 1000.0}
     pick = lambda low, cut=False: ph.find_low_bun(head, *zip(*[seen(low, n, cut) for n in ("left", "right", "back")]))
     assert pick(0.11)["kind"] == "bun" and pick(0.17) is None and pick(0.11, cut=True) is None
+
+
+def test_a_parting_is_where_the_combing_turns():
+    import photo_hair as ph
+    az, el = np.arange(ph.AZ) * ph.STEP - 180.0, np.arange(ph.EL) * ph.STEP - 90.0
+    comb = lambda at: np.tile(np.where(az < at, -0.8, 0.8), (len(el), 1))    # noqa: E731
+    kind, off = ph.parting(comb(-20.0), el, az, (34, 56), 0.76, 0.30)
+    assert kind == "side" and -0.5 < off < -0.2
+    assert ph.parting(comb(1.0), el, az, (34, 56), 0.76, 0.30)[0] == "center"
+    assert ph.parting(np.zeros((len(el), len(az))), el, az) is None              # combed straight back
+    assert ph.parting(0.15 * comb(0.0), el, az, (34, 56), 0.76, 0.30) is None    # noise is no parting

@@ -173,7 +173,7 @@ void FBHairRenderer::cacheUniformLocations() {
     scLoc_.uShadowStrength = L(cp, "uShadowStrength"); scLoc_.uSpecScale = L(cp, "uSpecScale");
     scLoc_.uTilt = L(cp, "uTilt"); scLoc_.uRough = L(cp, "uRough");
     scLoc_.uSigma = L(cp, "uSigma"); scLoc_.uLightVol = L(cp, "uLightVol");
-    scLoc_.uHlInner = L(cp, "uHlInner"); scLoc_.uHlOuter = L(cp, "uHlOuter"); scLoc_.uHlJitter = L(cp, "uHlJitter");
+    scLoc_.uPart = L(cp, "uPart"); scLoc_.uHlInner = L(cp, "uHlInner"); scLoc_.uHlOuter = L(cp, "uHlOuter"); scLoc_.uHlJitter = L(cp, "uHlJitter");
     scLoc_.uColFreq = L(cp, "uColFreq"); scLoc_.uSegFreq = L(cp, "uSegFreq"); scLoc_.uStriate = L(cp, "uStriate");
     scLoc_.uDepthOnly = L(cp, "uDepthOnly");
 }
@@ -761,7 +761,9 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
         // colour pass's decision only approximately on inset geometry: a seam at the interior's edge)
         static const float hlIn = std::getenv("FBH_HL_INNER") ? float(std::atof(std::getenv("FBH_HL_INNER"))) : hairlineInnerM;
         std::vector<uint32_t> pre;
-        auto inner = [&](uint32_t v) { return hasSd && g.scalpSd[v] > hlIn + 0.004f && g.scalpAux[v] >= 0.999f; };
+        // skin shows along a parting: nothing opaque there
+        auto atPart = [&](uint32_t v) { const glm::vec3& p = g.scalpPos[v]; return partLine.z > 0.5f && p.z > partLine.y - 0.012f && std::abs(p.x - partLine.x) < 0.014f; };
+        auto inner = [&](uint32_t v) { return hasSd && !atPart(v) && g.scalpSd[v] > hlIn + 0.004f && g.scalpAux[v] >= 0.999f; };
         for (size_t t = 0; t + 2 < g.scalpIdx.size(); t += 3)
             if (inner(g.scalpIdx[t]) && inner(g.scalpIdx[t + 1]) && inner(g.scalpIdx[t + 2]))
                 pre.insert(pre.end(), {g.scalpIdx[t], g.scalpIdx[t + 1], g.scalpIdx[t + 2]});
@@ -1160,7 +1162,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
             static const float hlIn = ef("FBH_HL_INNER", hairlineInnerM), hlOut = ef("FBH_HL_OUTER", hairlineOuterM),
                                hlJit = ef("FBH_HL_JITTER", hairlineJitterM), colF = ef("FBH_HL_COLF", scalpColFreq),
                                segF = ef("FBH_HL_SEGF", scalpSegFreq), str = ef("FBH_HL_STRIATE", scalpStriate);
-            glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
+            glUniform3fv(scLoc_.uPart, 1, glm::value_ptr(partLine)); glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
             glUniform1f(scLoc_.uColFreq, colF); glUniform1f(scLoc_.uSegFreq, segF); glUniform1f(scLoc_.uStriate, str);
         }
         {   // P11 X104: sky sheen on the base (FBH_SCALP_SHEEN=0: P10 base)
@@ -1704,7 +1706,7 @@ void FBHairRenderer::drawScalpDepthPrepass(const glm::mat4& view, const glm::mat
         auto ef = [](const char* k, float d) { const char* e = std::getenv(k); return e ? float(std::atof(e)) : d; };
         static const float hlIn = ef("FBH_HL_INNER", hairlineInnerM), hlOut = ef("FBH_HL_OUTER", hairlineOuterM),
                            hlJit = ef("FBH_HL_JITTER", hairlineJitterM);
-        glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
+        glUniform3fv(scLoc_.uPart, 1, glm::value_ptr(partLine)); glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
     }
     if (scLoc_.uDepthOnly >= 0) glUniform1i(scLoc_.uDepthOnly, 1);
     // inset to the skin itself (the base sits 0.35 mm out, hair roots 0.4 mm): anything behind it was already behind

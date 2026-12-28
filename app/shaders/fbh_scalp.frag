@@ -13,6 +13,7 @@ uniform int uDepthOnly;   // P10 X86: depth prepass (opaque-interior triangles, 
 
 uniform float uHlInner;    // m: distance inside the hairline where coverage is complete
 uniform float uHlOuter;    // m: (negative) distance outside the hairline where the last strokes end
+uniform vec3 uPart;        // parting: x, head centre z, on
 uniform float uHlJitter;   // m: amplitude of hairline irregularity
 uniform float uColFreq;    // P7 lattice parameters, unused since P9 X73 (kept so the uniform API is unchanged)
 uniform float uSegFreq;    // segments per metre along the flow (stroke length)
@@ -56,6 +57,11 @@ void main() {
         dens = min(edgeAux, smoothstep(uHlOuter, uHlInner, sd));
         if (dens <= 1e-5) { FragColor = vec4(0.0); return; }
         dens = dens * sqrt(dens);
+    }
+    if (uPart.z > 0.5) {      // skin shows along a parting (the curve of Groom.hpp partWobble), closing toward the crown
+        float dx = abs(vObj.x - uPart.x - 0.0011 * sin(vObj.z * 95.0) - 0.0005 * sin(vObj.z * 260.0 + 1.0)) + 0.0010 * (vnoise(vObj * 700.0) - 0.5);
+        float w = smoothstep(uPart.y + 0.002, uPart.y + 0.030, vObj.z);
+        dens *= mix(1.0, 0.42 + 0.58 * smoothstep(0.0, 0.0017, dx), w);
     }
     float a;
     if (dens > 0.995) {

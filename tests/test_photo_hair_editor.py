@@ -66,6 +66,13 @@ def main():
             check("undo restores the full match", abs(hair()["spec"]["photoHairStrength"] - 1.0) < 1e-5)
             c = edit(frizz=0.5)
             check("ordinary hair edits keep the measured hair", c["spec"]["photoHair"] == "measured" and abs(c["spec"]["frizz"] - 0.5) < 1e-5)
+            if c["spec"]["ties"]:
+                n = c["strands"]
+                b.call("cmd.apply", op="hair.set_region", args={"part": {"type": "side", "offset": -0.5}}, timeout_ms=60000)
+                c = hair()
+                check("tied hair takes a side parting", c["spec"]["part"] == "side" and abs(c["spec"]["partOffset"] + 0.5) < 1e-5 and c["strands"] > 0.6 * n, (n, c["strands"]))
+                c = edit(faceStrands=0.45, faceStrandsCm=17.0)
+                check("loose strands by the face are set", abs(c["spec"]["faceStrands"] - 0.45) < 1e-5 and c["strands"] > 0.6 * n, c["strands"])
             b.call("studio.save_project", dir=project, timeout_ms=60000)
             saved = any(want["photoHair"] in f.read_text(errors="ignore") for f in Path(project).rglob("*.json"))
             check("the project file holds the whole hair map", saved)

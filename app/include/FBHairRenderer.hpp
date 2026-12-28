@@ -134,6 +134,7 @@ public:
     // P7 per-fragment hairline on the scalp base
     float hairlineInnerM = 0.016f;     // full coverage this far inside the hairline (X50: 8 mm read as a hard edge)
     float hairlineOuterM = -0.002f;    // last strokes this far outside
+    glm::vec3 partLine{0.0f, 0.0f, 0.0f};   // parting on the scalp base: x, head centre z, 1 = shown (0 = none); head space, m
     float hairlineJitterM = 0.002f;    // hairline irregularity amplitude
     float scalpColFreq = 4800.0f;      // stroke columns per metre across the flow (~0.21 mm)
     float scalpSegFreq = 60.0f;        // stroke segments per metre along the flow (~17 mm)
@@ -200,7 +201,7 @@ private:
         GLint uKeyDir = -1, uKeyColor = -1, uFillDir = -1, uFillColor = -1, uRimDir = -1, uRimColor = -1;
         GLint uAmbient = -1, uVolMin = -1, uVolMax = -1, uShadowStrength = -1, uSpecScale = -1;
         GLint uTilt = -1, uRough = -1, uSigma = -1, uLightVol = -1;
-        GLint uHlInner = -1, uHlOuter = -1, uHlJitter = -1, uColFreq = -1, uSegFreq = -1, uStriate = -1;
+        GLint uPart = -1, uHlInner = -1, uHlOuter = -1, uHlJitter = -1, uColFreq = -1, uSegFreq = -1, uStriate = -1;
         GLint uDepthOnly = -1;
     } scLoc_;
 
