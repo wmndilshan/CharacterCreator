@@ -82,6 +82,40 @@ int main(int argc, char** argv) {
             }
             CHECK(left >= 5 && right >= 5, "(%zu and %zu loose hairs reach below the cheek)", left, right);
             CHECK(corners * 50 < bends, "(%zu corners in %zu bends)", corners, bends);
+            auto looseHairs = [&](float thick) {
+                StyleSpec v = slipped;
+                v.faceStrandsThick = thick;
+                const Groom q = generateGroom(H, v, full);
+                size_t c = 0;
+                for (size_t s = 0; s < q.strandFirst.size(); ++s) {
+                    const vec3 a = q.pos[q.strandFirst[s]], b = q.pos[q.strandFirst[s] + q.strandCount[s] - 1];
+                    c += !q.strandVellus[s] && a.z > H.C.z + 0.008f && b.z > H.C.z - 0.03f && b.y < H.C.y - 0.06f;
+                }
+                return c;
+            };
+            const size_t thin = looseHairs(0.0f), thick = looseHairs(1.0f);
+            CHECK(thin >= 2 && thick > 2 * thin, "(%zu loose hairs at the thinnest, %zu at the thickest)", thin, thick);
+            // a fanned bun: a ring with a hollow in the middle
+            StyleSpec bun = sp;
+            bun.ties[0].kind = TieKind::Bun; bun.ties[0].bunRadiusCm = 4.5f; bun.ties[0].bunFan = true; bun.ties[0].elevationDeg = -10.0f; bun.ties[0].azimuthDeg = 180.0f;
+            const Groom bg = generateGroom(H, bun, gs);
+            vec3 bn;
+            const vec3 A = H.surfacePoint(180.0f, -10.0f, bun.ties[0].liftMm * 1e-3f, &bn);
+            std::vector<float> mid, ring;
+            bool ok = true;
+            for (const vec3& p : bg.pos) {
+                ok = ok && std::isfinite(p.x + p.y + p.z);
+                const vec3 d = p - A;
+                const float h = glm::dot(d, bn), r = glm::length(d - bn * h);
+                if (h > 0.0f && r < 0.006f) mid.push_back(h);
+                if (h > 0.0f && r > 0.018f && r < 0.030f) ring.push_back(h);
+            }
+            CHECK(ok && mid.size() > 50 && ring.size() > 500, "(%zu points in the middle, %zu on the ring)", mid.size(), ring.size());
+            if (mid.size() > 50 && ring.size() > 500) {
+                auto top = [](std::vector<float>& v) { std::nth_element(v.begin(), v.begin() + long(v.size() * 9 / 10), v.end()); return v[v.size() * 9 / 10]; };
+                const float hm = top(mid), hr = top(ring);
+                CHECK(hr > hm + 0.006f, "(the ring stands %.0f mm, the middle %.0f mm off the head)", 1e3f * hr, 1e3f * hm);
+            }
             StyleSpec dark = sp, fair = sp, loose = sp;
             dark.eumelanin = 9.0f; fair.eumelanin = 1.0f; loose.eumelanin = 9.0f; loose.ties.clear();
             CHECK(Groomer::combGloss(dark) > 1.4f && Groomer::combGloss(fair) == 1.0f && Groomer::combGloss(loose) == 1.0f, "(only dark tied hair is glossier)");

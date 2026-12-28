@@ -73,6 +73,14 @@ def main():
                 check("tied hair takes a side parting", c["spec"]["part"] == "side" and abs(c["spec"]["partOffset"] + 0.5) < 1e-5 and c["strands"] > 0.6 * n, (n, c["strands"]))
                 c = edit(faceStrands=0.45, faceStrandsCm=17.0)
                 check("loose strands by the face are set", abs(c["spec"]["faceStrands"] - 0.45) < 1e-5 and c["strands"] > 0.6 * n, c["strands"])
+                c = edit(faceStrandsThick=0.2)
+                check("their thickness is set", abs(c["spec"]["faceStrandsThick"] - 0.2) < 1e-5, c["spec"].get("faceStrandsThick"))
+                was = c["spec"]["ties"][0]
+                if was["kind"] == "bun":
+                    b.call("cmd.apply", op="hair.ties", args={"action": "edit", "bun_shape": "fan"}, timeout_ms=60000)
+                    c = hair()
+                    now = c["spec"]["ties"][0]
+                    check("the bun takes the fan shape and keeps the rest", now["bunFan"] and {**now, "bunFan": was["bunFan"]} == was, now)
             b.call("studio.save_project", dir=project, timeout_ms=60000)
             saved = any(want["photoHair"] in f.read_text(errors="ignore") for f in Path(project).rglob("*.json"))
             check("the project file holds the whole hair map", saved)

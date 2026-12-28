@@ -554,7 +554,7 @@ const HAIR_FIELD: Record<string, string> = {
   "Back Length (cm)": "lengthBackCm", "Side Length (cm)": "lengthSideCm", "Crown Length (cm)": "lengthTopCm", "Fringe Length (cm)": "bangsLengthCm",
   "Wave / Curl": "curlPattern", "Curl Irregularity": "curlIrregularity", "Frizz": "frizz", "Root Volume": "rootLift", "Body Bulk": "bulk", "Layering": "layering",
   "Lock Clumping": "clumping", "Natural Flyaways": "flyaways", "Hairline Height (mm)": "hairlineOffsetMm", "Fringe Width": "bangsWidth", "Fringe Softness": "bangsWispy",
-  "Loose Face Strands": "faceStrands", "Face Strand Length (cm)": "faceStrandsCm", "Part Position": "partOffset",
+  "Loose Face Strands": "faceStrands", "Face Strand Length (cm)": "faceStrandsCm", "Face Strand Thickness": "faceStrandsThick", "Part Position": "partOffset",
   "Darkness (Eumelanin)": "eumelanin", "Warmth / Auburn": "pheomelanin", "Silver / Gray Blend": "gray", "Ombre Tip Lighten": "tipLighten", "Strand Variation": "pigmentVariation",
   "Highlight Amount": "highlightFraction", "Highlight Darkness": "highlightEumelanin", "Highlight Warmth": "highlightPheomelanin",
 };
@@ -700,15 +700,16 @@ const hairTools: ToolDef[] = [
   }),
   defineTool({
     name: "hair.ties", risk: "edit", scopes: ["Hair"],
-    description: "Set, add, or clear hair ties (ponytail, bun, braid, scalp_braid) anchored on head regions (all, top, left, right).",
+    description: "Set, add, edit or clear hair ties (ponytail, bun, braid, scalp_braid) anchored on head regions (all, top, left, right). edit changes only the given fields of the ties that are there. bun_shape: coiled (wound round) or fan (out of the middle and under the rim).",
     schema: z.object({
-      action: z.enum(["set", "add", "clear"]).default("set"),
+      action: z.enum(["set", "add", "edit", "clear"]).default("set"),
       kind: z.enum(["ponytail", "bun", "braid", "scalp_braid"]).optional(),
       region: z.enum(["all", "top", "left", "right"]).optional(),
       azimuth_deg: z.number().min(-180).max(180).optional(),
       elevation_deg: z.number().min(-60).max(80).optional(),
       tail_length_cm: z.number().min(2).max(60).optional(),
       bun_radius_cm: z.number().min(1).max(12).optional(),
+      bun_shape: z.enum(["coiled", "fan"]).optional(),
       braid_width_cm: z.number().min(0.5).max(8).optional(),
     }),
     run: (a, ctx) => guard(ctx, async () => {

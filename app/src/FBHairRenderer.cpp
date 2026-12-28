@@ -596,7 +596,8 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
             if (verts >= vbudget) break;
             uint32_t s2 = o.second, f = g.strandFirst[s2], c = g.strandCount[s2];
             std::vector<glm::vec3> poly(g.pos.begin() + f, g.pos.begin() + f + c);
-            fbh::simplifyDPBudget(poly, std::max(4, int(std::ceil(float(c) * keep))), kp);
+            fbh::simplifyDPBudget(poly, std::max(4, int(std::ceil(float(c) * keep))), kp,
+                                  g.guideGroup[g.strandGuide[s2]] >= 2 ? 0.0012f : 1e9f);   // tails: follow the wave
             for (size_t j = 1; j < kp.size(); ++j) {
                 uint32_t a0 = (f + uint32_t(kp[j - 1])) * 2, a1 = (f + uint32_t(kp[j])) * 2;
                 lk.push_back(a0); lk.push_back(a0 + 1); lk.push_back(a1);
@@ -1195,7 +1196,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     const bool volOn = (volEnv >= 0) ? (volEnv != 0) : drawHairVolume;
     // wavy-or-curlier styles only (P3 X37, P5 X43): on sleek/straight styles the 32^3 density (~1 cm cells) is
     // coarser than the silhouette and reads as a dark halo or a blob where hair rests on the shoulders
-    const bool volStyleOk = (styleCurl_ >= volMinCurl || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
+    const bool volStyleOk = ((styleCurl_ >= volMinCurl && !allTied) || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
     lastStats.hairVolume = volOn && volStyleOk;
     if (volOn && volStyleOk && volN_ > 0 && volSh_ && (activeUseLines || !hairVolumeLinesOnly)) {
         static const float dsEnv = std::getenv("FBH_HAIRVOL_DENS") ? float(std::atof(std::getenv("FBH_HAIRVOL_DENS"))) : -1.0f;
@@ -1596,7 +1597,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     if (locksOn) {
         // under the line strands: the ribbon shader in strip mode, wide (lockWidthScale) and fibre-striated
         auto ef = [](const char* k, float d) { const char* e = std::getenv(k); return e ? float(std::atof(e)) : d; };
-        static const float lw = ef("FBH_LOCK_W", lockWidthScale), la = ef("FBH_LOCK_A", lockOpacity), lk = ef("FBH_LOCK_FIB", lockFibreK);
+        const float lw = ef("FBH_LOCK_W", lockWidthScale), la = ef("FBH_LOCK_A", lockOpacity), lk = ef("FBH_LOCK_FIB", lockFibreK);
         lockSh_->use();
         setStrandUniforms(sLockLoc_, true);   // q0 line specular scale: a lock is many fibres, not one glossy ribbon
         glUniform1f(sLockLoc_.uWidthScale, widthScale * lw);

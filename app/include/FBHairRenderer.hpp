@@ -150,6 +150,7 @@ public:
     float volLockFreq = 900.0f;        // lock breakup ~7 mm period
     float volOpacityMax = 0.92f;
     float volMinCurl = 2.3f;
+    bool allTied = false;                // no loose hair: the volume's ~1 cm cells stood off the slicked head and the tail as a grey fringe
     // Phase 6 guide-driven hair cards (styles below volMinCurl, i.e. where the density volume is not used)
     bool drawCards = true;
     float cardOpacity = 0.85f;

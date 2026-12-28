@@ -87,7 +87,9 @@ void main() {
     vec3 alb = fastExpNeg3(uSigma * 1.55);
     float bR = max(0.155, uRough * 0.48);
     float wrapK = clamp(dot(N, uKeyDir) * 0.5 + 0.5, 0.0, 1.0);
-    vec3 col = lobesFast(T, V, uKeyDir, bR) * uKeyColor * sKey * wrapK * uSpecScale * 0.42
+    // as on the strands: seen against the main light the base glittered white between the hairs along the crest of the head
+    float thru = 1.0 - 0.94 * smoothstep(0.05, 0.60, -dot(V, uKeyDir));
+    vec3 col = lobesFast(T, V, uKeyDir, bR) * uKeyColor * sKey * wrapK * uSpecScale * 0.42 * thru
              + lobesFast(T, V, uFillDir, bR * 1.6) * uFillColor * 0.24 * ao * uSpecScale
              + alb * (uKeyColor * wrapK * sKey * 0.19 + uFillColor * 0.11 * ao)
              + (alb * 0.52 + vec3(0.008)) * uAmbient * ao;

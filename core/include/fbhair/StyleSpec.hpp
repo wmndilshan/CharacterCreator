@@ -31,6 +31,7 @@ struct TieSpec {
     float tailSpread = 0.35f;     // fan-out of the tail (0 tight .. 1 loose)
     float tieRadiusMm = 7.0f;     // elastic radius
     float bunRadiusCm = 3.2f;     // bun only
+    bool bunFan = false;          // bun only: hair fans out from the middle and folds under the rim; off = coiled
     float braidWidthCm = 2.6f;    // braid only
     float braidPeriodCm = 3.0f;   // length of one full braid cycle
     // ScalpBraid only: path start (azimuth/elevation) — the anchor above is the end point at the nape.
@@ -65,6 +66,7 @@ struct StyleSpec {
     float bangsWispy = 0.4f;       // see-through fringe (0 heavy .. 1 wispy)
     float faceStrands = 0.0f;      // hair that slipped out of a tie: 0 none .. 1 many thin locks at the temples and the nape
     float faceStrandsCm = 16.0f;   // and how long the ones beside the face are
+    float faceStrandsThick = 0.5f; // hairs in each of them: 0 a few .. 1 a full lock
     float bangsSweep = 0.0f;       // side-swept fringe: +1 sweeps to the character's left (+x), -1 to the right, 0 follows the part
 
     // Direction
@@ -154,11 +156,11 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TieKind, {{TieKind::Ponytail, "ponytail"}, {TieKind
 NLOHMANN_JSON_SERIALIZE_ENUM(TieRegion, {{TieRegion::All, "all"}, {TieRegion::Top, "top"}, {TieRegion::Left, "left"}, {TieRegion::Right, "right"}})
 
 #define FBH_TIE_FIELDS(X) X(kind) X(region) X(azimuthDeg) X(elevationDeg) X(liftMm) X(tailLengthCm) X(tailSpread) \
-    X(tieRadiusMm) X(bunRadiusCm) X(braidWidthCm) X(braidPeriodCm) X(startAzimuthDeg) X(startElevationDeg) X(raised)
+    X(tieRadiusMm) X(bunRadiusCm) X(bunFan) X(braidWidthCm) X(braidPeriodCm) X(startAzimuthDeg) X(startElevationDeg) X(raised)
 
 #define FBH_STYLE_FIELDS(X) X(name) X(density) X(hairlineOffsetMm) X(napeOffsetMm) X(lengthTopCm) X(lengthSideCm) \
     X(lengthBackCm) X(lengthJitter) X(cutEnabled) X(cutHeightCm) X(cutFrontDropCm) X(layering) X(bangsLengthCm) \
-    X(bangsWidth) X(bangsWispy) X(bangsSweep) X(faceStrands) X(faceStrandsCm) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
+    X(bangsWidth) X(bangsWispy) X(bangsSweep) X(faceStrands) X(faceStrandsCm) X(faceStrandsThick) X(part) X(partOffset) X(flow) X(rootLift) X(bulk) X(stiffnessCm) X(tuckBehindEars) \
     X(taper) X(taperHeightDeg) X(sideVolume) X(crownVolume) X(shortCurlDamping) \
     X(curlPattern) X(curlRadiusScale) X(curlIrregularity) X(curlOnset) X(clumping) X(clumpSizeMm) X(frizz) X(flyaways) \
     X(eumelanin) X(pheomelanin) X(pigmentVariation) X(highlightFraction) X(highlightEumelanin) \

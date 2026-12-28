@@ -119,7 +119,15 @@ Hair that is tied shows a parting when the photos do: `photo_hair.parting` finds
 turns from one side to the other (none found: combed straight back). Thin locks that slipped out of the tie are a manual setting
 (Hair > Hairline, fringe & cut > Loose strands by the face, agent `hair.set_groom`).
 Hair beside a parting stands up from its roots before it falls over, so the outline of the head has no step there. Loose locks are
-led past the ear, because hair that touches the ear is cut off (`Groomer::growFaceStrand`).
+led past the ear, because hair that touches the ear is cut off (`Groomer::growFaceStrand`). Their number, length and thickness are
+separate settings.
+
+A bun is coiled (wound round) or a fan (out of the middle, over a ring and under its rim): Hair > Gathers > Bun shape, agent
+`hair.ties` with `action: edit, bun_shape`. The photos do not choose the shape. A ponytail is about 30 locks that wave together
+(`Groomer::tailLock`).
+The dark base under gathered hair follows just below the lowest hairs, flat at the hairline, parting, ears and tie. The wide
+background ribbons of a tail keep to its waves within 1.2 mm: with a fixed number of points they cut across the hollows as a
+grey veil. Seen against the main light the base has no highlight (it glittered white between the hairs along the crest).
 
 Hair brushed to a bun or ponytail lies in flat locks (`Groomer::combLock`). A lock is what runs together on the way to the tie, not
 what shares a root, because hair from the front lies over hair rooted behind it. The lock size setting makes them wider or finer,
