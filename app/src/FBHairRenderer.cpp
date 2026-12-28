@@ -1464,7 +1464,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     // banded sheen; curl/volume styles keep the P2 scale (stronger turned the curls silvery: X56)
     const bool sleek = styleCurl_ < volMinCurl;
     const float lineSpec = lineSpecEnv >= 0.0f ? lineSpecEnv : (sleek ? lineSpecScaleSleek : lineSpecScale);
-    glUniform1f(sL.uSpecScale, specularScale * (linesPath ? lineSpec : 1.0f));
+    glUniform1f(sL.uSpecScale, combGloss * specularScale * (linesPath ? lineSpec : 1.0f));
     glUniform1f(sL.uTilt, tiltRad);
     glUniform1f(sL.uRough, roughness);
     glUniform3fv(sL.uHiSigma, 1, glm::value_ptr(hiSigma_));
@@ -1476,7 +1476,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     }
     {
         static const float envSpecEnv = std::getenv("FBH_ENV_SPEC") ? float(std::atof(std::getenv("FBH_ENV_SPEC"))) : -1.0f;
-        glUniform1f(sL.uEnvSpec, envSpecEnv >= 0.0f ? envSpecEnv : envSpecular);
+        glUniform1f(sL.uEnvSpec, envSpecEnv >= 0.0f ? envSpecEnv : envSpecular * combGloss);
     }
     glUniform1i(sL.uLightVol, 5);
     glUniformMatrix4fv(sL.uHeadModel, 1, GL_FALSE, glm::value_ptr(headModel));

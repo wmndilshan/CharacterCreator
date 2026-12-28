@@ -3,8 +3,10 @@
 #include "fbhair/HairSim.hpp"
 #include "fbhair/StyleSpec.hpp"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <string>
 
 using namespace fbh;
@@ -43,6 +45,29 @@ int main(int argc, char** argv) {
         const Groom g = generateSettledGroom(H, sp, gs);
         const size_t nS = g.strandFirst.size();
 
+        if (!sp.ties.empty()) {   // brushed to a tie the hair lies in locks: spots next to each other differ in shade, one spot does not
+            struct Cell { double n = 0, sum = 0, sq = 0; };
+            std::map<std::array<int, 3>, Cell> cells;
+            bool finite = true;
+            for (size_t s = 0; s < nS; ++s)
+                for (uint32_t k = 0; k < g.strandCount[s]; ++k) {
+                    const vec3& p = g.pos[g.strandFirst[s] + k];
+                    finite = finite && std::isfinite(p.x + p.y + p.z);
+                    vec3 n;
+                    if (g.strandVellus[s] || p.y < H.C.y || H.sdf(p, n) > 0.02f) continue;
+                    const double v = g.vertShade[g.strandFirst[s] + k] & 0x7F;
+                    Cell& c = cells[{int(std::floor(p.x / 0.005f)), int(std::floor(p.y / 0.005f)), int(std::floor(p.z / 0.005f))}];
+                    c.n += 1; c.sum += v; c.sq += v * v;
+                }
+            double m = 0, mq = 0, in = 0, n = 0;
+            for (const auto& [at, c] : cells) if (c.n >= 6) { const double a = c.sum / c.n; m += a; mq += a * a; in += c.sq / c.n - a * a; n += 1; }
+            const double between = std::sqrt(std::max(0.0, mq / n - m / n * (m / n))), within = std::sqrt(in / n);
+            CHECK(finite, "(no broken point)");
+            CHECK(n > 200 && between > 6.0 && within < 1.2 * between, "(shade differs by %.1f from spot to spot, %.1f inside a spot, %.0f spots)", between, within, n);
+            StyleSpec dark = sp, fair = sp, loose = sp;
+            dark.eumelanin = 9.0f; fair.eumelanin = 1.0f; loose.eumelanin = 9.0f; loose.ties.clear();
+            CHECK(Groomer::combGloss(dark) > 1.4f && Groomer::combGloss(fair) == 1.0f && Groomer::combGloss(loose) == 1.0f, "(only dark tied hair is glossier)");
+        }
         if (sp.ties.empty()) {   // the comb: no wings beside the head, ears free, front hair combed back and not along the hairline
             const auto& e = H.anat.earL;
             const float earOut = std::max(std::abs(float(e.bmax.x) - H.C.x), std::abs(float(e.bmin.x) - H.C.x));

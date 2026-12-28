@@ -1005,6 +1005,12 @@ public:
     static float partLineX(const StyleSpec& s, const HeadModel& h) { return h.C.x + (s.part == PartType::Side ? s.partOffset * float(h.anat.rx) * 0.75f : 0.0f); }
     // a parting is combed by hand: not a ruled line (the same curve in fbh_scalp.frag)
     static float partWobble(float z) { return 0.0011f * std::sin(z * 95.0f) + 0.0005f * std::sin(z * 260.0f + 1.0f); }
+    // Dark hair brushed to a tie lies in one direction and is glossier than the same hair hanging loose (fitted on photos).
+    static float combGloss(const StyleSpec& sp) {
+        for (const auto& t : sp.ties)
+            if (t.kind == TieKind::Bun || t.kind == TieKind::Ponytail) return 1.0f + 0.5f * glm::smoothstep(3.0f, 7.0f, sp.eumelanin);
+        return 1.0f;
+    }
     // hair gathered as one from both sides of a parting shows it; hair combed straight back has none
     static bool hasPartLine(const StyleSpec& s) {
         return s.part != PartType::None && s.ties.size() == 1 && s.ties[0].region == TieRegion::All && s.ties[0].kind != TieKind::ScalpBraid;
@@ -2546,6 +2552,28 @@ private:
         }
     }
 
+    // Locks of hair combed to a tie. Hair from the front lies over hair rooted behind it, so a lock is what runs together on the
+    // way to the tie, not what shares a root: grouped by root, every lock covered the grooves of the one below.
+    struct CombLock { float x = 0.0f, a = 0.0f, b = 0.0f, cut = 0.0f; };   // x -1..1 across the lock, two random numbers of the lock, depth 0..1 of the nearer groove
+    float combTurn(const std::vector<glm::vec3>& P, int ti) const {   // 0..1 round the tie, taken where the hair is ~6 cm away from it
+        const glm::vec3 A = tieCenter_[ti], N = safeNorm(tieNormal_[ti]);
+        const glm::vec3 U = safeNorm(glm::cross(std::abs(N.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0), N)), V = glm::cross(N, U);
+        size_t k = 0;
+        while (k + 1 < P.size() && glm::length(P[k] - A) > 0.06f) ++k;
+        const float a = std::atan2(glm::dot(P[k] - A, V), glm::dot(P[k] - A, U)) / (2.0f * kPi);
+        return a - std::floor(a);
+    }
+    static CombLock combLock(float turn, int n, uint32_t salt) {   // n locks of uneven width round the tie
+        auto at = [&](int i) { const int w = ((i % n) + n) % n; return float(i) + 0.90f * (hash11(uint32_t(w) * 2654435761u + salt) - 0.5f); };
+        const float x = turn * float(n);
+        int i = int(std::floor(x));
+        if (x < at(i)) --i; else if (x >= at(i + 1)) ++i;
+        const float lo = at(i), hi = at(i + 1);
+        const uint32_t w = uint32_t(((i % n) + n) % n) * 2246822519u + salt;
+        const int near = x - lo < hi - x ? i : i + 1;   // some grooves are deep, some locks melt into each other
+        const float d = hash11(uint32_t(((near % n) + n) % n) * 2654435761u + salt + 77u);
+        return {glm::clamp(2.0f * (x - lo) / std::max(1e-3f, hi - lo) - 1.0f, -1.0f, 1.0f), hash11(w + 1u), hash11(w + 2u), d * d};
+    }
     // ---- clumping, multi-scale curl bifurcation, frizz, flyaways, and 3D lock/weave micro-AO
     void detail(const ScalpPoint& f, int grp, const std::vector<glm::vec3>& own, const std::vector<glm::vec3>* clump,
                 uint32_t clumpKey, uint32_t key, std::vector<glm::vec3>& out, std::vector<float>& baseT,
@@ -2642,6 +2670,13 @@ private:
         bool flyaway = !frontRoot && grp != 1 && hash11(key ^ 0x34u) < S.flyaways * 0.05f;
 
         const float edgeStray = grp != 1 && L > 0.05f ? 0.0030f * (1.0f - edgeIn(f)) : 0.0f;
+        const bool combed = grp >= 2 && !stray && tieStart > 0.05f && (S.ties[grp - 2].kind == TieKind::Bun || S.ties[grp - 2].kind == TieKind::Ponytail);
+        CombLock lock, sub;
+        if (combed) {
+            const float turn = combTurn(P, grp - 2);
+            const int locks = std::max(6, int(0.50f / (1.7e-3f * glm::clamp(S.clumpSizeMm, 4.0f, 30.0f))));   // around ~50 cm of head
+            lock = combLock(turn, locks, 101u + uint32_t(grp)); sub = combLock(turn, locks * 3 + 1, 907u + uint32_t(grp));
+        }
         float frizzA = S.frizz * 0.0010f * (0.5f + hash11(key ^ 0x35u)) * (stray ? 2.0f : 1.0f) * (1.0f - 0.85f * edgeW);
         out.resize(n);
         baseT.resize(n);
@@ -2669,6 +2704,19 @@ private:
                 float w = cl * prof * 0.92f;
                 if (cm.helix > 0.0f && !stray) w = std::max(w, cm.helix * curlRamp * (0.86f + 0.11f * cl));
                 p = glm::mix(p, Cc[k], w);
+            }
+            // hair on its way to the tie lies in flat locks as the brush left them: each rises and sinks a little on its own, so it
+            // catches the light in patches, and is dark in the grooves between. Without them it was one smooth black shell
+            float groove = 1.0f;
+            if (combed) {
+                const float ramp = glm::smoothstep(0.004f, 0.030f, sArc) * (1.0f - glm::smoothstep(0.85f * tieStart, tieStart, t));
+                const float amount = std::min(1.0f, 2.0f * S.clumping) * ramp;
+                const float r = glm::length(P[k] - tieCenter_[grp - 2]);   // distance to the tie, not along the hair: layers agree
+                const float wave = 0.5f + 0.5f * std::sin(2.0f * kPi * (r / (0.050f + 0.045f * lock.b) + lock.a) + 0.8f * lock.x);
+                const float edge = std::abs(lock.x), subEdge = std::abs(sub.x);
+                p += safeNorm(p - H.C) * (amount * (0.0020f * lock.a + 0.0012f * wave + 0.0022f * (1.0f - edge * edge)));
+                groove = glm::mix(1.0f, glm::mix(1.12f, glm::mix(0.98f, 0.56f, lock.cut * (0.45f + 0.55f * wave)), glm::smoothstep(0.50f, 1.0f, edge)) * glm::mix(1.04f, glm::mix(1.0f, 0.70f, sub.cut), glm::smoothstep(0.55f, 1.0f, subEdge))
+                                        * glm::mix(0.70f, 1.06f, wave) * (0.86f + 0.24f * lock.b), amount);
             }
             if (curly && active > 0.0f) {
                 float irr = S.curlIrregularity;
@@ -2731,6 +2779,7 @@ private:
                 float hRel = glm::dot(p - tieCenter_[grp - 2], outN) / std::max(0.02f, S.ties[grp - 2].bunRadiusCm * 0.01f);
                 sh = glm::clamp(0.76f + 0.30f * hRel, 0.58f, 1.06f) * (0.86f + 0.16f * uRadLock);
             }
+            sh *= groove;
             // bit 0: point belongs to a woven plait or coiled bun (X77: only these carry the interior core)
             shadeOut[k] = uint8_t((uint8_t(glm::clamp(sh * 110.0f, 40.0f, 125.0f)) & 0xFEu) | (woven ? 1u : 0u));
             out[k] = p;

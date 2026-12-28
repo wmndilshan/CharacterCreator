@@ -368,6 +368,7 @@ void FBHairStudio::uploadGroom(std::shared_ptr<HairUploadPrep> prep) {
     if (!headSdfUploaded_) { renderer_.uploadHeadSDF(head_); headSdfUploaded_ = true; }
     const auto t3 = Clk::now();
     renderer_.partLine = {fbh::Groomer::partLineX(groom_.spec, head_), head_.C.z, !manualMode_ && fbh::Groomer::hasPartLine(groom_.spec) ? 1.0f : 0.0f};
+    renderer_.combGloss = manualMode_ ? 1.0f : fbh::Groomer::combGloss(groom_.spec);
     renderer_.upload(groom_, std::move(prep));
     const auto t4 = Clk::now();
     sim_.init(groom_, &head_);

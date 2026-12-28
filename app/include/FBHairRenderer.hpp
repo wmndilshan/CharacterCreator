@@ -135,6 +135,7 @@ public:
     float hairlineInnerM = 0.016f;     // full coverage this far inside the hairline (X50: 8 mm read as a hard edge)
     float hairlineOuterM = -0.002f;    // last strokes this far outside
     glm::vec3 partLine{0.0f, 0.0f, 0.0f};   // parting on the scalp base: x, head centre z, 1 = shown (0 = none); head space, m
+    float combGloss = 1.0f;           // extra shine of dark hair combed to a tie (Groomer::combGloss), on top of the sliders
     float hairlineJitterM = 0.002f;    // hairline irregularity amplitude
     float scalpColFreq = 4800.0f;      // stroke columns per metre across the flow (~0.21 mm)
     float scalpSegFreq = 60.0f;        // stroke segments per metre along the flow (~17 mm)

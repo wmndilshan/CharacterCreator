@@ -119,6 +119,11 @@ Hair that is tied shows a parting when the photos do: `photo_hair.parting` finds
 turns from one side to the other (none found: combed straight back). Thin locks that slipped out of the tie are a manual setting
 (Hair > Hairline, fringe & cut > Loose strands by the face, agent `hair.set_groom`).
 
+Hair brushed to a bun or ponytail lies in flat locks (`Groomer::combLock`). A lock is what runs together on the way to the tie, not
+what shares a root, because hair from the front lies over hair rooted behind it. The lock size setting makes them wider or finer,
+the clumping setting stronger or weaker. Dark tied hair is up to 1.5 times glossier than loose hair (`Groomer::combGloss`, fitted on
+one photographed head).
+
 With side and back photos a ponytail is measured, not guessed (`photo_hair.find_ponytail`): when the strands on the back and the
 sides of the head all point to one place, and both ears are free, the hair is tied there. It is then measured again as pulled hair
 and gets a tail as long as the photos show, 10 cm longer when the picture cuts it off. The limits were set on seven medium- and
