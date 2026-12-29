@@ -30,6 +30,9 @@ FACE = (1, 2, 3, 4, 5, 10, 11, 12, 13)
 MAX_H = 0.100
 
 
+HAIRLINE_MM = -4.0      # the roots start this much below the seen edge
+
+
 def smoothstep(a, b, x):
     t = np.clip((np.asarray(x, np.float64) - a) / (b - a), 0, 1)
     return t * t * (3 - 2 * t)
@@ -584,7 +587,9 @@ def measure(V, F, ear_ids, eyeballs, views, init, log=print, tail=None):
         pony, low = find_ponytail(head, T, tw), hair_low(head, views, obs)
         if pony and low:
             tail = (tail_of(pony, 100 * float(np.median([a for a, _ in low])), np.mean([q for _, q in low]) > 0.5), pony[2], {})
-    fields.update(hairlineOffsetMm=0.0, highlightFraction=0.0)                      # the preset's dyed streaks are not the person's
+    # the hair closes about 6 mm behind its first roots, the parsed edge is where it is closed already: a line grown exactly there
+    # looked like a higher forehead
+    fields.update(hairlineOffsetMm=0.0 if crown_bald else HAIRLINE_MM, highlightFraction=0.0)                      # the preset's dyed streaks are not the person's
     if (init or {}).get("fields", {}).get("bangsLengthCm") and not fringe:          # the photos show no hair hanging over the forehead
         fields["bangsLengthCm"] = 0.0
     if fringe:
