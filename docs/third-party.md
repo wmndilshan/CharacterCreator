@@ -18,6 +18,17 @@ the tracked bones beside the character, then use the motion. No RGB MoCap code o
 need a CUDA GPU, so tracking here is MediaPipe PoseLandmarker on the CPU. See
 [animation/MOTION_CAPTURE.md](animation/MOTION_CAPTURE.md).
 
+## CMU Motion Capture Database and VideoPose3D: learned 3D from 2D
+
+`pipeline/mocap/lifter.py` follows the temporal dilated-convolution design of
+[VideoPose3D](https://github.com/facebookresearch/VideoPose3D) (Pavllo et al., CVPR 2019): a window of tracked 2D joints in,
+the centre frame's 3D out. No VideoPose3D code or weights are used. It is trained on our own renders of the
+[CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/) (free for any use, including commercial products, but
+the data itself may not be resold), converted to our body by `pipeline/mocap/cmu.py`. The motion data, the converted takes
+and the trained weights (they are posed on the SMPL body, whose licence does not allow redistribution) stay outside Git, under
+`artifacts/`: "The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from
+NSF EIA-0196217."
+
 ## Humanoit: makeup
 
 The makeup page and `face.makeup` (`app/include/Makeup.hpp`, `app/src/Makeup.cpp`, `app/src/makeup_ui.inl`) follow the makeup
