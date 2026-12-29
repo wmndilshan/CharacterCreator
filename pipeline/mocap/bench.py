@@ -33,6 +33,15 @@ CAMERAS = {   # azimuth (0 = in front of the walker's start), pitch (down > 0), 
     "phone_low": (-30.0, -6.0, 3.6),
 }
 SIZE, FOCAL = (720, 960), 1050.0
+# Phase 3 cases: CMU subjects the lifter never sees (every 9th subject is held out), each performed by a body of its own
+# shape (not the mean body the solver assumes), from three cameras; two also from a camera that pans to follow them.
+CMU_BENCH = OUTPUT / "datasets" / "cmu_bench"
+P3_CLIPS = {   # name: (CMU take, first frame, frames, shape seed)
+    "run": ("09_01", 0, 37, 1), "turn": ("36_02", 0, 240, 2), "jumpkick": ("90_05", 0, 129, 3), "chicken": ("18_15", 0, 210, 4),
+    "russian": ("90_30", 0, 210, 5), "sit": ("18_12", 0, 240, 6), "cartwheel": ("90_02", 0, 180, 7),
+}
+P3_CAMERAS = {"front": (15.0, 5.0, 4.6), "side": (90.0, 3.0, 4.8), "three": (40.0, 20.0, 4.8)}
+P3_PAN = {"run", "turn"}
 
 
 def heading_fix(R: np.ndarray) -> np.ndarray:
@@ -70,15 +79,37 @@ def gt_clips() -> dict:
     return out
 
 
+def p3_clips() -> dict:
+    from .body import Body
+    out = {}
+    for name, (take, a, n, seed) in P3_CLIPS.items():
+        f = CMU_BENCH / f"{take}.npz"
+        if not f.is_file():
+            continue
+        z = np.load(f)
+        R = aa_to_mat(z["pose72"][a:a + n].astype(np.float64))
+        root = z["root"][a:a + n].astype(np.float64)
+        root[:, [0, 2]] -= root[0, [0, 2]]
+        betas = np.random.default_rng(seed).normal(0, 1.2, 10).clip(-2.5, 2.5)
+        b = Body(betas)
+        # CMU hip height -> this body's pelvis offset above its own rest pelvis height (feet on the floor at rest)
+        rest_h = -b.v_rest[:, 1].min() + b.J[0, 1]
+        root[:, 1] = root[:, 1] * (b.leg_length / mean_body().leg_length) - rest_h
+        out[name] = dict(R=R, root=root, fps=30.0, betas=betas, take=take)
+    return out
+
+
 def ground_y(V: np.ndarray) -> float:
     return float(V[:, 1].min())
 
 
-def render_case(clip: dict, cam_name: str, out_dir: Path) -> dict:
-    """renders the clip from one camera to video.mp4, tracks it, saves gt.npz + landmarks.npz"""
-    b = mean_body()
+def render_case(clip: dict, cam_name: str, out_dir: Path, cams: dict | None = None, pan: bool = False) -> dict:
+    """renders the clip from one camera to video.mp4, tracks it, saves gt.npz + landmarks.npz. pan: the camera stays
+    where it is but turns to follow the body (a handheld or tripod pan)"""
+    from .body import Body
+    b = Body(clip["betas"]) if "betas" in clip else mean_body()
     R, root, fps = clip["R"], clip["root"], clip["fps"]
-    az, pitch, dist = CAMERAS[cam_name]
+    az, pitch, dist = (cams or CAMERAS)[cam_name]
     out_dir.mkdir(parents=True, exist_ok=True)
     V0 = b.skin(R[:1], root[:1])[0]
     floor = ground_y(V0)
@@ -86,9 +117,17 @@ def render_case(clip: dict, cam_name: str, out_dir: Path) -> dict:
     _, P = b.fk(R, root)
     mid = P[:, 0].mean(0)
     cam = Camera.orbit(az, pitch, dist, (mid[0], mid[1] + 0.05, mid[2]), FOCAL, *SIZE)
-    bg = background(cam, floor)
+    if pan:   # closer, and aimed at the body's smoothed path each frame
+        cam = Camera.orbit(az, pitch, dist * 0.8, (P[0, 0, 0], mid[1] + 0.05, P[0, 0, 2]), FOCAL, *SIZE)
+        k = np.ones(9) / 9
+        path = np.stack([np.convolve(np.pad(P[:, 0, i], 4, mode="edge"), k, "valid") for i in range(3)], 1)
+    cam_Rs = []
     frames, roots = [], []
     for f in range(len(R)):
+        if pan:
+            cam = Camera.look_at(cam.C, (path[f, 0], mid[1] + 0.05, path[f, 2]), FOCAL, *SIZE)
+        bg = background(cam, floor)
+        cam_Rs.append(cam.R)
         V = b.skin(R[f:f + 1], root[f:f + 1])[0]
         lift = floor - ground_y(V)          # ground lock: the lowest point stays on the floor (jumps keep root y)
         rt = root[f] + np.array([0.0, max(lift, 0.0) if clip.get("lock", True) else 0.0, 0.0])
@@ -102,7 +141,7 @@ def render_case(clip: dict, cam_name: str, out_dir: Path) -> dict:
     tr = track.track_frames(frames, fps)
     track.save(out_dir / "landmarks.npz", tr)
     np.savez_compressed(out_dir / "gt.npz", R=R, root=np.asarray(roots), fps=fps, cam_R=cam.R, cam_C=cam.C, f=cam.f,
-                        size=np.asarray(SIZE))
+                        size=np.asarray(SIZE), cam_Rs=np.asarray(cam_Rs), betas=clip.get("betas", np.zeros(10)))
     return dict(case=out_dir.name, frames=len(R), tracked=float(tr["present"].mean()))
 
 
@@ -114,15 +153,26 @@ def load_case(d: Path, model: str = "full"):
     return gt, track.load(d / ("landmarks.npz" if model == "full" else f"landmarks_{model}.npz"))
 
 
+SOLVERS = {   # name: solve_take keyword arguments
+    "p2": dict(weights={"use_lifter": 0.0, "shape": 0.0, "contact_2d": 0.0, "lock_travel": 0.0, "camera_motion": 0.0, "floor_max_deg": 20.0}),
+    "new": dict(),
+    "nolift": dict(weights={"use_lifter": 0.0}),             # Phase 3 without the learned 3D
+    "lift1": dict(weights={"use_lifter": 1.0}),              # the learned 3D only
+    "lift5": dict(weights={"use_lifter": 0.5}),              # learned and MediaPipe 3D blended
+    "lift5t": dict(weights={"use_lifter": 0.5, "lifter_abs": 0.0}),
+    "shape": dict(weights={"shape": 0.05}),                   # also estimate the performer's build
+}
+
+
 def solve(name: str, tr: dict, body=None):
-    """-> (R [N,24,3,3], root [N,3]) in the solver's world (gravity up, heading free)"""
+    """-> (R [N,24,3,3], root [N,3], body it was solved on or None for the mean) in the solver's world"""
     if name == "old":
         from video_to_motion_graph import retarget_mp33_to_smpl24
         pose72, root, _ = retarget_mp33_to_smpl24(tr["world"], tr["vis"], float(tr["fps"]))
-        return aa_to_mat(pose72.astype(np.float64)), root.astype(np.float64)
+        return aa_to_mat(pose72.astype(np.float64)), root.astype(np.float64), None
     from .solve import solve_take
-    res = solve_take(tr, body=body)
-    return res["R"], res["root"]
+    res = solve_take(tr, body=body, **SOLVERS.get(name, {}))
+    return res["R"], res["root"], res.get("body")
 
 
 def comparison_video(path: Path, d: Path, gt: dict, sols: dict, fps: float) -> None:
@@ -148,9 +198,94 @@ def comparison_video(path: Path, d: Path, gt: dict, sols: dict, fps: float) -> N
     vo.close()
 
 
+def compare3(d: Path, solvers=("p2", "new"), names=("Phase 2", "Phase 3")) -> Path:
+    """original video | a grid of truth and each solver (columns) from the front, side and three-quarter (rows), each on
+    its own body (the truth on the performer's, Phase 3 on the one it estimated). Solves are cached in solved_<s>.npz."""
+    from .body import Body
+    gt, tr = load_case(d)
+    fps = float(gt["fps"])
+    bgt = Body(gt["betas"]) if "betas" in gt and np.any(gt["betas"]) else mean_body()
+    cols = [("truth", gt["R"], gt["root"], bgt)]
+    for s, nm in zip(solvers, names):
+        f = d / f"solved_{s}.npz"
+        if f.is_file():
+            z = np.load(f)
+            R, root, b = z["R"], z["root"], (Body(z["betas"]) if np.any(z["betas"]) else mean_body())
+        else:
+            R, root, b = solve(s, tr)
+            b = b or mean_body()
+            np.savez_compressed(f, R=R, root=root, betas=b.betas)
+        # one camera sees no absolute heading: turn the solve to face the truth's mean heading, as the metrics do
+        hd = lambda Rr: np.arctan2(*Rr[:, 0][:, [0, 2], 2].mean(0))   # noqa: E731
+        Y = Rotation.from_euler("y", hd(gt["R"]) - hd(R)).as_matrix()
+        R = R.copy()
+        R[:, 0] = np.einsum("ij,njk->nik", Y, R[:, 0])
+        root = root @ Y.T
+        cols.append((nm, R, root, b))
+    W, H = 240, 320
+    views = [("front", 0), ("side", 90), ("3/4", 45)]
+    cams = [Camera.orbit(az, 8, 4.0, (0, 0.0, 0), 380, W, H) for _, az in views]
+    out = d / "compare_p3.mp4"
+    cap = cv2.VideoCapture(str(d / "video.mp4"))
+    vo = VideoOut(out, fps)
+    n = min(len(c[1]) for c in cols)
+    for fr in range(n):
+        ok, src = cap.read()
+        if not ok:
+            break
+        grid = []
+        for k, (vn, _) in enumerate(views):
+            row = []
+            for ci, (nm, R, root, b) in enumerate(cols):
+                centre = np.array([root[fr, 0], 0.0, root[fr, 2]])   # follow the body; travel shows against the floor
+                V = b.skin(R[fr:fr + 1], root[fr:fr + 1] - centre)[0]
+                V[:, 1] -= V[:, 1].min() + 0.9
+                bg = background(cams[k], -0.9)
+                img = draw_mesh(bg, cams[k], V, b.faces, colour=(150, 170, 205) if ci == 0 else (190, 165, 140))
+                row.append(label(img, f"{nm} ({vn})"))
+            grid.append(cv2.hconcat(row))
+        g = cv2.vconcat(grid)
+        sh = g.shape[0]
+        vid = cv2.resize(src, (int(src.shape[1] * sh / src.shape[0]), sh))
+        vo.write(cv2.hconcat([label(vid, "original video"), g]))
+    vo.close()
+    return out
+
+
+def proportions_video(d: Path, solver: str = "new") -> Path:
+    """the solved take on three differently built characters (travel re-locked to each one's feet)"""
+    from .body import Body
+    from .retarget import retarget_root
+    gt, tr = load_case(d)
+    fps = float(gt["fps"])
+    z = np.load(d / f"solved_{solver}.npz")
+    R, root = z["R"], z["root"]
+    src = Body(z["betas"]) if np.any(z["betas"]) else mean_body()
+    from .metrics import foot_contacts
+    con = foot_contacts(src.fk(R, root)[1], fps)[:, [0, 2, 1, 3]]
+    bodies = [("as solved", src), ("short, heavy", Body(np.r_[2.0, -2.0, 2.0, 0, 0, 0, 0, 0, 0, 0])),
+              ("tall, long legs", Body(np.r_[-2.5, 2.5, -1.0, 0, 0, 0, 0, 0, 0, 0]))]
+    roots = [retarget_root(R, root, con, src, b) for _, b in bodies]
+    W, H = 360, 480
+    cam = Camera.orbit(35, 8, 5.5, (0, 0.0, 0), 460, W, H)
+    out = d / "proportions.mp4"
+    vo = VideoOut(out, fps)
+    c0 = np.array([roots[0][:, 0].mean(), 0.0, roots[0][:, 2].mean()])
+    floors = [b.skin(R[:1], rt[:1])[0][:, 1].min() for (_, b), rt in zip(bodies, roots)]   # each stands on the floor at the start
+    for fr in range(len(R)):
+        row = []
+        for (nm, b), rt, fl in zip(bodies, roots, floors):
+            V = b.skin(R[fr:fr + 1], rt[fr:fr + 1] - c0)[0]
+            V[:, 1] -= fl + 0.9
+            row.append(label(draw_mesh(background(cam, -0.9), cam, V, b.faces), nm))
+        vo.write(cv2.hconcat(row))
+    vo.close()
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["make", "eval", "retrack"])
+    ap.add_argument("cmd", choices=["make", "make3", "eval", "retrack", "videos"])
     ap.add_argument("--model", default="full", choices=list(MODELS))
     ap.add_argument("--out", default=str(BENCH))
     ap.add_argument("--solver", default="new")
@@ -158,6 +293,17 @@ def main() -> int:
     ap.add_argument("--videos", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
+    if a.cmd == "make3":
+        for cname, clip in p3_clips().items():
+            for cam in list(P3_CAMERAS) + (["pan"] if cname in P3_PAN else []):
+                t = time.time()
+                r = render_case(clip, "side" if cam == "pan" else cam, out / f"p3_{cname}_{cam}", P3_CAMERAS, pan=cam == "pan")
+                print(json.dumps(r), f"{time.time() - t:.0f}s", flush=True)
+        return 0
+    if a.cmd == "videos":   # original | Phase 2 | Phase 3 from three sides, and the take on other proportions
+        for c in filter(None, a.cases.split(",")):
+            print(compare3(out / c, ("p2", a.solver)), proportions_video(out / c, a.solver), flush=True)
+        return 0
     if a.cmd == "make":
         for cname, clip in gt_clips().items():
             for cam in CAMERAS:
@@ -181,14 +327,17 @@ def main() -> int:
             continue
         gt, tr = load_case(d, a.model)
         t = time.time()
-        R, root = solve(a.solver, tr)
+        R, root, body = solve(a.solver, tr)
         dt = time.time() - t
-        m = metrics.against_truth(gt["R"], gt["root"], R, root, float(gt["fps"]))
+        from .body import Body
+        bgt = Body(gt["betas"]) if "betas" in gt and np.any(gt["betas"]) else None
+        m = metrics.against_truth(gt["R"], gt["root"], R, root, float(gt["fps"]), bgt, body)
         m.update(case=d.name, solver=a.solver, solve_s=round(dt, 2), tracked=round(float(tr["present"].mean()), 3))
         rows.append(m)
         print(json.dumps(m), flush=True)
         if a.videos:
             comparison_video(d / f"compare_{a.solver}.mp4", d, gt, {"truth": (gt["R"], gt["root"]), a.solver: (R, root)}, float(gt["fps"]))
+            np.savez_compressed(d / f"solved_{a.solver}.npz", R=R, root=root, betas=(body.betas if body is not None else np.zeros(10)))
     (out / f"results_{a.solver}_{a.model}.json").write_text(json.dumps(rows, indent=1))
     keys = [k for k in rows[0] if isinstance(rows[0][k], float)] if rows else []
     print("mean", json.dumps({k: round(float(np.mean([r[k] for r in rows])), 3) for k in keys}))

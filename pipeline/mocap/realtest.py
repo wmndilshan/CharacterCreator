@@ -84,14 +84,14 @@ def evaluate(names, videos: bool) -> None:
         tr = track.load(d / "landmarks.npz")
         fps = float(tr["fps"])
         out = {}
-        for sol in ("old", "new"):
+        for sol in ("p2", "new"):     # Phase 2's solver, and the current one
             t = time.time()
             if sol == "new":
                 from .solve import solve_take
                 res = solve_take(tr)
                 R, root = res["R"], res["root"]
             else:
-                R, root = solve("old", tr)
+                R, root, _ = solve("p2", tr)
             m = metrics.plausibility(R, root, fps)
             m.update(case=name, solver=sol, solve_s=round(time.time() - t, 1), frames=len(R))
             if sol == "new":
@@ -106,17 +106,17 @@ def evaluate(names, videos: bool) -> None:
             vo = VideoOut(d / "compare.mp4", fps)
             W, H = 300, 420
             Rn, rootn, res = out["new"]
-            Ro, rooto, _ = out["old"]
+            Ro, rooto, _ = out["p2"]
             for f in range(len(Rn)):
                 ok, src = cap.read()
                 if not ok:
                     break
                 s = H / src.shape[0]
                 ov = overlay(src, res, f, body)
-                row = [label(cv2.resize(src, (int(src.shape[1] * s), H)), name), label(cv2.resize(ov, (int(src.shape[1] * s), H)), "new, over the video")]
+                row = [label(cv2.resize(src, (int(src.shape[1] * s), H)), name), label(cv2.resize(ov, (int(src.shape[1] * s), H)), "Phase 3, over the video")]
                 o1, o2 = views(Ro, rooto, f, body, W, H, (175, 175, 175))
                 n1, n2 = views(Rn, rootn, f, body, W, H, (150, 170, 205))
-                row += [label(o1, "previous: front"), label(o2, "previous: side"), label(n1, "new: front"), label(n2, "new: side")]
+                row += [label(o1, "Phase 2: front"), label(o2, "Phase 2: side"), label(n1, "Phase 3: front"), label(n2, "Phase 3: side")]
                 vo.write(cv2.hconcat(row))
             vo.close()
     (REAL / "results.json").write_text(json.dumps(rows, indent=1))
