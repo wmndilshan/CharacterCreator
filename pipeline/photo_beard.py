@@ -20,10 +20,11 @@ from photo_skin import push_pull, to_linear, to_srgb    # noqa: E402
 ZONE = ("Cheek", "Nasolabial", "Upper lip", "Lower lip", "Mouth corner", "Chin", "Jawline", "Neck")
 LUM = np.float32([0.2126, 0.7152, 0.0722])
 MOUTH = (0.5025, 0.590, 0.054, 0.043)    # the mouth opening in the shared UV layout: centre and radii
-# where the red of the lips ends: direction from that centre (degrees, 90 is down) and distance in units of the opening's radii. The
-# head's own outer lip points; the red in the projected photographs of 13 people ends there too
-LIP_EDGE = np.float32([(21, 0.98), (63, 1.39), (84, 1.47), (95, 1.50), (105, 1.51), (125, 1.53), (163, 1.21), (221, 1.14), (249, 1.12), (264, 1.06),
-                       (279, 1.06), (310, 0.97)])
+# where the red of the lips ends: direction from that centre (degrees, 90 is down) and distance in units of the opening's radii.
+# Measured in photographs projected on heads that fit them (photo_warp.py), without bending the photo; people differ by 0.02-0.05
+LIP_EDGE = np.float32([(20, 1.08), (50, 1.18), (60, 1.32), (70, 1.44), (80, 1.54), (90, 1.58), (100, 1.60), (110, 1.58), (120, 1.52), (130, 1.42),
+                       (140, 1.30), (165, 1.20), (190, 1.16), (210, 1.16), (220, 1.20), (230, 1.22), (240, 1.26), (250, 1.24), (260, 1.18),
+                       (270, 1.16), (280, 1.18), (290, 1.16), (300, 1.14), (310, 1.08), (320, 1.04)])
 W = 1024            # working size; the atlas keeps its own resolution
 
 

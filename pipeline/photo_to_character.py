@@ -2619,6 +2619,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         try:
             def to_object(V):
                 return verts_f5 + apply_transfer(V - verts_f5[:5023], op) + (delta_v if not stereo_used else 0.0)
+            if warp_report["accepted"]:       # the head meets the photo's lids and lips; bent to the old landmarks they landed beside them
+                seen_views[0]["obs68"] = None
             skin_report = {"mode": "full", **photo_refine.skin(
                 out_dir, seen_views + around, V_obj_posed, np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), to_object, stereo_model,
                 uvs, tris_v, tris_vt, V_neutral_5023, np.r_[masks["left_ear"], masks["right_ear"]],

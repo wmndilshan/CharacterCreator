@@ -280,7 +280,7 @@ def test_lips_get_the_depth_of_the_photo():
     assert np.allclose(skin[int(0.45 * W) * k, W * k // 2], [0.60, 0.33, 0.24], atol=1e-3)
     q, inner = skin[::k, ::k] @ g.LUM, (g.beyond_lips(W) < -0.12) & (y > cy)
     assert np.median(q[corner & inner & (x > cx + 0.45 * rx)]) > 0.75 * np.median(q[inner & (x < cx)])      # it does not stay on the lips
-    assert g.beyond_lips(W)[int((cy - 1.2 * ry) * W), int(cx * W)] > 0.05                # the upper lip is not painted toward the nose
+    assert g.beyond_lips(W)[int((cy - 1.3 * ry) * W), int(cx * W)] > 0.05                # the upper lip is not painted toward the nose
 
 
 def test_tone_is_that_of_lit_skin():
