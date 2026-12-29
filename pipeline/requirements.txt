@@ -8,3 +8,4 @@ mediapipe>=0.10.14
 torch>=2.2          # BiSeNet face parsing (CPU build is enough)
 torchvision>=0.17
 trimesh>=4.0        # glTF export validation
+ai-edge-litert>=2.4            # optional: GNM landmarks (photo_warp.py)

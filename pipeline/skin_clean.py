@@ -165,6 +165,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     calm = human(calm)
     hue = calm * (1 - lipzone[..., None]) + wet * lipzone[..., None]
     skin = ref + dy2[..., None] + hue
+    del hue, calm, wet, rel, base, tint, slow, ry, wide, clear, bare, lid, red, dy2, black      # the photo builder has no memory to spare
     gs = np.dstack([cv2.resize(np.log(np.maximum(gen[..., c], np.float32(3e-3))), (W, W), interpolation=cv2.INTER_AREA) for c in range(3)])
     # the photographed red never lies exactly on the head's lips: where they are still skin coloured they get the lips' own
     # colour, with the light and dark of the photo
@@ -183,8 +184,10 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
         creases = need[..., 0]
     # spots, open pores and blotches of a few millimetres: as strong as in the photograph again
     band = skin - blur(skin, 10.0)
+    del ref
     band -= blur(band, 16.0)                                       # the bend of a slow shade is no spot
     even = believable(p @ LUM - blur(p @ LUM, 4.0), plain)
+    del p
     skin -= ((1 - even) * plain)[..., None] * (skin - blur(skin, 6.0))
     band *= even[..., None]
     band = band * 0.25 + (band @ LUM)[..., None] * 0.95             # in brightness more than in redness, which survives better
@@ -197,6 +200,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     lm, wm = mirror(low * ws[..., None]), mirror(ws)
     both = (low * ws[..., None] + lm) / np.maximum(ws + wm, 1e-2)[..., None]
     skin += (1 - SIDES) * (both - low) * (np.minimum(ws, wm) > 0.2)[..., None]
+    del band, low, lm, both
     # how far the photo reaches: the face itself. The neck and the ears carry hair shadows and jewellery, the ears' own folds
     # are geometry; both take the colour only
     area = (seen > 0.5).astype(np.float32) * (y < 0.79) * (y > 0.12) * (d < 0.285)
@@ -213,6 +217,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     k, soft = up(reach), 1 - 0.6 * up(lip)
     # filled places need the slower unevenness as well
     patch = np.clip(up(np.maximum(np.maximum(hole[..., 0], np.maximum(ring, np.maximum(lash, seam))), np.maximum(creases, 0.6 * model * (1 - mouth)))), 0, 1)
+    del gs, hole, model, creases, area
     out = np.empty((size, size, 3), np.float32)
     for c in range(3):
         q = up(skin[..., c]) + np.clip(1.5 * (fine(c) - up(asis[..., c])), -0.14, 0.05) * sharp

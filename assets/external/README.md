@@ -16,6 +16,8 @@ assets/external/
 │   └── face_landmarker_v2_with_blendshapes.task
 ├── face-parsing.PyTorch/           CC_FACE_PARSING_DIR
 │   └── res/cp/79999_iter.pth       BiSeNet face-parsing weights
+├── gnm/                            optional dense landmarks of the front photo (without them eyes and mouth fit less closely)
+│   └── glr_head_small.tflite       CC_GNM_LANDMARKS
 ├── mica/                           optional identity prior (without it the fit starts at the mean face)
 │   ├── src/                        CC_MICA_SRC      checkout of https://github.com/Zielon/MICA (models/arcface.py, ...)
 │   ├── mica.tar                    CC_MICA_WEIGHTS  pretrained MICA checkpoint (README link of the MICA repository)
@@ -26,6 +28,8 @@ assets/external/
 - **MediaPipe Face Landmarker**: `face_landmarker_v2_with_blendshapes.task`, linked from
   https://developers.google.com/mediapipe/solutions/vision/face_landmarker as `face_landmarker.task`. Save it under
   this name.
+- **GNM landmarks (optional)**: save `model.tflite` (33 MB) of https://huggingface.co/google/glr-v4, folder
+  `v4_0/tflite/glr_head_small`, as `gnm/glr_head_small.tflite`, and `pip install ai-edge-litert`. Apache 2.0.
 - **BiSeNet face parsing**: `git clone https://github.com/zllrunning/face-parsing.PyTorch` into this folder. Download
   `79999_iter.pth` from the repository's README link into `res/cp/`.
 - **FLAME**: registration is required. FLAME 2020 is non-commercial and may not be redistributed. For commercial use,

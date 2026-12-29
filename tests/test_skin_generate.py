@@ -260,3 +260,30 @@ def test_a_swatch_gives_brightness_and_the_photo_the_hue():
     assert abs(float(t @ g.LUM) - float(stated @ g.LUM)) < 1e-4
     assert stated[2] / stated[1] < t[2] / t[1] < seen[2] / seen[1]
     assert abs(t[2] / t[1] - seen[2] / seen[1]) < abs(t[2] / t[1] - stated[2] / stated[1])
+
+
+def test_lips_get_the_depth_of_the_photo():
+    skin = np.ones((g.SIZE, g.SIZE, 3), np.float32) * np.float32([0.60, 0.33, 0.24])
+    lips = np.zeros((W, W), np.float32)
+    y, x = (np.mgrid[0:W, 0:W] + 0.5) / W
+    cx, cy, rx, ry = g.MOUTH
+    lips[((x - cx) / (rx + 0.01)) ** 2 + ((y - cy) / (ry + 0.02)) ** 2 < 1] = 1
+    photo = np.ones((W, W, 3), np.float32) * np.float32([0.66, 0.40, 0.30])
+    photo[lips > 0] *= np.exp(np.float32([-0.35, -1.25, -1.0]))
+    plain = ((np.abs(y - 0.45) < 0.04) & (lips == 0)).astype(np.float32)
+    want = g.deepen_lips(skin, photo, lips, plain)
+    assert want == pytest.approx([-0.36, -1.27, -1.02], abs=0.05)
+    k = g.SIZE // W
+    at = skin[int((cy + ry + 0.012) * W) * k, int(cx * W) * k] / np.float32([0.60, 0.33, 0.24])
+    assert -1.6 < np.log(at[1]) < -0.9 and np.log(at[0]) > -0.6                       # deep and red, not grey
+    assert np.allclose(skin[int(0.45 * W) * k, W * k // 2], [0.60, 0.33, 0.24], atol=1e-3)
+
+
+def test_tone_is_that_of_lit_skin():
+    """half shade is redder than lit skin; the renderer lights nearly all of the face"""
+    y, x = np.mgrid[0:W, 0:W] / W
+    lit = np.clip((x - 0.2) / 0.6, 0, 1)[..., None]
+    im = (0.24 * np.float32([1.95, 1, 0.62]) * (1 - lit) + 0.42 * np.float32([1.55, 1, 0.76]) * lit).astype(np.float32)
+    ok = np.ones((W, W), np.float32)
+    t = g.person_tone(im, ok, ok)
+    assert 1.55 < t[0] / t[1] < 1.72

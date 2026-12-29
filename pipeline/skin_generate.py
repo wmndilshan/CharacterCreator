@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from photo_beard import LUM, MOUTH, W, beard_mask, blur, membrane, opening, region_masks    # noqa: E402
 import skin_clean    # noqa: E402
 import skin_regions    # noqa: E402
-from photo_skin import to_linear, to_srgb    # noqa: E402
+from photo_skin import release_memory, to_linear, to_srgb    # noqa: E402
 from face_detail import install_normal_map, mesh_texel_size_mm    # noqa: E402
 from skin_measure import folds, read_skin, regional, relief_normal, uv_normals    # noqa: E402
 
@@ -44,6 +44,9 @@ RG, BG = (1.45, 2.00), (0.52, 0.80)                  # red/green and blue/green 
 SPINE = np.float32([(0.028, 0.305), (0.050, 0.300), (0.085, 0.296), (0.120, 0.302), (0.160, 0.319), (0.195, 0.345), (0.222, 0.366), (0.255, 0.392)])
 REACH = np.float32([0.026, 0.026, 0.028, 0.028, 0.027, 0.026, 0.026, 0.024])
 CENTRE = 0.4985
+LIT = 0.6                                            # weight of the lit skin's hue
+LIP = np.float32([-0.38, -1.30, -1.05])              # lips against the cheek in portraits (log), and what the renderer's
+LIP_LIFT = np.float32([0.04, 0.28, 0.26])            # shine and scatter take from it
 MARK_GAIN = 1.35                                     # what the blur of the photo and of the atlas took from a small spot
 FOLD_MM = 2.6                                        # depth of a fold per unit of log darkness
 EYES = ((0.392, 0.402), (0.606, 0.402))              # middles of the lid openings; no skin there
@@ -196,6 +199,13 @@ def person_tone(lin, plain, face):
         clear = px[(px.max(1) < 0.72) & (lum > np.percentile(lum, 5))]
         if len(clear) > 0.05 * len(px):
             r, g, b = np.median(clear, 0)
+    # where the lamp falls on it, skin is paler than in its half shade. The renderer lights nearly all of the face: a tone taken from
+    # the middle alone looked orange there
+    lit = px[(lum > np.percentile(lum, 75)) & (lum < np.percentile(lum, 95)) & (px.max(1) < 0.97)]
+    if len(lit) > 0.03 * len(px):
+        a = np.median(lit, 0)
+        r, b = (np.float32([r / g, b / g]) ** (1 - LIT)) * (np.float32([a[0] / a[1], a[2] / a[1]]) ** LIT)
+        g = 1.0
     t = np.float32([np.clip(r / g, *RG), 1.0, np.clip(b / g, *BG)])
     return t * y / float(t @ LUM)
 
@@ -294,6 +304,30 @@ def marks_layer(lin, marks):
         q = out[Y:Y + n, X:X + n]
         out[Y:Y + n, X:X + n] = np.where(np.abs(off) > np.abs(q), off, q)
     return out
+
+
+def deepen_lips(skin, photo, lips, plain):
+    """bring the lips to the depth they have in the photograph. The projected red never covers the head's lips quite, and shine
+    lightens them again: they came out half as deep as in every photo. Changes skin (linear, full size) in place"""
+    red = (lips > 0) & (opening(W) < 0.5)
+    y, x = np.mgrid[0:W, 0:W].astype(np.float32) / W
+    small = cv2.resize(skin, (W, W), interpolation=cv2.INTER_AREA)
+    if red.sum() < 200 or (plain > 0.5).sum() < 200:
+        return None
+    lg = lambda q: np.log(np.maximum(q, 2e-3))                        # noqa: E731
+    px = lg(photo[red]) - lg(np.median(photo[plain > 0.5], 0))
+    deep = px[px[:, 1] <= np.percentile(px[:, 1], 45)]                 # the part that really is lip
+    want = np.clip(0.7 * np.median(deep, 0) + 0.3 * LIP, LIP - 0.40, LIP + 0.40)
+    base = lg(np.median(small[plain > 0.5], 0))
+    m = blur((cv2.dilate(red.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0).astype(np.float32), 1.6)
+    off = np.zeros((W, W, 3), np.float32)
+    for part, extra in ((y < MOUTH[1], -0.10), (y >= MOUTH[1], 0.05)):
+        now = np.median(lg(small[red & part]), 0) - base
+        off[part] = np.clip(want + extra * np.float32([0.6, 1, 1]) - LIP_LIFT - now, -1.0, 0.15)
+    off = np.dstack([blur(off[..., c], 4.0) for c in range(3)]) * m[..., None]
+    for c in range(3):
+        skin[..., c] *= np.exp(cv2.resize(off[..., c], (SIZE, SIZE), interpolation=cv2.INTER_LINEAR))
+    return [round(float(v), 2) for v in want]
 
 
 def unevenness(lin, ok):
@@ -431,6 +465,7 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     (a new photo build), otherwise an existing skin_photo.png is the photograph; hairy False: the photos were found to show no
     beard, so a shadow under the lip is not taken for one; stated: the colour a character sheet gave (linear), if the
     environment does not name one"""
+    release_memory()
     d = Path(out_dir)
     if fresh or not (d / "skin_photo.png").exists():
         shutil.copy2(d / "skin.png", d / "skin_photo.png")
@@ -496,7 +531,18 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     fine += cv2.resize(h.astype(np.float32) * FOLD_MM, (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
     texel = mesh_texel_size_mm(mesh[0], mesh[2], mesh[1], mesh[3], (SIZE, SIZE))
     cv2.imwrite(str(d / "skin_folds.png"), skin_regions.encode(relief_normal(fine, texel, 1.0), zones)[..., [2, 1, 0, 3]])
-    del fine
+    # and pigment; what sits in a pore is darker and browner. (Half precision: it waits here while the photo is cleaned)
+    no_lip = 1 - cv2.resize(blur(lips, 2.0), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)[..., None]
+    pigment = skin_regions.tint(SIZE, zones, lay=surface.lay, share=0.6 if MODE == "clean" else 1.0)
+    pigment *= no_lip
+    pigment -= 0.30 * pit[..., None] * np.float32([0.6, 0.9, 1.0])
+    bright = lum_log[(plain * face) > 0.5]
+    shade, sunk = skin_regions.sockets(SIZE, lum_log, seen * (1 - brow), float(np.median(bright))) if len(bright) else skin_regions.sockets(SIZE)
+    pigment += shade
+    del shade
+    pigment = pigment.astype(np.float16)
+    del fine, pit, surface, no_lip
+    release_memory()
     install_normal_map(d / "head.mtl", "skin_folds.png")
     layer = marks_layer(lin, marks)
     if MODE == "clean":                                               # the marks are in it; the plain skin is what is left without
@@ -509,14 +555,14 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
         write(d / "skin_base.png", skin)
     skin *= np.exp(layer + blemishes(1, min(len(marks) / 60.0, 1.0)))
     del layer
-    no_lip = 1 - cv2.resize(blur(lips, 2.0), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)[..., None]
-    skin *= np.exp(skin_regions.tint(SIZE, zones, lay=surface.lay, share=0.6 if MODE == "clean" else 1.0) * no_lip)
-    skin *= np.exp(-0.30 * pit[..., None] * np.float32([0.6, 0.9, 1.0]))      # what sits in a pore is darker and browner
+    lip_depth = deepen_lips(skin, lin, lips, plain * face)
+    for c in range(3):
+        skin[..., c] *= np.exp(pigment[..., c].astype(np.float32))
     write(d / "skin.png", skin)
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
                 "source": MODE,                 "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
-                "tone_stated": stated is not None, "stated_linear": None if stated is None else [round(float(v), 4) for v in stated], "fold_share": round(rest, 3), "areas": {k: round(v, 2) for k, v in strong.items()}, "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
+                "tone_stated": stated is not None, "stated_linear": None if stated is None else [round(float(v), 4) for v in stated], "fold_share": round(rest, 3), "areas": {k: round(v, 2) for k, v in strong.items()}, "eye_shade": sunk, "lip_depth": lip_depth, "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
                 "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
     if min(rep.values()) > 0.4:                                       # both brows were followed
         cv2.imwrite(str(d / "brow_map.png"), np.clip(bmap[..., [2, 1, 0, 3]] * 255, 0, 255).round().astype(np.uint8))
