@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Motion capture solver regression (pipeline/mocap): on rendered ground-truth takes (real CMU mocap skinned on SMPL,
+rendered from known cameras, tracked by MediaPipe: `python -m mocap.bench make` in pipeline/) the whole-take solver must
+stay more accurate than the per-frame retarget it replaced, smooth, inside the joint limits, and with feet that stay put.
+On a real sprint (local sample, optional) the fast legs must still follow the video.
+
+Skips (exit 0) when the benchmark has not been made (it needs the SMPL assets and is never committed).
+-> artifacts/tests/mocap_solver/report.json
+"""
+import json, os, sys, time
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "pipeline"))
+OUT = os.path.join(ROOT, "artifacts/tests/mocap_solver")
+CASES = ["walk_side", "dance_front", "walk_high"]
+checks = []
+
+
+def check(name, ok, detail=None):
+    checks.append({"name": name, "pass": bool(ok), "detail": detail})
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else "  " + json.dumps(detail, default=str)[:400]), flush=True)
+
+
+def main():
+    import numpy as np
+    from mocap import bench, metrics, track
+    from mocap.solve import E_JOINTS, _limits, mat_euler_np, solve_take
+    if not all((bench.BENCH / c / "landmarks.npz").is_file() for c in CASES):
+        print(f"skip: no benchmark at {bench.BENCH} (python -m mocap.bench make)")
+        return 0
+    os.makedirs(OUT, exist_ok=True)
+    rows = {}
+    for c in CASES:
+        gt, tr = bench.load_case(bench.BENCH / c)
+        fps = float(gt["fps"])
+        old = bench.solve("old", tr)
+        t0 = time.time()
+        res = solve_take(tr)
+        secs = time.time() - t0
+        mo = metrics.against_truth(gt["R"], gt["root"], old[0], old[1], fps)
+        mn = metrics.against_truth(gt["R"], gt["root"], res["R"], res["root"], fps)
+        rows[c] = {"old": mo, "new": mn, "solve_s": round(secs, 1)}
+        # per case the posture (PA-MPJPE) may trade a few mm for upright, grounded, smooth motion; on average it must win
+        check(f"{c}: posture as good as the old retarget (PA-MPJPE {mn['pa_mpjpe_mm']:.0f} vs {mo['pa_mpjpe_mm']:.0f} mm)",
+              mn["pa_mpjpe_mm"] < mo["pa_mpjpe_mm"] + 6.0, rows[c])
+        check(f"{c}: smoother than the old retarget (jitter {mn['jitter_ratio']:.2f}x vs {mo['jitter_ratio']:.2f}x the truth)",
+              mn["jitter_ratio"] < max(1.0, mo["jitter_ratio"]) and mn["jitter_ratio"] < 2.0, rows[c])
+        check(f"{c}: feet stay put ({mn['skate_cm_s']:.0f} cm/s)", mn["skate_cm_s"] < max(25.0, mo["skate_cm_s"]), mn)
+        check(f"{c}: lean within 8 deg ({mn['lean_deg']:.1f})", mn["lean_deg"] < 8.0, mn)
+        # every Euler joint inside its limits (5 deg slack: the limits are a soft penalty)
+        E = np.stack([mat_euler_np(res["R"][:, j]) for j in E_JOINTS], 1)
+        lo, hi = _limits()
+        worst = float(max(np.degrees(np.maximum(lo - E, 0)).max(), np.degrees(np.maximum(E - hi, 0)).max()))
+        check(f"{c}: joints inside their limits (worst {worst:.1f} deg over)", worst < 5.0, worst)
+
+
+    mean = lambda k, w: sum(r[w][k] for r in rows.values()) / len(rows)
+    check(f"mean MPJPE lower than the old retarget ({mean('mpjpe_mm', 'new'):.0f} vs {mean('mpjpe_mm', 'old'):.0f} mm)", mean("mpjpe_mm", "new") < mean("mpjpe_mm", "old"))
+    check(f"mean lean error lower ({mean('lean_deg', 'new'):.1f} vs {mean('lean_deg', 'old'):.1f} deg)", mean("lean_deg", "new") < mean("lean_deg", "old"))
+    sprint = os.path.join(ROOT, "artifacts/mocap_real/sprint/landmarks.npz")
+    if os.path.isfile(sprint):
+        res = solve_take(track.load(sprint), contacts=False)
+        legs = [round(res["reproj_px"][k]) for k in (25, 26, 27, 28)]
+        rows["sprint"] = {"legs_px": legs}
+        check(f"sprint: fast legs follow the video (knees, ankles {legs} px)", max(legs) < 45, legs)
+    json.dump({"pass": all(c["pass"] for c in checks), "checks": checks, "cases": rows}, open(os.path.join(OUT, "report.json"), "w"), indent=1, default=str)
+    ok = sum(c["pass"] for c in checks)
+    print("PASS" if ok == len(checks) else "FAIL", f"{ok}/{len(checks)}")
+    return 0 if ok == len(checks) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
