@@ -162,12 +162,21 @@ int main(int argc, char** argv) {
         check("composer drafts a dress (crew, short sleeves, waist darts, back zip) with its decisions", drafted,
               json{{"result", r}, {"pieces", dv.is_object() ? dv["pattern"]["pieces"].size() : 0}});
         check("garment view carries the design", dv.is_object() && dv.contains("design") && dv["design"].value("type", "") == "dress", dv.is_object() ? dv.value("design", json()) : json());
-        std::set<std::string> opts;
-        if (dv.is_object()) for (const auto& p : dv["parameters"]) opts.insert(p.value("name", ""));
-        check("pattern garments list the opt-in sewing and contact physics",
+        std::set<std::string> opts, perGarment;
+        for (const auto& p : e.simulationOptions()) opts.insert(p.value("name", ""));
+        if (dv.is_object()) for (const auto& p : dv["parameters"]) perGarment.insert(p.value("name", ""));
+        check("the outfit lists the opt-in sewing and contact physics; garments do not",
               opts.count("pressedSeams") && opts.count("contactFriction") && opts.count("joinedSeams") && opts.count("movingFit") &&
-                  opts.count("crossingGuard") && opts.count("threadStretch"),
+                  opts.count("crossingGuard") && opts.count("threadStretch") && !perGarment.count("crossingGuard"),
               json(std::vector<std::string>(opts.begin(), opts.end())));
+        const uint64_t revOpt = e.revision();
+        r = e.command({{"op", "set_outfit_simulation"}, {"parameter", "gravity"}, {"value", true}});
+        check("an unknown outfit simulation option is refused; revision unchanged", !r.value("ok", true) && r.value("error_code", "") == "UNKNOWN_PARAMETER" && e.revision() == revOpt, r);
+        r = e.command({{"op", "set_outfit_simulation"}, {"parameter", "crossingGuard"}, {"value", true}});
+        bool guardOn = false;
+        for (const auto& p : e.simulationOptions()) if (p.value("name", "") == "crossingGuard") guardOn = p["value"].get<bool>();
+        check("switch the crossing guard on for the outfit (refit, undoable)", r.value("ok", false) && r.value("refit", false) && guardOn, r);
+        check("undo switches it off again", e.undo());
         out["composer_dress"] = {{"created", r.value("created", json())}, {"pieces", dv.is_object() ? dv["pattern"]["pieces"].size() : 0}};
         check("undo removes the drafted dress", e.undo() && e.instanceIds().size() == 2);
     }
@@ -249,9 +258,9 @@ int main(int argc, char** argv) {
         json skirtDesign = {{"type", "skirt"}, {"waist_finish", "band"}, {"gather", 1.3}, {"length", 0.6}};
         r = e.command({{"op", "garment_command"}, {"instance", gDress}, {"command", {{"op", "compose_garment"}, {"design", skirtDesign}}}});
         check("draft the garment again from another design (gathered skirt on a waistband)", r.value("ok", false), r);
-        r = e.commands(json::array({{{"op", "set_garment_parameter"}, {"instance", gDress}, {"parameter", "crossingGuard"}, {"value", true}},
-                                    {{"op", "set_garment_parameter"}, {"instance", gDress}, {"parameter", "threadStretch"}, {"value", true}}}));
-        check("enable crossing guard + thread stretch on the garment", r.value("ok", false), r);
+        r = e.commands(json::array({{{"op", "set_outfit_simulation"}, {"parameter", "crossingGuard"}, {"value", true}},
+                                    {{"op", "set_outfit_simulation"}, {"parameter", "threadStretch"}, {"value", true}}}));
+        check("enable crossing guard + thread stretch for the outfit", r.value("ok", false), r);
         t0 = std::chrono::steady_clock::now();
         e.requestFit("composer redesign");
         fb::EngineFitResult fs;

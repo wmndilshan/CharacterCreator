@@ -132,6 +132,11 @@ public:
     nlohmann::json garmentView(const std::string& instanceId) const;   // parameters + pattern pieces/seams of one instance
     nlohmann::json fabrics() const;
     nlohmann::json lastReport() const;                     // metrics of the last finished fit
+    // The outfit's cloth-physics switches [{name, label, value}] (self collision, surface contact, pressed seams, contact
+    // friction, joined seams, moving fit, crossing guard, thread stretch; all off by default). Every garment of the
+    // outfit is simulated with them; clo3d applies them to pattern garments. Set with the engine command
+    // {"op": "set_outfit_simulation", "parameter": <name>, "value": true|false} (undoable, refits).
+    nlohmann::json simulationOptions() const;
     std::vector<std::string> instanceIds() const;
     // Front orthographic silhouette of the engine's SMPL avatar (bind pose, pattern frame: x right, y up, metres) as a
     // coverage mask with `cell` metres per texel; (x0, y0) is the world position of texel (0, h-1)'s lower-left corner.

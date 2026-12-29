@@ -871,6 +871,18 @@ const garmentTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "garment.physics", risk: "edit", scopes: ["Wardrobe"],
+    description: "Outfit cloth-physics switches (clo3d, all off by default; every garment of the outfit is simulated with them, they act on pattern garments): selfCollision (folds do not pass through each other), surfaceContact (skin between cloth points), pressedSeams (seams bend like pressed cloth), contactFriction (friction in proportion to contact pressure), joinedSeams (a stitch meets the body as one point), movingFit (cloth and a closed waist slide when pulled), crossingGuard (garments and folds cannot pass through each other while they move), threadStretch (stretch measured along the threads). Each costs fit time; switch one on for a visible problem, then refit. Current values: garment.state status.simulation.",
+    schema: z.object({
+      parameter: z.enum(["selfCollision", "surfaceContact", "pressedSeams", "contactFriction", "joinedSeams", "movingFit", "crossingGuard", "threadStretch"]),
+      value: z.boolean()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await designCmd(ctx, [{ op: "set_outfit_simulation", parameter: a.parameter, value: a.value }]);
+      return ok(String(r.summary), ctx, "command", { data: { refit: r.refit } });
+    }),
+  }),
+  defineTool({
     name: "garment.export_pattern", risk: "edit", scopes: ["Wardrobe"],
     description: "Write a printable 1:1 sewing pattern (SVG in millimetres) of one garment (instance) or of every visible garment: cut and stitch lines with each edge's seam allowance, notches, seam numbers, grainlines, labels and a 100 mm calibration square; tiles=true also writes A4 tiles with overlap for home printing. Generator garments export their drafted pattern (approximate). Default path artifacts/patterns/<instance|outfit>.svg.",
     schema: z.object({ instance: z.string().optional(), tiles: z.boolean().optional(), sheet_width_mm: z.number().min(300).max(5000).optional(), title: z.string().optional() }),

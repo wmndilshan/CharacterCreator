@@ -233,7 +233,8 @@ struct BinR {
     }
 };
 constexpr uint32_t kFitCacheMagic = 0x43464746;   // 'FGFC'
-constexpr uint32_t kFitCacheVersion = 8;      // raise it when a garment is cut or fitted differently: the key holds only its parameters
+constexpr uint32_t kFitCacheVersion = 9;      // raise it when a garment is cut or fitted differently: the key holds only its parameters
+                                              // (9: clo3d e251ab8 meshes, sews and fits differently from 8dc35d5)
 
 std::string cacheKey(const std::string& buildKey, const float* betas, const float* regionMm, const std::string& quality) {
     std::string k = buildKey + "|" + quality + "|";
@@ -409,6 +410,27 @@ void GarmentEngine::resetDocument() {
     ++version_;
 }
 
+// The outfit-level cloth-physics switches clo3d lists for pattern and outfit documents (all off by default).
+static const char* const kOutfitSimulationOptions[] = {"selfCollision", "surfaceContact", "pressedSeams", "contactFriction",
+                                                       "joinedSeams", "movingFit", "crossingGuard", "threadStretch"};
+static bool isOutfitSimulationOption(const std::string& p) {
+    for (const char* o : kOutfitSimulationOptions) if (p == o) return true;
+    return false;
+}
+static std::string outfitSimulationOptionList() {
+    std::string s;
+    for (const char* o : kOutfitSimulationOptions) { if (!s.empty()) s += ", "; s += o; }
+    return s;
+}
+
+json GarmentEngine::simulationOptions() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    json out = json::array();
+    for (const auto& p : doc::listParameters(d_->doc))
+        if (isOutfitSimulationOption(p.name)) out.push_back({{"name", p.name}, {"label", p.label}, {"value", p.currentValue}});
+    return out;
+}
+
 uint64_t GarmentEngine::revision() const { std::lock_guard<std::mutex> lk(mu_); return d_->doc.revision; }
 bool GarmentEngine::canUndo() const { std::lock_guard<std::mutex> lk(mu_); return !d_->undo.empty(); }
 bool GarmentEngine::canRedo() const { std::lock_guard<std::mutex> lk(mu_); return !d_->redo.empty(); }
@@ -469,6 +491,24 @@ json GarmentEngine::commands(const json& list) {
             c["layer"] = (st == "briefs" || st == "boxer_briefs") ? 0
                        : (st == "blouse" || st == "setin_tee" || st == "fitted_tee" ||
                           st == "school_uniform" || st == "saree_blouse" || st == "saree_nivi" || st == "saree_kandyan") ? 2 : 1;
+        }
+        // CharacterCreator: the outfit's own cloth-physics switches (clo3d phases 13-21). In an outfit every garment is
+        // simulated with the outfit's simulation settings (componentDocument), so they are set on the outfit, not on a
+        // garment; clo3d applies them to pattern garments (designed or drafted), generator garments keep their settings.
+        if (c.is_object() && c.value("op", std::string()) == "set_outfit_simulation") {
+            const std::string p = c.value("parameter", std::string());
+            if (!isOutfitSimulationOption(p))
+                return {{"ok", false}, {"failed_index", i}, {"error_code", "UNKNOWN_PARAMETER"},
+                        {"error", "'" + p + "' is not an outfit simulation option (" + outfitSimulationOptionList() + ")"}, {"issues", json::array()}, {"applied", 0}};
+            if (!c.contains("value") || !c["value"].is_boolean())
+                return {{"ok", false}, {"failed_index", i}, {"error_code", "INVALID_TYPE"}, {"error", "'value' must be true or false"},
+                        {"issues", json::array()}, {"applied", 0}};
+            const doc::ValidationResult v = doc::setParameter(next, p, c["value"], false, "user", "facebuilder");
+            if (!v.valid)
+                return {{"ok", false}, {"failed_index", i}, {"error_code", v.errorCode}, {"error", v.errorMessage}, {"issues", json::array()}, {"applied", 0}};
+            summaries.push_back(std::string(c["value"].get<bool>() ? "Switched on " : "Switched off ") + p + " for the outfit");
+            created.push_back(json::object());
+            continue;
         }
         const doc::CommandResult r = doc::applyDesignCommand(next, c, false, "user", "facebuilder", body ? &ctx : nullptr);
         if (!r.ok)
@@ -624,6 +664,7 @@ json GarmentEngine::garmentView(const std::string& id) const {
     json params = json::array();
     for (const auto& p : doc::listParameters(i->garment)) {
         if (p.name == "meshSpacingM" || p.name == "collisionOffsetM") continue;
+        if (isOutfitSimulationOption(p.name)) continue;   // outfit-level (simulationOptions / set_outfit_simulation)
         params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal},
                           {"value", p.currentValue}, {"read_only", p.readOnly}});
     }
@@ -818,7 +859,10 @@ json GarmentEngine::status() const {
     std::lock_guard<std::mutex> lk(mu_);
     int visible = 0;
     for (const auto& i : d_->doc.instances) visible += i.visible ? 1 : 0;
-    return {{"state", st == 1 ? "fitting" : st == 2 ? "ready" : "idle"}, {"phase", d_->phase}, {"progress", progress_.load()},
+    json sim = json::object();   // outfit cloth-physics switches (set_outfit_simulation)
+    for (const auto& p : doc::listParameters(d_->doc))
+        if (isOutfitSimulationOption(p.name)) sim[p.name] = p.currentValue;
+    return {{"simulation", sim}, {"state", st == 1 ? "fitting" : st == 2 ? "ready" : "idle"}, {"phase", d_->phase}, {"progress", progress_.load()},
             {"error", d_->error}, {"revision", d_->doc.revision}, {"garments", d_->doc.instances.size()}, {"visible", visible},
             {"stale", d_->fittedKey != d_->currentKey(version_.load()) || d_->fittedBetasVersion != d_->betasVersion},
             {"auto_fit", autoFit}, {"pending_auto_fit", d_->pendingSince >= 0.0}, {"can_undo", !d_->undo.empty()}, {"can_redo", !d_->redo.empty()},

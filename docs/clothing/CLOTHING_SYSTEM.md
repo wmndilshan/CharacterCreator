@@ -13,12 +13,14 @@ clothing system can do after the `feature/clothing-system` work, where the ideas
 | 2D patterns | Pieces with straight or cubic edges, per-edge seam allowance, notches, band edges, internal lines, grainline; sew/unsew, split edges, mirror copies; avatar silhouette behind the canvas | Pattern window (`pattern_ui.inl`) |
 | **Printable patterns (new)** | 1:1 SVG in millimetres: cut line offset by each edge's own allowance (mitred, bevelled beyond 4 allowances), dashed stitch line, notches through the allowance, seam numbers for matching, grainline through each piece, labels, 100 mm calibration square and ruler; pieces laid out as a cutting marker; optional A4 tiles with overlap and alignment marks | selected garment > "Export pattern (SVG 1:1)"; bridge `garment.export_pattern`; agent `garment.export_pattern`; `PatternSvg.hpp` |
 | Sewing physics | XPBD sewing constraints, seam re-projection, tacking thread (basting) for open fronts, waistband bands | clo3d `GarmentSimulation.h` |
-| **Opt-in physics per pattern garment (new in the editor)** | `pressedSeams` (seams resist bending like pressed cloth), `contactFriction` (friction in proportion to contact pressure), `joinedSeams` (a stitch meets the body as one point), `movingFit` (cloth and a closed waist slide when pulled), `crossingGuard` (cloth cannot pass through cloth while it moves), `threadStretch` (stretch and shear measured along the threads of each triangle) | checkboxes in the selected garment's parameters; `set_garment_parameter` |
+| **Outfit cloth physics (new in the editor)** | `selfCollision`, `surfaceContact`, `pressedSeams` (seams resist bending like pressed cloth), `contactFriction` (friction in proportion to contact pressure), `joinedSeams` (a stitch meets the body as one point), `movingFit` (cloth and a closed waist slide when pulled), `crossingGuard` (cloth cannot pass through cloth while it moves), `threadStretch` (stretch and shear measured along the threads of each triangle). In an outfit every garment is simulated with the outfit's settings, so they are switched for the outfit; clo3d applies them to pattern garments | Wardrobe > "Cloth Physics"; engine command `set_outfit_simulation {parameter, value}` (undoable, refits); `garment.state` `status.simulation`; agent `garment.physics` |
 | Fitting | Worker-thread fit on the character's SMPL shape; inner layers first; preview and final quality; fit cache; live XPBD cloth after the fit | `GarmentEngine::requestFit` |
 | Footwear, accessories | Procedural shoes and socks, glasses, earrings, belt, necklace | `WearablesEngine` |
 
-All six opt-in physics features are clo3d phase 18-21 work and stay **off by default**, as clo3d's own rules require:
-each is validated in clo3d on its own garments, not yet on CharacterCreator's characters and motions.
+The switches are clo3d phase 13-21 work and stay **off by default**, as clo3d's own rules require: each is validated in
+clo3d on its own garments, not yet on CharacterCreator's characters and motions. clo3d builds them into pattern garments
+only (`buildGarment`, pattern branch; the outfit combines what its parts carry), so they change nothing for an outfit of
+generator garments.
 
 ## Sources studied
 
@@ -44,9 +46,8 @@ each is validated in clo3d on its own garments, not yet on CharacterCreator's ch
 
 ## Gaps and next steps (in order)
 
-1. **Open shirt over a tucked tee (regression in `main`).** `tests/test_outfit_layers.py` B "the open shirt sits on
-   both shoulders" fails on Windows: the shirt's left half disappears behind the tee although the fit gates pass.
-   Status and findings: see "Open shirt investigation" below.
+1. **Open shirt over other garments**: fixed (below). Other layered combinations have not been surveyed for the same
+   failure; `behind_inner_layer` in the fit report is the first thing to look at.
 2. **Validate the opt-in physics on CharacterCreator garments.** Run tee + jeans, open shirt, composed dress and gathered
    skirt with each option on and off through `test_cloth_motion` / `test_outfit_layers`; switch a feature on by
    default for a garment kind only with measured seam gap, stretch, penetration and fit time.
@@ -58,6 +59,23 @@ each is validated in clo3d on its own garments, not yet on CharacterCreator's ch
 6. **Solvers:** a VBD or OGC-style contact path would need a CPU implementation that runs on the target hardware, and
    matched evidence against the XPBD path; not started.
 
-## Open shirt investigation
+## Open shirt investigation (fixed by the clo3d update)
 
-Recorded in the "Tests" section of the branch report; updated as it progresses.
+`tests/test_outfit_layers.py` (jeans, a tee tucked into them, a shirt worn open over both) failed B "the open shirt sits
+on both shoulders" on the merged `main` (red pixels left/right 12314 / 1348) while every fit gate (A) passed.
+
+| Case (same machine) | Result |
+|---|---|
+| Shirt alone | both fronts and sleeves hang from the shoulders |
+| Outfit, editor of `main` (clo3d `8dc35d5`), fit cache off | the shirt's left front and sleeve fold through the garments under it and collapse at the left shoulder; shirt `behind_inner_layer` 9, stretch max 0.65; nothing inside the body, so no gate fails |
+| Outfit, this branch (clo3d `e251ab8`), fresh fit | both fronts hang from the shoulders; `test_outfit_layers` 11/11 |
+
+The fix is the clo3d update itself (its outfit sewing and cloth-cloth changes of phases 19-21). Two traps found on
+the way:
+
+- **Stale fit cache.** Finished fits are cached under the document's build key (`cache/garment_fits`). The key does not
+  contain the engine version, so after the update the editor kept showing fits made by the old engine.
+  `kFitCacheVersion` is raised to 9: every older entry is ignored.
+- **Outfit switches and generator garments.** Switching `crossingGuard` on changes the build key, which forces a fresh
+  fit; it looked like the guard was the fix, but clo3d does not give it to generator garments. Probe comparisons must
+  run with `FB_GARMENT_NO_CACHE=1`.

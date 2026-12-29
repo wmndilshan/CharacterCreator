@@ -33,6 +33,7 @@ struct StudioState {
     // garment composer: only the keys the user set are sent (the composer chooses the rest, e.g. ease for movement)
     nlohmann::json design = {{"type", "dress"}};
     std::vector<std::string> decisions;  // the composer's choices for the last drafted garment, in plain words
+    nlohmann::json simOpts;              // outfit cloth-physics switches (refreshed with the document version)
 };
 
 static StudioState& st() { static StudioState s; return s; }
@@ -156,6 +157,7 @@ static void refresh(GarmentEngine& e) {
     if (s.seenVersion == e.version() && s.viewFor == s.sel) return;
     s.seenVersion = e.version();
     s.outfit = e.outfitView();
+    s.simOpts = e.simulationOptions();
     const auto& gs = s.outfit["garments"];
     if (gs.size() > s.lastOutfitCount && !gs.empty() && gs.back().value("garmentKind", std::string()) == "pattern") {
         s.sel = gs.back().value("instanceId", std::string());
@@ -498,6 +500,27 @@ static void drawSelected(GarmentEngine& e, CharacterCreatorContext& ctx) {
     }
 }
 
+// ---- outfit cloth physics (clo3d opt-in features; every garment of the outfit is simulated with them) ----
+static void drawPhysics(GarmentEngine& e) {
+    StudioState& s = st();
+    ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+    ImGui::TextWrapped("Off by default. They apply to pattern garments (designed, drafted or converted); a change refits the outfit.");
+    ImGui::PopStyleColor();
+    if (!s.simOpts.is_array()) return;
+    for (const auto& o : s.simOpts) {
+        const std::string name = o.value("name", std::string());
+        bool on = o.contains("value") && o["value"].is_boolean() && o["value"].get<bool>();
+        if (ImGui::Checkbox(o.value("label", name).c_str(), &on)) run(e, {{"op", "set_outfit_simulation"}, {"parameter", name}, {"value", on}});
+    }
+    if (ImGui::Button("Export outfit pattern (SVG 1:1, A4 tiles)")) {
+        const nlohmann::json r = e.exportPattern("", "artifacts/patterns/outfit.svg", {{"tiles", true}, {"title", "Outfit - sewing pattern"}});
+        s.msgErr = !r.value("ok", false);
+        s.msg = s.msgErr ? r.value("error_code", std::string()) + ": " + r.value("error", std::string())
+                         : "Pattern written to artifacts/patterns/outfit.svg (" + std::to_string(r["pieces"].size()) + " pieces, " +
+                               std::to_string(r["tiles"].size()) + " A4 tiles in artifacts/patterns/outfit_tiles)";
+    }
+}
+
 // ---- 2D pattern editor (editable pattern garments) ----
 static void drawPattern(GarmentEngine& e, CharacterCreatorContext& ctx) {
     StudioState& s = st();
@@ -791,6 +814,8 @@ static void drawGarmentStudio(CharacterCreatorContext& ctx, CharacterCreatorUISt
     }
     studioSectionHeader("Fabrics", ctx.fontBold);
     drawFabrics(e, ctx);
+    studioSectionHeader("Cloth Physics", ctx.fontBold);
+    drawPhysics(e);
     studioSectionHeader("Fit Report", ctx.fontBold);
     drawReport(e, ctx);
     (void)ui;
