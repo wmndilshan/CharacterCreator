@@ -1,6 +1,7 @@
 // in-app clo3d garment engine (see GarmentEngine.hpp).
 #include "GarmentEngine.hpp"
 #include "BodySystem.hpp"
+#include "PatternSvg.hpp"
 
 #include "avatar/ProceduralClips.h"
 #include "avatar/SmplAsset.h"
@@ -18,6 +19,8 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <unordered_map>
 #ifdef _OPENMP
 #include <omp.h>
@@ -538,6 +541,16 @@ json GarmentEngine::library() const {
                            {"color", {p.baseColor.x, p.baseColor.y, p.baseColor.z}}, {"provenance", p.provenance}});
     lib["fabric_presets"] = presets;
     lib["design_commands"] = doc::designCommandOps();
+    // Garment composer (clo3d phases 17-19): add_garment {style: "pattern", design: {...}} drafts an editable, sewn
+    // pattern from a short design, sized from the character's body. Every key is optional except `type`; a key the
+    // design leaves out gets the composer's own choice (e.g. ease cut for sitting and squatting), so callers send only
+    // what was asked for. Unknown keys, choices and out-of-range numbers are refused with the reason.
+    json composer = {{"choices", json::object()}, {"ranges", json::object()}};
+    for (const auto& [k, v] : clo3d::compose::choices()) composer["choices"][k] = v;
+    for (const auto& [k, r] : clo3d::compose::numericRanges()) composer["ranges"][k] = {r.lo, r.hi};
+    composer["colors"] = {"color", "bottom_color"};
+    composer["fabrics"] = {"fabric", "bottom_fabric"};
+    lib["composer"] = composer;
     return lib;
 }
 
@@ -552,6 +565,8 @@ json GarmentEngine::garmentView(const std::string& id) const {
             comp.pattern = patData;
         }
         out["pattern"] = doc::patternView(comp);
+        // drafted by the garment composer: its design (with "edited": true once pieces were changed by hand)
+        if (patData.design.is_object()) out["design"] = patData.design;
         json geo = json::object();
         for (const auto& pc : patData.pieces) {
             json edges = json::object();
@@ -641,6 +656,117 @@ json GarmentEngine::garmentView(const std::string& id) const {
                 out["pattern_preview"] = true;
             }
         }
+    }
+    return out;
+}
+
+json GarmentEngine::exportPattern(const std::string& instanceId, const std::string& svgPath, const json& optionsIn) {
+    const json options = optionsIn.is_object() ? optionsIn : json::object();   // {} from C++ is null
+    auto failWith = [](const std::string& code, const std::string& msg) { return json{{"ok", false}, {"error_code", code}, {"error", msg}}; };
+    if (svgPath.empty()) return failWith("INVALID_PARAMS", "an output path is needed");
+    std::vector<std::string> ids, generators;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& i : d_->doc.instances)
+            if (instanceId.empty() ? i.visible : i.instanceId == instanceId) {
+                ids.push_back(i.instanceId);
+                if (i.garment.garmentKind != "pattern") generators.push_back(i.instanceId);
+            }
+    }
+    if (ids.empty()) return failWith(instanceId.empty() ? "EMPTY_OUTFIT" : "UNKNOWN_INSTANCE",
+                                     instanceId.empty() ? "the outfit has no visible garment" : "no garment '" + instanceId + "'");
+    // generator garments: garmentView drafts (and caches) their pattern on the current body (it takes the lock itself)
+    for (const auto& id : generators) (void)garmentView(id);
+    std::vector<PatternSvgPiece> pieces;
+    bool approximate = false;
+    std::vector<std::string> skipped;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& id : ids) {
+            const doc::GarmentInstance* i = doc::findInstance(d_->doc, id);
+            if (!i) continue;
+            const clo3d::pat::PatternData* pd = nullptr;
+            if (i->garment.garmentKind == "pattern") pd = &i->garment.pattern;
+            else {
+                auto it = d_->draftPatternCache.find(id);
+                if (it != d_->draftPatternCache.end() && it->second.valid && !it->second.pattern.pieces.empty()) { pd = &it->second.pattern; approximate = true; }
+            }
+            if (!pd || pd->pieces.empty()) { skipped.push_back(i->garment.name); continue; }
+            // light tint of the garment's fabric (or a paper colour)
+            std::string fill = "#f4efe6";
+            for (const auto& f : d_->doc.fabrics)
+                if (f.id == i->fabricId) {
+                    char b[16];
+                    auto tint = [](float c) { return int(std::lround(255.0f * (0.8f + 0.2f * std::clamp(c, 0.0f, 1.0f)))); };
+                    std::snprintf(b, sizeof b, "#%02x%02x%02x", tint(f.visual.color.x), tint(f.visual.color.y), tint(f.visual.color.z));
+                    fill = b;
+                }
+            std::map<std::pair<uint64_t, uint64_t>, int> sewnBy;
+            for (const auto& s : pd->seams) { sewnBy[{s.a.piece, s.a.edge}] = int(s.id); sewnBy[{s.b.piece, s.b.edge}] = int(s.id); }
+            for (const auto& pc : pd->pieces) {
+                PatternSvgPiece out;
+                out.name = pc.name;
+                out.garment = i->garment.name;
+                out.fill = fill;
+                out.hasGrain = true;
+                out.grain[0] = pc.grainStart.x; out.grain[1] = pc.grainStart.y; out.grain[2] = pc.grainEnd.x; out.grain[3] = pc.grainEnd.y;
+                for (size_t k = 0; k < pc.edges.size() && k < pc.vertices.size(); ++k) {
+                    PatternSvgEdge e;
+                    const auto& pe = pc.edges[k];
+                    e.name = pe.name;
+                    e.allowanceMm = pe.seamAllowanceMm;
+                    e.notches = pe.notches;
+                    const auto it = sewnBy.find({pc.id, pe.id});
+                    e.seam = it == sewnBy.end() ? 0 : it->second;
+                    const int n = pe.curved ? 24 : 1;
+                    for (int t = 0; t <= n; ++t) {
+                        const clo3d::Vec2 q = clo3d::pat::edgePoint(pc, k, float(t) / float(n));
+                        e.pts.push_back(q.x); e.pts.push_back(q.y);
+                    }
+                    out.edges.push_back(std::move(e));
+                }
+                pieces.push_back(std::move(out));
+            }
+        }
+    }
+    if (pieces.empty()) return failWith("NO_PATTERN", "no pattern pieces could be drafted for the garment(s)");
+    PatternSvgOptions opt;
+    opt.sheetWidthMm = std::clamp(options.value("sheet_width_mm", 1500.0f), 300.0f, 5000.0f);
+    opt.tiles = options.value("tiles", false);
+    opt.title = options.value("title", std::string());
+    const PatternSvgResult res = buildPatternSvg(pieces, opt);
+    if (!res.ok) return failWith("EXPORT_FAILED", res.error);
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p(svgPath);
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+    auto writeFile = [](const fs::path& f, const std::string& s) {
+        const fs::path tmp = f.string() + ".tmp";
+        { std::ofstream o(tmp, std::ios::binary); if (!o) return false; o << s; if (!o) return false; }
+        std::error_code e2;
+        fs::remove(f, e2);   // MinGW: rename over an existing file fails
+        fs::rename(tmp, f, e2);
+        return !e2;
+    };
+    if (!writeFile(p, res.svg)) return failWith("WRITE_FAILED", "could not write " + svgPath);
+    json out = {{"ok", true}, {"path", svgPath}, {"width_mm", res.widthMm}, {"height_mm", res.heightMm}, {"approximate", approximate},
+                {"pieces", json::array()}, {"tiles", json::array()}, {"skipped", skipped}};
+    for (const auto& pi : res.pieces)
+        out["pieces"].push_back({{"name", pi.name}, {"width_mm", pi.w}, {"height_mm", pi.h}, {"stitch_area_m2", pi.stitchAreaM2},
+                                 {"cut_area_m2", pi.cutAreaM2}, {"stitch_perimeter_m", pi.stitchPerimeterM}});
+    if (opt.tiles) {
+        const fs::path dir = p.parent_path() / (p.stem().string() + "_tiles");
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        for (int r = 0; r < res.tileRows; ++r)
+            for (int c = 0; c < res.tileCols; ++c) {
+                char nm[48];
+                std::snprintf(nm, sizeof nm, "tile_r%02d_c%02d.svg", r + 1, c + 1);
+                if (!writeFile(dir / nm, res.tiles[size_t(r * res.tileCols + c)])) return failWith("WRITE_FAILED", "could not write tile " + std::string(nm));
+                out["tiles"].push_back((dir / nm).string());
+            }
+        out["tile_rows"] = res.tileRows;
+        out["tile_cols"] = res.tileCols;
     }
     return out;
 }

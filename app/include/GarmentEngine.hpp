@@ -137,6 +137,12 @@ public:
     // coverage mask with `cell` metres per texel; (x0, y0) is the world position of texel (0, h-1)'s lower-left corner.
     // The 2D Pattern Window draws it behind the pieces (the pieces' coordinates are in this frame).
     bool avatarSilhouette(float cell, std::vector<uint8_t>& mask, int& w, int& h, float& x0, float& y0);
+    // Printable 1:1 sewing pattern (PatternSvg.hpp) of one garment, or of every visible garment when instanceId is empty:
+    // stitch and cut lines (per-edge seam allowance), notches, seam marks, grainlines, labels and a 100 mm calibration
+    // square, written to `svgPath`. options: sheet_width_mm (marker width, default 1500), tiles (bool: A4 tiles in
+    // <svgPath stem>_tiles/), title. Generator garments export their drafted pattern ("approximate": true).
+    // Returns {ok, path, width_mm, height_mm, pieces[...], tiles[...], approximate} or {ok:false, error_code, error}.
+    nlohmann::json exportPattern(const std::string& instanceId, const std::string& svgPath, const nlohmann::json& options = {});
 
     // ---- fitting ----
     void setBetas(const float* b10);                       // the character's shape (a change marks the fit stale)

@@ -7,7 +7,9 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <thread>
+#include <vector>
 
 using nlohmann::json;
 
@@ -17,6 +19,7 @@ static void check(const std::string& name, bool ok, const json& detail = json())
     checks.push_back({{"name", name}, {"pass", ok}, {"detail", detail}});
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", name.c_str());
     if (!ok) { ++fails; std::printf("     %s\n", detail.dump().substr(0, 400).c_str()); }
+    std::fflush(stdout);
 }
 
 static bool waitFit(fb::GarmentEngine& e, fb::EngineFitResult& r, double timeoutS = 600.0) {
@@ -139,6 +142,51 @@ int main(int argc, char** argv) {
     // undo / redo
     check("undo restores the parameter", e.undo() && e.garmentView(gBlouse)["parameters"].dump().find(std::to_string(pval).substr(0, 5)) != std::string::npos);
     check("redo re-applies it", e.redo());
+    // garment composer (clo3d phases 17-19): a design drafted into an editable, sewn pattern sized from the body
+    const json dressDesign = {{"type", "dress"}, {"neckline", "crew"}, {"sleeve_left", "short"}, {"sleeve_right", "short"},
+                              {"darts", "waist"}, {"closure", "zip_back"}};
+    {
+        const json lib = e.library();
+        check("library publishes the composer's choices and ranges",
+              lib.contains("composer") && lib["composer"]["choices"].contains("type") && lib["composer"]["ranges"].contains("flare"),
+              lib.value("composer", json()));
+        const uint64_t revBefore = e.revision();
+        r = e.command({{"op", "add_garment"}, {"style", "pattern"}, {"design", {{"type", "skirt"}, {"neckline", "v"}}}});
+        check("composer refuses a property the type has not (skirt neckline); revision unchanged",
+              !r["ok"].get<bool>() && !r["error_code"].get<std::string>().empty() && e.revision() == revBefore, r);
+        r = e.command({{"op", "add_garment"}, {"style", "pattern"}, {"design", dressDesign}, {"fabric", fBlue}});
+        const std::string gDress = r.value("ok", false) ? r["created"].value("instance", "") : "";
+        const json dv = gDress.empty() ? json() : e.garmentView(gDress);
+        const bool drafted = !gDress.empty() && dv["pattern"]["pieces"].size() >= 6 && dv["pattern"]["seams"].size() >= 6 &&
+                             r["created"].contains("decisions") && !r["created"]["decisions"].empty();
+        check("composer drafts a dress (crew, short sleeves, waist darts, back zip) with its decisions", drafted,
+              json{{"result", r}, {"pieces", dv.is_object() ? dv["pattern"]["pieces"].size() : 0}});
+        check("garment view carries the design", dv.is_object() && dv.contains("design") && dv["design"].value("type", "") == "dress", dv.is_object() ? dv.value("design", json()) : json());
+        std::set<std::string> opts;
+        if (dv.is_object()) for (const auto& p : dv["parameters"]) opts.insert(p.value("name", ""));
+        check("pattern garments list the opt-in sewing and contact physics",
+              opts.count("pressedSeams") && opts.count("contactFriction") && opts.count("joinedSeams") && opts.count("movingFit") &&
+                  opts.count("crossingGuard") && opts.count("threadStretch"),
+              json(std::vector<std::string>(opts.begin(), opts.end())));
+        out["composer_dress"] = {{"created", r.value("created", json())}, {"pieces", dv.is_object() ? dv["pattern"]["pieces"].size() : 0}};
+        check("undo removes the drafted dress", e.undo() && e.instanceIds().size() == 2);
+    }
+    {   // printable pattern: a generator garment (drafted pattern) and the whole outfit with A4 tiles
+        const std::string dir = std::string(argv[2]) + ".patterns";
+        std::filesystem::remove_all(dir);
+        const json pb = e.exportPattern(gBlouse, dir + "/blouse.svg");
+        bool sane = pb.value("ok", false) && pb["pieces"].size() >= 4;
+        if (sane) for (const auto& p : pb["pieces"]) sane = sane && p["cut_area_m2"].get<double>() > p["stitch_area_m2"].get<double>() && p["stitch_area_m2"].get<double>() > 0.005;
+        check("export blouse pattern: pieces with cut area > stitch area (seam allowance)", sane && std::filesystem::file_size(dir + "/blouse.svg") > 2000 &&
+                                                                                                    pb.value("approximate", false), pb);
+        const json po = e.exportPattern("", dir + "/outfit.svg", {{"tiles", true}, {"title", "test outfit"}});
+        check("export outfit pattern with A4 tiles", po.value("ok", false) && po.value("pieces", json::array()).size() > pb.value("pieces", json::array()).size() && !po.value("tiles", json::array()).empty() &&
+                                                     std::filesystem::exists(po["tiles"][0].get<std::string>()),
+              json{{"pieces", po.value("pieces", json()).size()}, {"tiles", po.value("tiles", json()).size()}, {"error", po.value("error", "")}});
+        out["pattern_export"] = {{"blouse", pb}, {"outfit_pieces", po.value("pieces", json()).size()}, {"outfit_tiles", po.value("tiles", json()).size()}};
+        const json bad = e.exportPattern("g999", dir + "/none.svg");
+        check("export of an unknown garment is refused", !bad.value("ok", true) && bad.value("error_code", "") == "UNKNOWN_INSTANCE", bad);
+    }
     if (argc > 3 && std::string(argv[3]) == "quick") {
         out["checks"] = checks;
         std::ofstream(argv[2]) << out.dump(1);
@@ -184,6 +232,36 @@ int main(int argc, char** argv) {
     e2.init(argv[1], err);
     e2.autoFit = false;
     check("document JSON round trip (save/load)", e2.loadDocumentJson(dj, err) && e2.instanceIds().size() == e.instanceIds().size(), err);
+    {   // a composed dress fitted alone, then drafted again with the crossing guard and thread-aligned stretch
+        for (const std::string& id : e.instanceIds()) e.command({{"op", "set_garment_visibility"}, {"instance", id}, {"visible", false}});
+        r = e.command({{"op", "add_garment"}, {"style", "pattern"}, {"design", dressDesign}, {"fabric", fBlue}});
+        const std::string gDress = r.value("ok", false) ? r["created"].value("instance", "") : "";
+        check("add composed dress", !gDress.empty(), r);
+        t0 = std::chrono::steady_clock::now();
+        e.requestFit("composer");
+        fb::EngineFitResult fd;
+        const bool okd = waitFit(e, fd) && fd.ok;
+        check("composed dress fits: seam gap < 4 mm, no body penetration",
+              okd && fd.report["fit"]["seam_gap_max_mm"].get<double>() < 4.0 && fd.report["fit"]["penetrating"].get<int>() == 0,
+              okd ? fd.report["fit"] : json(fd.error));
+        out["fit_dress"] = fd.report;
+        out["fit_dress_seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        json skirtDesign = {{"type", "skirt"}, {"waist_finish", "band"}, {"gather", 1.3}, {"length", 0.6}};
+        r = e.command({{"op", "garment_command"}, {"instance", gDress}, {"command", {{"op", "compose_garment"}, {"design", skirtDesign}}}});
+        check("draft the garment again from another design (gathered skirt on a waistband)", r.value("ok", false), r);
+        r = e.commands(json::array({{{"op", "set_garment_parameter"}, {"instance", gDress}, {"parameter", "crossingGuard"}, {"value", true}},
+                                    {{"op", "set_garment_parameter"}, {"instance", gDress}, {"parameter", "threadStretch"}, {"value", true}}}));
+        check("enable crossing guard + thread stretch on the garment", r.value("ok", false), r);
+        t0 = std::chrono::steady_clock::now();
+        e.requestFit("composer redesign");
+        fb::EngineFitResult fs;
+        const bool oks = waitFit(e, fs) && fs.ok;
+        check("gathered skirt fits with the opt-in physics: seam gap < 4 mm, no body penetration",
+              oks && fs.report["fit"]["seam_gap_max_mm"].get<double>() < 4.0 && fs.report["fit"]["penetrating"].get<int>() == 0,
+              oks ? fs.report["fit"] : json(fs.error));
+        out["fit_gathered_skirt"] = fs.report;
+        out["fit_gathered_skirt_seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
     out["checks"] = checks;
     std::ofstream(argv[2]) << out.dump(1);
     std::printf("%s %d failures\n", fails ? "FAIL" : "PASS", fails);

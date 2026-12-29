@@ -113,6 +113,7 @@ add_executable(character_creator
     src/TimelineChannels.cpp
     src/GltfExporter.cpp
     src/GarmentEngine.cpp
+    src/PatternSvg.cpp
     src/WearablesEngine.cpp
     src/MeshEditor.cpp
     src/PreviewService.cpp
@@ -186,7 +187,7 @@ endif()
 if(CC_BUILD_TESTS)
     enable_testing()
     # garment engine: clo3d document -> commands -> fit -> per-garment metrics (no OpenGL)
-    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp)
+    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp src/PatternSvg.cpp)
     target_include_directories(garment_engine_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/body"
         "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/clo3d")
@@ -258,6 +259,17 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME ipc_shutdown COMMAND ipc_shutdown_test)
     set_tests_properties(ipc_shutdown PROPERTIES LABELS "unit" TIMEOUT 60)
+
+    # printable sewing patterns: cut lines against analytic offsets, notches, labels, layout, A4 tiles (no assets)
+    add_executable(pattern_svg_test "${CC_ROOT}/tests/native/pattern_svg_test.cpp" src/PatternSvg.cpp)
+    target_include_directories(pattern_svg_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(pattern_svg_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(pattern_svg_test)
+    if(MINGW)
+        target_link_options(pattern_svg_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME pattern_svg COMMAND pattern_svg_test)
+    set_tests_properties(pattern_svg PROPERTIES LABELS "unit")
 
     # clo3d body collider: the parallel exterior hull equals its serial definition and is deterministic
     add_executable(body_collider_test "${CC_ROOT}/tests/native/body_collider_test.cpp")
