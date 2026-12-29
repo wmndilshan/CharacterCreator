@@ -41,3 +41,16 @@ The defaults build the same garments as before. The patch above was regenerated 
 
 - `fitting/BlouseGarments.h`, `fitting/GarmentDocument.h`: `shoulderSlope` (0 to 0.06 m) lowers the outer end of the shoulder seam. 0, the default,
   builds the same shirt as before. The patch above does not contain these four lines.
+
+The patch above was regenerated against `8dc35d5` with these lines included before the update below.
+
+## Update 2026-12-29 (clo3d `e251ab8`, phases 14-21)
+
+The vendored copy now corresponds to clo3d `e251ab8` plus the 11 CharacterCreator-local headers. Local changes were
+carried over by a three-way merge per header (base `8dc35d5`, local, upstream `e251ab8`); `fitting/GarmentSimulation.h`
+needed two adjacent additions kept side by side, and `copyStateFrom` now copies `bastingBegin_` (marked
+`CharacterCreator:`). Ten headers were added for the include closure (garment composer, measured fabric, constrained
+triangulation, crossing guard, thread-aligned membrane, fabric measurement data, atomic file, background job,
+validators). `patches/charactercreator-local-changes.patch` was regenerated against `e251ab8` (11 headers, 54 hunks) and
+applies cleanly to it. Uncommitted work in `D:\clo3d` (phase 22) is not included. `D:\clo3d` was only read.
+Details and measurements: `docs/architecture/clo3d_integration.md`.

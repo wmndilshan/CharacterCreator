@@ -20,9 +20,16 @@
 //      a stamp that no longer matches the open document (it was edited, undone, saved or replaced since) is stale and
 //      authorizes nothing.
 //    * Discard yields a single-use authorization for exactly that stamp, consumed by the one replacement it allows.
+//
+// 3. keepOverwrittenFile(): before a save writes over an existing file, the file's content is kept in
+//    <path>.history/. Shared by the engine CLI (every save) and the desktop (when the file is not what the desktop
+//    itself last read or wrote there), so a save can never destroy another document or another program's newer edits.
 #include "GarmentDocument.h"
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -76,6 +83,53 @@ inline nlohmann::json buildKeyJson(const GarmentDocument& d) {
     return j;
 }
 inline std::string buildKey(const GarmentDocument& d) { return buildKeyJson(d).dump(); }
+
+// ---- keeping what a save overwrites ------------------------------------------------------------------------------
+inline std::string historyDir(const std::string& path) { return path + ".history"; }
+inline bool readBytes(const std::filesystem::path& path, std::string& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !f.bad();
+}
+// Copies the file at `path` (if there is one) into its history directory; nothing there is ever overwritten or
+// deleted. Name: rev-<N>.json (what document_undo reads); if that name already holds DIFFERENT content (another
+// document, or another edit with the same revision number), kept-rev-<N>-<k>.json, which document_undo ignores. A
+// file that is not a readable document is kept as kept-file-<k>. `kept`: the copy that holds the content ("" = there
+// was no file). Returns false (with `err`) when the content could not be kept: the caller must not save then.
+inline bool keepOverwrittenFile(const std::string& path, std::string& kept, std::string& err) {
+    namespace fs = std::filesystem;
+    kept.clear();
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return true;
+    std::string bytes;
+    if (!readBytes(path, bytes)) { err = "could not read the existing file " + path; return false; }
+    if (bytes.empty()) return true;
+    GarmentDocument current;
+    const bool isDocument = loadFromFile(path, current).valid;
+    const fs::path dir(historyDir(path));
+    fs::create_directories(dir, ec);
+    if (ec) { err = "could not create " + dir.string() + ": " + ec.message(); return false; }
+    const std::string rev = "rev-" + std::to_string(current.revision);
+    for (int k = 0; k < 100000; ++k) {
+        const std::string name = isDocument ? (k == 0 ? rev + ".json" : "kept-" + rev + "-" + std::to_string(k) + ".json")
+                                            : "kept-file-" + std::to_string(k + 1);
+        const fs::path target = dir / name;
+        if (fs::exists(target, ec)) {
+            std::string there;
+            if (readBytes(target, there) && there == bytes) { kept = target.generic_string(); return true; }
+            continue;
+        }
+        if (!fs::copy_file(path, target, fs::copy_options::none, ec) || ec) {
+            err = "could not keep the previous content in " + target.string() + ": " + ec.message();
+            return false;
+        }
+        kept = target.generic_string();
+        return true;
+    }
+    err = "no free name in " + dir.string();
+    return false;
+}
 
 // ---- replacement guard -------------------------------------------------------------------------------------------
 // The open document state a decision applies to. generation changes when the document is replaced; epoch changes on

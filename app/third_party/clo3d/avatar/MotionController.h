@@ -81,6 +81,7 @@ public:
     void setCrossfadeSeconds(float seconds) { crossfadeSeconds_ = std::max(0.0f, seconds); }
     float crossfadeSeconds() const { return crossfadeSeconds_; }
     bool inRestPose() const { return restPose_; }
+    bool crossfading() const { return fade_.active; }
 
     // Pause and rewind the active clip (keeps showing its first frame).
     void stop() { player_.setPlaying(false); player_.seek(0.0f); fade_ = {}; restPose_ = false; markDirty(); }
@@ -98,6 +99,7 @@ public:
     }
     static constexpr int kAPoseClip = 4;
     static constexpr int kTrouserFitClip = 5;
+    static constexpr int kAPoseTrouserFitClip = 6;
 
     // Return to the bind (T-)pose, the pose garments are fitted in.
     void resetToRestPose() { player_.setPlaying(false); player_.seek(0.0f); fade_ = {}; restPose_ = true; markDirty(); }
@@ -129,6 +131,7 @@ public:
     void setJointOverlay(const std::array<glm::quat, kSmplJointCount>& overlay) { overlay_ = overlay; overlayActive_ = true; markDirty(); }
     void clearJointOverlay() { if (overlayActive_) { overlayActive_ = false; markDirty(); } }
     bool jointOverlayActive() const { return overlayActive_; }
+    const std::array<glm::quat, kSmplJointCount>& jointOverlay() const { return overlay_; }
 
     const PoseEvaluation& evaluation() const { updatePose(); return eval_; }
 

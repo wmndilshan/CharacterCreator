@@ -33,6 +33,7 @@
 #include "SareeBlouseGarments.h"
 #include "SareeDrape.h"
 #include "../rendering/SareeDesign.h"
+#include "../core/AtomicFile.h"
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -587,10 +588,7 @@ public:
         d.design.palluStart = std::max(0.0f, d.drape.fabric.length - d.drape.fabric.palluLength);
     }
     static bool save(const OutfitDefinition& d, const std::string& path, std::string& error) {
-        std::ofstream f(path);
-        if (!f) { error = "cannot write " + path; return false; }
-        f << toJson(d).dump(2);
-        return static_cast<bool>(f);
+        return atomicWriteFile(path, toJson(d).dump(2), error);
     }
     static bool load(const std::string& path, OutfitDefinition& d, std::string& error) {
         std::ifstream f(path);

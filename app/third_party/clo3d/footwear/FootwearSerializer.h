@@ -9,6 +9,7 @@
 // keeps the product default from FootwearDefinition::make, so a file written by an older version still loads. A newer major
 // version is refused rather than misread.
 #include "FootwearDefinition.h"
+#include "../core/AtomicFile.h"
 #include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -177,10 +178,7 @@ public:
     }
 
     static bool save(const FootwearDefinition& d, const std::string& path, std::string& error) {
-        std::ofstream f(path);
-        if (!f) { error = "cannot write " + path; return false; }
-        f << toJson(d).dump(2) << "\n";
-        return true;
+        return atomicWriteFile(path, toJson(d).dump(2) + "\n", error);
     }
     static bool load(const std::string& path, FootwearDefinition& d, std::string& error) {
         std::ifstream f(path);
@@ -199,10 +197,7 @@ public:
             catch (const std::exception& e) { error = std::string("outfit file: ") + e.what(); return false; }
         }
         j["footwear"] = toJson(d);
-        std::ofstream f(outfitPath);
-        if (!f) { error = "cannot write " + outfitPath; return false; }
-        f << j.dump(2) << "\n";
-        return true;
+        return atomicWriteFile(outfitPath, j.dump(2) + "\n", error);
     }
     // hasFootwear is false for an outfit written without footwear, which is not an error.
     static bool loadFromOutfit(const std::string& outfitPath, FootwearDefinition& d, bool& hasFootwear, std::string& error) {

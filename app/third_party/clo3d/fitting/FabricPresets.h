@@ -35,7 +35,9 @@ struct FabricPreset {
     float density = 0.16f;            // kg/m^2
     float stretchStiffness = 1500.0f; // N/m
     float bendingStiffness = 4e-6f;   // N*m
-    float friction = 0.3f;
+    float friction = 0.3f;            // slip damping: fraction of slip removed per substep (every registered garment)
+    float skinFriction = 0.4f;        // Coulomb coefficient against the body (documents with contactFriction); estimated:
+                                      // published cloth-on-dry-skin values lie roughly between 0.2 (silk, synthetics) and 0.6
     // Appearance.
     Vec3 baseColor{0.16f, 0.30f, 0.62f};   // sRGB
     float roughness = 0.85f;
@@ -88,7 +90,7 @@ public:
             FabricPreset& silk = p[3];
             silk.id = FabricPresetId::SilkLike;
             silk.name = "Silk-like saree fabric (estimated)";
-            silk.density = 0.08f; silk.stretchStiffness = 2500.0f; silk.bendingStiffness = 1e-6f; silk.friction = 0.2f;
+            silk.skinFriction = 0.25f; silk.density = 0.08f; silk.stretchStiffness = 2500.0f; silk.bendingStiffness = 1e-6f; silk.friction = 0.2f;
             silk.baseColor = Vec3(0.55f, 0.06f, 0.12f);
             silk.roughness = 0.45f; silk.sheen = 0.60f;
             silk.weave = WeavePattern::Plain; silk.weaveScaleMm = 0.5f; silk.weaveStrength = 0.05f;
@@ -106,7 +108,7 @@ public:
             FabricPreset& synth = p[5];
             synth.id = FabricPresetId::SyntheticSaree;
             synth.name = "Lightweight synthetic saree fabric (estimated)";
-            synth.density = 0.09f; synth.stretchStiffness = 2000.0f; synth.bendingStiffness = 1.5e-6f; synth.friction = 0.15f;
+            synth.skinFriction = 0.25f; synth.density = 0.09f; synth.stretchStiffness = 2000.0f; synth.bendingStiffness = 1.5e-6f; synth.friction = 0.15f;
             synth.baseColor = Vec3(0.10f, 0.35f, 0.45f);
             synth.roughness = 0.50f; synth.sheen = 0.40f;
             synth.weave = WeavePattern::Plain; synth.weaveScaleMm = 0.6f; synth.weaveStrength = 0.06f;
@@ -127,7 +129,7 @@ public:
             FabricPreset& zari = p[7];
             zari.id = FabricPresetId::ZariBorder;
             zari.name = "Silk with zari border weave (estimated)";
-            zari.density = 0.12f; zari.stretchStiffness = 3500.0f; zari.bendingStiffness = 4e-6f; zari.friction = 0.2f;
+            zari.skinFriction = 0.3f; zari.density = 0.12f; zari.stretchStiffness = 3500.0f; zari.bendingStiffness = 4e-6f; zari.friction = 0.2f;
             zari.baseColor = Vec3(0.80f, 0.62f, 0.25f);
             zari.roughness = 0.35f; zari.sheen = 0.50f;
             zari.weave = WeavePattern::Twill; zari.weaveScaleMm = 0.6f; zari.weaveStrength = 0.15f;
