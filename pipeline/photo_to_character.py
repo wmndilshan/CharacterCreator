@@ -2393,6 +2393,10 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                                          {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty}, pts_w, sd_w, iod_px)
             if warp_report["accepted"]:
                 V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_p
+                turned = [photo_warp.detect(q["bgr"], [*q["lms68"].min(0), *q["lms68"].max(0)]) for q in photos[1:]]
+                d_n, warp_report["nose"] = photo_warp.nose_from_turned(
+                    V_posed_5023, F, np.r_[masks["left_eyeball"], masks["right_eyeball"]], cam_, pts_w, turned)
+                V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_n
                 R_cam, sc, f_px, tx, ty = (cam_[k] for k in ("R", "sc", "f_px", "tx", "ty"))
                 px_fit, ps_fit = project_persp(np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]]) @ R_cam.T, sc, f_px, tx, ty)
         else:

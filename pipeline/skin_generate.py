@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from photo_beard import LUM, MOUTH, W, beard_mask, blur, membrane, opening, region_masks    # noqa: E402
+from photo_beard import LUM, MOUTH, W, beard_mask, beyond_lips, blur, membrane, opening, region_masks    # noqa: E402
 import skin_clean    # noqa: E402
 import skin_regions    # noqa: E402
 from photo_skin import release_memory, to_linear, to_srgb    # noqa: E402
@@ -46,7 +46,7 @@ REACH = np.float32([0.026, 0.026, 0.028, 0.028, 0.027, 0.026, 0.026, 0.024])
 CENTRE = 0.4985
 LIT = 0.6                                            # weight of the lit skin's hue
 LIP = np.float32([-0.38, -1.30, -1.05])              # lips against the cheek in portraits (log), and what the renderer's
-LIP_LIFT = np.float32([0.04, 0.28, 0.26])            # shine and scatter take from it
+LIP_LIFT = np.float32([0.19, 0.36, 0.32])            # shine and scatter take from it
 MARK_GAIN = 1.35                                     # what the blur of the photo and of the atlas took from a small spot
 FOLD_MM = 2.6                                        # depth of a fold per unit of log darkness
 EYES = ((0.392, 0.402), (0.606, 0.402))              # middles of the lid openings; no skin there
@@ -78,15 +78,28 @@ def trace_brow(lum, side, bins=36):
     s, n = np.zeros_like(prof), np.zeros_like(prof)
     np.add.at(s, (row, col), lum[inside]); np.add.at(n, (row, col), 1)
     prof = np.where(n > 0, s / np.maximum(n, 1), np.nan)
-    out, prev = [], None
+    rows = []
     for i in range(bins):
         p = prof[i]
         if np.isnan(p).mean() > 0.3:
             continue
         p = np.interp(np.arange(49), np.nonzero(~np.isnan(p))[0], p[~np.isnan(p)])
-        p = np.convolve(np.pad(p, 2, mode="edge"), np.ones(5) / 5, "valid")
-        cost = p / p.max() + 0.10 * np.abs(grid - (prev if prev is not None else 0.0))
-        k = 6 + int(np.argmin(cost[6:43]))
+        rows.append((i, np.convolve(np.pad(p, 2, mode="edge"), np.ones(5) / 5, "valid")))
+    if not rows:
+        return None
+    # a brow is one connected line: the best path along the band. The darkest place row by row jumped to the fold of the lid and back
+    step = 3.0 * (grid[6:43, None] - grid[None, 6:43]) ** 2
+    best, back = 0.10 * np.abs(grid[6:43]), []
+    for _, p in rows:
+        total = best[None] + step
+        back.append(total.argmin(1))
+        best = total.min(1) + p[6:43] / p.max() + 0.05 * np.abs(grid[6:43])
+    path = [int(best.argmin())]
+    for b in back[:0:-1]:
+        path.append(int(b[path[-1]]))
+    out = []
+    for (i, p), k in zip(rows, path[::-1]):
+        k += 6
         top, low = p[:k].max(), p[k + 1:].max()
         level = min(top, low)
         c = 1 - p[k] / level
@@ -95,7 +108,6 @@ def trace_brow(lum, side, bins=36):
         edge = p[k] + 0.55 * (level - p[k])
         lo = k - int(np.argmax(p[:k + 1][::-1] > edge)); hi = k + int(np.argmax(p[k:] > edge))
         out.append(((i + 0.5) / bins, (grid[lo] + grid[hi]) / 2, max((grid[hi] - grid[lo]) / 2, 0.08), c))
-        prev = out[-1][1]
     if len(out) < bins // 3:
         return None
     o = np.array(out)
@@ -315,16 +327,22 @@ def deepen_lips(skin, photo, lips, plain):
     if red.sum() < 200 or (plain > 0.5).sum() < 200:
         return None
     lg = lambda q: np.log(np.maximum(q, 2e-3))                        # noqa: E731
-    px = lg(photo[red]) - lg(np.median(photo[plain > 0.5], 0))
-    deep = px[px[:, 1] <= np.percentile(px[:, 1], 45)]                 # the part that really is lip
-    want = np.clip(0.7 * np.median(deep, 0) + 0.3 * LIP, LIP - 0.40, LIP + 0.40)
+    past = beyond_lips(W)
+    clear = red & (past < -0.05) & (past > -0.30) & (y > MOUTH[1] + 0.8 * MOUTH[3])      # the lower lip, away from the gap of the mouth
+    px = lg(photo[clear]) - lg(np.median(photo[plain > 0.5], 0))
+    want = np.clip(0.85 * np.median(px, 0) + 0.15 * LIP, LIP - 0.40, LIP + 0.80)
     base = lg(np.median(small[plain > 0.5], 0))
-    m = blur((cv2.dilate(red.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0).astype(np.float32), 1.6)
+    m = 1 - smooth(-0.05, 0.09, past)
     off = np.zeros((W, W, 3), np.float32)
     for part, extra in ((y < MOUTH[1], -0.10), (y >= MOUTH[1], 0.05)):
         now = np.median(lg(small[red & part]), 0) - base
         off[part] = np.clip(want + extra * np.float32([0.6, 1, 1]) - LIP_LIFT - now, -1.0, 0.15)
-    off = np.dstack([blur(off[..., c], 4.0) for c in range(3)]) * m[..., None]
+        # the gap of the mouth and the corners' shadow lie on the lips wherever photo and head differ by a hair: a lip has one colour,
+        # and only little light and shade
+        d = lg(small[part]) - base - now
+        dy = d @ LUM
+        off[part] += skin_clean.press(dy, 0.15, 0.20)[:, None] - dy[:, None] - 0.7 * (d - dy[:, None])
+    off = np.dstack([blur(off[..., c], 2.0) for c in range(3)]) * m[..., None]
     for c in range(3):
         skin[..., c] *= np.exp(cv2.resize(off[..., c], (SIZE, SIZE), interpolation=cv2.INTER_LINEAR))
     return [round(float(v), 2) for v in want]
@@ -430,16 +448,9 @@ def generate(tone, lip, cheek=0.09, nose=0.12, seed=1, regional=None, uneven=(1.
     del dots, pore, zone, blood, melanin
     if regional is not None:
         out *= np.exp(cv2.resize(regional, (SIZE, SIZE), interpolation=cv2.INTER_LINEAR))
-    # lips: two dips and a middle notch in the upper line, creases that run across the lip, a soft border
+    # lips: creases that run across the lip, a soft border
     cx, cy, rx, ry = MOUTH
-    u = (x - cx) / (rx + 0.006)
-    a = np.sqrt(np.clip(1 - u * u, 0, 1))
-    up_h = 0.0155 * a ** 0.8 * (1 - 0.20 * np.exp(-(u / 0.13) ** 2) + 0.10 * np.exp(-((np.abs(u) - 0.27) / 0.14) ** 2))
-    low_h = 0.0215 * a ** 0.7
-    top, bottom = cy - ry * a - up_h, cy + ry * a + low_h
-    e = 0.0085                                       # the red of the lip fades into the skin, it has no drawn outline
-    m = smooth(-e, 0.6 * e, y - top) * smooth(-e, 0.6 * e, bottom - y) * (1 - smooth(0.90, 1.05, np.abs(u)))
-    m *= 0.90
+    m = 0.90 * (1 - smooth(-0.06, 0.10, beyond_lips(SIZE)))      # the red of the lip fades into the skin, it has no drawn outline
     ang = np.arctan2((y - cy) / ry, (x - cx) / rx)
     crease = np.interp(ang.ravel(), np.linspace(-np.pi, np.pi, 721), np.convolve(np.random.default_rng(seed + 5).standard_normal(721), [0.25, 0.5, 0.25], "same")).reshape(ang.shape).astype(np.float32)
     inner = 1 - smooth(1.0, 1.35, np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))

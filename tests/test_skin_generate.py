@@ -264,19 +264,23 @@ def test_a_swatch_gives_brightness_and_the_photo_the_hue():
 
 def test_lips_get_the_depth_of_the_photo():
     skin = np.ones((g.SIZE, g.SIZE, 3), np.float32) * np.float32([0.60, 0.33, 0.24])
-    lips = np.zeros((W, W), np.float32)
+    lips = (g.beyond_lips(W) < 0).astype(np.float32)
     y, x = (np.mgrid[0:W, 0:W] + 0.5) / W
     cx, cy, rx, ry = g.MOUTH
-    lips[((x - cx) / (rx + 0.01)) ** 2 + ((y - cy) / (ry + 0.02)) ** 2 < 1] = 1
     photo = np.ones((W, W, 3), np.float32) * np.float32([0.66, 0.40, 0.30])
     photo[lips > 0] *= np.exp(np.float32([-0.35, -1.25, -1.0]))
     plain = ((np.abs(y - 0.45) < 0.04) & (lips == 0)).astype(np.float32)
+    corner = (lips > 0) & (x > cx + 0.3 * rx) & (y > cy)
+    skin[np.repeat(np.repeat(corner, g.SIZE // W, 0), g.SIZE // W, 1)] *= 0.3            # the shadow of one corner of the mouth
     want = g.deepen_lips(skin, photo, lips, plain)
     assert want == pytest.approx([-0.36, -1.27, -1.02], abs=0.05)
     k = g.SIZE // W
     at = skin[int((cy + ry + 0.012) * W) * k, int(cx * W) * k] / np.float32([0.60, 0.33, 0.24])
     assert -1.6 < np.log(at[1]) < -0.9 and np.log(at[0]) > -0.6                       # deep and red, not grey
     assert np.allclose(skin[int(0.45 * W) * k, W * k // 2], [0.60, 0.33, 0.24], atol=1e-3)
+    q, inner = skin[::k, ::k] @ g.LUM, (g.beyond_lips(W) < -0.12) & (y > cy)
+    assert np.median(q[corner & inner & (x > cx + 0.45 * rx)]) > 0.75 * np.median(q[inner & (x < cx)])      # it does not stay on the lips
+    assert g.beyond_lips(W)[int((cy - 1.2 * ry) * W), int(cx * W)] > 0.05                # the upper lip is not painted toward the nose
 
 
 def test_tone_is_that_of_lit_skin():
@@ -287,3 +291,14 @@ def test_tone_is_that_of_lit_skin():
     ok = np.ones((W, W), np.float32)
     t = g.person_tone(im, ok, ok)
     assert 1.55 < t[0] / t[1] < 1.72
+
+
+def test_a_dark_lid_fold_under_the_brow_is_not_part_of_it():
+    """heavy lashes and the fold of the lid are darker than the middle of the brow: the brow stays one line"""
+    lum = np.full((W, W), 0.45, np.float32)
+    t, a, inside = g.brow_zone(W, 1)
+    lum[inside & (np.abs(a + 0.35) < 0.22)] = 0.22
+    lum[inside & (np.abs(a - 0.62) < 0.18) & (t > 0.3) & (t < 0.6)] = 0.15
+    o = g.trace_brow(lum, 1)
+    assert o is not None and o[:, 0].max() - o[:, 0].min() > 0.8
+    assert np.abs(o[:, 1] + 0.35).max() < 0.12

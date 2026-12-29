@@ -20,7 +20,7 @@ CAP_MM = 3.5
 MAX_YAW_DEG = 25.0
 BROAD, FINE = 0.016, 0.0055                             # metres: reach of a point's pull
 BROAD_STIFF, FINE_STIFF = 25.0, 0.8                      # how reluctantly it follows; a freer broad field moved heads away from their scans
-FINE_GROUPS = ("eyes", "mouth", "brows", "nose")
+FINE_GROUPS = ("eyes", "mouth", "brows", "nose", "chin")
 
 
 def model_path():
@@ -60,10 +60,74 @@ def detect(bgr, box):
 
 
 def _field(X, at, d, w, sigma, stiff):
-    """regularised Gaussian field through the shifts d (n x 2) at the places at (n x 3), read at X"""
+    """regularised Gaussian field through the shifts d (n x 2 or 3) at the places at (n x 3), read at X"""
     K = np.exp(-((at[:, None] - at[None]) ** 2).sum(-1) / (2 * sigma ** 2))
     c = np.linalg.solve(K + np.diag(stiff / np.maximum(w, 1e-3)), d)
     return np.exp(-((X[:, None] - at[None]) ** 2).sum(-1) / (2 * sigma ** 2)) @ c
+
+
+def _place(L, N, w, p, nose):
+    """camera of a turned photo of the same head: (camera, weights) or None. Placed without the nose, or it would hide what is wrong there"""
+    from scipy.optimize import least_squares
+    from photo_dense import _camera, project
+    size, best = float(np.ptp(p, axis=0).max()), None
+    for yaw in (-45.0, 45.0):
+        a = np.radians(yaw)
+        R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        vis = np.clip((N @ R[2] - 0.25) / 0.3, 0, 1) * w
+        if (vis > 0.05).sum() < 40:
+            continue
+        Q, sc = L @ R.T, 0.75 * size / np.ptp(L[:, 1])
+        c0 = {"R": R, "sc": sc, "f_px": 0.8 * sc, "tx": p[:, 0].mean() - sc * Q[:, 0].mean(), "ty": p[:, 1].mean() + sc * Q[:, 1].mean()}
+        r = least_squares(lambda q: ((project(L, _camera(c0, q, 0.35 * size)) - p) / size * 100 * np.sqrt(vis * ~nose)[:, None]).ravel(),
+                          np.zeros(6), loss="soft_l1", f_scale=1.5, max_nfev=60)
+        if best is None or r.cost < best[2]:
+            best = _camera(c0, r.x, 0.35 * size), vis, r.cost
+    return best and best[:2]
+
+
+def nose_from_turned(V_posed, faces, eyeballs, cam, points, turned):
+    """-> (shift, report). From the front nobody can tell how far a nose stands out or tips up. turned: [(points, spread)] of photos
+    from about 45 degrees; full profiles brought nothing on scanned people, and other parts of the face change between photos"""
+    from photo_dense import project
+    P = json.loads(POINTS.read_text())
+    ids, group, tri, bary = (np.array(P[k]) for k in ("ids", "group", "tri", "bary"))
+    f = np.cross(V_posed[faces[:, 1]] - V_posed[faces[:, 0]], V_posed[faces[:, 2]] - V_posed[faces[:, 0]])
+    n = np.zeros_like(V_posed)
+    for k in range(3):
+        np.add.at(n, faces[:, k], f)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    L, N = (np.einsum("lk,lkc->lc", bary, q[tri]) for q in (V_posed, n))
+    w = ~np.isin(group, ("mouth",)) / (np.array(P["spread_mm"]) ** 2 + 0.5)
+    H, b, used = 0.1 * np.eye(3) + np.zeros((len(L), 3, 3)), np.zeros((len(L), 3)), []
+
+    def see(c, vis, p):
+        nonlocal H, b
+        depth = c["f_px"] / (c["f_px"] / c["sc"] - (L @ c["R"].T)[:, 2])
+        e = (p - project(L, c)) / depth[:, None] * [1, -1]                       # metres right, up
+        far = np.linalg.norm(e, axis=1)
+        if np.average(far, weights=vis + 1e-9) > 0.0025:                         # another face or expression
+            return False
+        vis = vis / (1 + (far / 0.004) ** 2)
+        A = c["R"][:2]
+        H = H + vis[:, None, None] * (A.T @ A)
+        b = b + vis[:, None] * (e @ A)
+        return True
+    see(cam, np.clip((N @ cam["R"][2] - 0.25) / 0.3, 0, 1) * w, points[ids])
+    for p, _ in turned:
+        placed = _place(L, N, w, p[ids], group == "nose")
+        yaw = float(np.degrees(np.arctan2(placed[0]["R"][0, 2], placed[0]["R"][2, 2]))) if placed else 0.0
+        if 28 < abs(yaw) < 65 and see(*placed, p[ids]):
+            used.append(round(yaw))
+    if not used:
+        return np.zeros_like(V_posed), {"accepted": False, "reason": "no matching photo from about 45 degrees"}
+    m = group == "nose"
+    near = np.sqrt(((V_posed[:, None] - L[m][None]) ** 2).sum(-1).min(1))
+    s = np.clip((0.022 - near) / 0.012, 0, 1)[:, None] * _field(V_posed, L[m], np.linalg.solve(H, b[..., None])[m, :, 0], np.trace(H, axis1=1, axis2=2)[m], 0.012, 2.0)
+    size = np.linalg.norm(s, axis=1, keepdims=True)
+    s *= 0.004 * np.tanh(size / 0.004) / np.maximum(size, 1e-9)
+    s[eyeballs] = 0
+    return s, {"accepted": True, "yaw_deg": used, "tip_mm": [round(1e3 * float(v), 1) for v in s[int(np.argmax(V_posed[:, 2] * (np.linalg.norm(V_posed - L[m].mean(0), axis=1) < 0.03)))]]}
 
 
 def fit(V_neutral, V_posed, masks, cam, points, spread, iod_px):

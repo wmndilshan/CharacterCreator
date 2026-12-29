@@ -20,7 +20,10 @@ from photo_skin import push_pull, to_linear, to_srgb    # noqa: E402
 ZONE = ("Cheek", "Nasolabial", "Upper lip", "Lower lip", "Mouth corner", "Chin", "Jawline", "Neck")
 LUM = np.float32([0.2126, 0.7152, 0.0722])
 MOUTH = (0.5025, 0.590, 0.054, 0.043)    # the mouth opening in the shared UV layout: centre and radii
-LIP = (0.013, 0.022)     # height of the upper and lower lip's red around it
+# where the red of the lips ends: direction from that centre (degrees, 90 is down) and distance in units of the opening's radii. The
+# head's own outer lip points; the red in the projected photographs of 13 people ends there too
+LIP_EDGE = np.float32([(21, 0.98), (63, 1.39), (84, 1.47), (95, 1.50), (105, 1.51), (125, 1.53), (163, 1.21), (221, 1.14), (249, 1.12), (264, 1.06),
+                       (279, 1.06), (310, 0.97)])
 W = 1024            # working size; the atlas keeps its own resolution
 
 
@@ -49,14 +52,20 @@ def region_masks(obj, size):
     grow = np.ones((size // 64 + 1,) * 2, np.uint8)
     zone = cv2.morphologyEx(mask(ZONE), cv2.MORPH_CLOSE, grow)
     # the "lip" regions reach to the nose and the chin; the red of the lips is only the rim of the mouth opening
-    (cx, cy, rx, ry), (up, low) = MOUTH, LIP
+    cx, cy = MOUTH[:2]
     x, y = np.meshgrid((np.arange(size) + 0.5) / size - cx, (np.arange(size) + 0.5) / size - cy)
-    w = np.where(y > 0, low, up)
-    lips = ((x / (rx + 0.004)) ** 2 + (y / (ry + w)) ** 2 < 1).astype(np.float32)
+    lips = (beyond_lips(size) < 0).astype(np.float32)
     # no beard grows on the nose or the lower lids, and both are dark enough to be taken for one
     zone[(y + cy < 0.522) & (np.abs(x) < 0.155)] = 0
     zone[(y + cy < 0.475) & (np.abs(x) < 0.215)] = 0
     return zone, mask(("Cheek", "Forehead", "Nasolabial")), lips
+
+
+def beyond_lips(size):
+    """distance past the edge of the lips in units of the mouth opening's radii (0.1 is about 1.7 mm); negative on the lips and in the mouth"""
+    x, y = np.meshgrid(((np.arange(size) + 0.5) / size - MOUTH[0]) / MOUTH[2], ((np.arange(size) + 0.5) / size - MOUTH[1]) / MOUTH[3])
+    edge = np.interp(np.degrees(np.arctan2(y, x)), LIP_EDGE[:, 0], LIP_EDGE[:, 1], period=360)
+    return (np.hypot(x, y) - np.maximum(edge, 1.0)).astype(np.float32)
 
 
 def opening(size):

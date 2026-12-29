@@ -84,3 +84,33 @@ def test_turned_and_foreign_points_change_nothing(m):
 def test_without_the_model_file_the_step_is_skipped(monkeypatch, tmp_path):
     monkeypatch.setenv("CC_GNM_LANDMARKS", str(tmp_path / "none.tflite"))
     assert not w.available()
+
+
+def view(yaw):
+    a = np.radians(yaw)
+    return dict(CAM, R=np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]))
+
+
+def seen_from(V, cam):
+    P = json.loads(w.POINTS.read_text())
+    p = np.zeros((729, 2))
+    p[P["ids"]] = photo_dense.project(np.einsum("lk,lkc->lc", np.array(P["bary"]), V[np.array(P["tri"])]), cam)
+    return p, np.full(729, 0.003 * IOD)
+
+
+def test_a_nose_is_corrected_in_depth_from_turned_photos_only(m):
+    V, masks = m
+    pc.install_chumpy_shim()
+    F = np.asarray(pickle.load(open(pc.flame_model("generic_model.pkl"), "rb"), encoding="latin1")["f"], int)
+    balls = np.r_[masks["left_eyeball"], masks["right_eyeball"]]
+    tip = V[masks["nose"]][V[masks["nose"], 2].argmax()]
+    true = V + np.array([0, 0.0015, 0.003]) * np.exp(-((V - tip) ** 2).sum(1) / (2 * 0.010 ** 2))[:, None]
+    at = np.linalg.norm(V - tip, axis=1) < 0.006
+    front = seen_from(true, CAM)[0]
+    d, rep = w.nose_from_turned(V, F, balls, CAM, front, [seen_from(true, view(45)), seen_from(true, view(-40))])
+    assert rep["accepted"] and len(rep["yaw_deg"]) == 2
+    assert np.linalg.norm((V + d - true)[at], axis=1).mean() < 0.6 * np.linalg.norm((V - true)[at], axis=1).mean()
+    assert not d[balls].any() and np.abs(d[np.linalg.norm(V - tip, axis=1) > 0.05]).max() < 1e-4
+    for turned in ([], [seen_from(true, view(88))], [(seen_from(true, view(45))[0] * [1.0, 1.5], None)]):       # none, a profile, another face
+        d, rep = w.nose_from_turned(V, F, balls, CAM, front, turned)
+        assert not rep["accepted"] and not d.any()

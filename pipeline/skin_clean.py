@@ -13,7 +13,7 @@ Used by skin_generate.build() (CC_SKIN_SOURCE=clean, the default)."""
 import cv2
 import numpy as np
 
-from photo_beard import LUM, MOUTH, W, blur, membrane, opening
+from photo_beard import LUM, W, beyond_lips, blur, membrane, opening
 from skin_measure import CENTRE, mirror
 
 SIDES = 0.35              # share of the slow left-right difference that is kept
@@ -143,7 +143,7 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     rel = base - ref
     dy = rel @ LUM
     under = np.clip(1.5 - (((x - CENTRE) / 0.075) ** 2 + ((y - 0.520) / 0.030) ** 2), 0, 1)      # the shadow of the nose
-    lipzone = 1 - smooth(0.80, 1.05, np.sqrt(((x - MOUTH[0]) / (MOUTH[2] + 0.034)) ** 2 + ((y - MOUTH[1]) / (MOUTH[3] + 0.030)) ** 2))
+    lipzone = 1 - smooth(0.06, 0.34, beyond_lips(W))
     dark = DEEP * (1 - 0.5 * under)
     # lashes and what they shade are cut out round the eyes; pressing them flat left patches with an outline
     lash = blur(cv2.dilate(smooth(*LASHES, -dy) * socket, np.ones((9, 9), np.uint8)), 5.0)
