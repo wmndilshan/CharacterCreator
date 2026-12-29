@@ -4770,6 +4770,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     ViewportMetrics vm = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui);
 
     if (ui.pendingWorkspace >= 0) { applyWorkspace(ctx, act, ui, ui.pendingWorkspace); ui.pendingWorkspace = -1; vm = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui); }
+    if (ui.openVideoTab && ui.animEditor != 0 && ui.animEditor != 3) ui.animEditor = 0;   // the library (Video tab) is shown there
     drawDirectFaceHandles(ctx, act, ui, vm);
     drawViewportHudOverlays(ctx, act, ui, vm);
     drawBodyHudPill(ctx, act, ui, vm);

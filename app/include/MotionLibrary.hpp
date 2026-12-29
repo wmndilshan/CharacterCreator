@@ -37,4 +37,17 @@ struct StickPose { glm::vec3 p[24]; bool ok = false; };
 StickPose stickOfMotion(const BodySystem& body, const std::string& name, double t);
 StickPose stickOfClip(const NlaClip& clip, float t);
 
+// A video tracked into a motion by pipeline/video_to_clip.py: one folder with take.json, the pose bins and preview frames
+// (the video with the tracked skeleton drawn on it). Loading one registers it as the library motion "Video: <name>".
+struct VideoTake {
+    std::string name, dir, video, bin, rootBin;
+    float fps = 30.0f, duration = 0.0f, trackedRatio = 0.0f, previewFps = 15.0f;
+    int frames = 0, previewCount = 0;
+};
+bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err);
+std::vector<VideoTake> listVideoTakes(const std::string& takesDir);              // newest first
+std::string videoTakeMotion(const std::string& takeName);                       // "Video: <name>"
+bool loadVideoTake(BodySystem& body, const VideoTake& take, std::string& err);  // registers (or replaces) its motion
+std::string videoTakeFrame(const VideoTake& take, float seconds);               // preview jpg nearest that take time, or ""
+
 }  // namespace fb

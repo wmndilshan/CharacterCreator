@@ -706,7 +706,7 @@
                              "body.motion_graph.add_edge", "body.motion_graph.update_edge", "body.motion_graph.remove_edge",
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
-                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video",
+                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video", "body.motion.track_video",
                              "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
@@ -1711,6 +1711,21 @@
                             b.markPoseDirty();
                             res["graph_json"] = outG;
                             res["nodes"] = int(b.motionGraph.nodes().size());
+                        } else if (op == "body.motion.track_video") {   // video -> tracked take -> library motion "Video: <name>"
+                            std::string vp = v.value("video_path", std::string());
+                            if (vp.empty() || !fs::exists(fs::u8path(vp))) { bad("NOT_FOUND", "video file not found"); return; }
+                            std::string lerr;
+                            fb::VideoTake take;
+                            const std::string tj = cc::app::trackVideoTake(vp, v.value("name", std::string()), float(num("start", 0.0)), float(num("end", 0.0)), &lerr);
+                            if (tj.empty() || !fb::readVideoTake(tj, take, lerr) || !fb::loadVideoTake(b, take, lerr)) { bad("TRACK_FAILED", lerr.empty() ? "video_to_clip.py failed" : lerr); return; }
+                            const std::string motion = fb::videoTakeMotion(take.name);
+                            if (ctx.timeline)   // a re-tracked take bakes again
+                                for (auto& c : ctx.timeline->clips) if (c.source == "motion:" + motion) c.source += " (replaced)";
+                            res["motion"] = motion;
+                            res["take"] = tj;
+                            res["duration"] = take.duration;
+                            res["frames"] = take.frames;
+                            res["tracked_ratio"] = take.trackedRatio;
                         } else if (op == "body.motion_graph.bake") {
                             if (!b.motionGraph.loaded() || !ctx.timeline) { bad("UNAVAILABLE", "motion graph or timeline unavailable"); return; }
                             double sec = num("seconds", 4.0);

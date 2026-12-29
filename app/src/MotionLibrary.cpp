@@ -2,12 +2,16 @@
 
 #include "BodySystem.hpp"
 #include "StudioPresets.hpp"
+#include "cc/platform/Platform.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 
 namespace fb {
 
@@ -20,6 +24,7 @@ std::string lower(std::string s) {
 const char* motionCategory(const std::string& name) {
     const std::string n = lower(name);
     auto has = [&](std::initializer_list<const char*> ws) { for (const char* w : ws) if (n.find(w) != std::string::npos) return true; return false; };
+    if (n.rfind("video: ", 0) == 0) return "Captured";
     if (has({"dance", "moonwalk", "pop hits"})) return "Dance";
     if (has({"squat", "jumping", "stretch"})) return "Exercise";
     if (has({"wave", "talk", "look"})) return "Gesture";
@@ -151,6 +156,61 @@ std::vector<MotionItem> motionLibrary(const BodySystem* body) {
     std::stable_sort(out.begin(), out.end(), [&](const MotionItem& a, const MotionItem& b) { return rank(a.category) < rank(b.category); });
     for (const auto& e : kExprStyleLibrary) out.push_back({e.label, kExprStyleCategories[size_t(e.category)], 2.0f, true});
     return out;
+}
+
+bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err) {
+    namespace fs = std::filesystem;
+    std::ifstream f{cc::platform::fromUtf8(takeJson)};
+    if (!f) { err = "cannot open " + takeJson; return false; }
+    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    if (!j.is_object() || !j.value("ok", false) || !j.contains("bin")) { err = takeJson + " is not a finished take"; return false; }
+    const fs::path dir = cc::platform::fromUtf8(takeJson).parent_path();
+    out = VideoTake{};
+    out.name = j.value("name", cc::platform::toUtf8(dir.filename()));
+    out.dir = cc::platform::toUtf8(dir);
+    out.video = j.value("video", std::string());
+    out.bin = cc::platform::toUtf8(dir / cc::platform::fromUtf8(j.value("bin", std::string())));
+    out.rootBin = cc::platform::toUtf8(dir / cc::platform::fromUtf8(j.value("root_bin", std::string())));
+    out.fps = j.value("fps", 30.0f);
+    out.frames = j.value("frames", 0);
+    out.duration = j.value("duration", 0.0f);
+    out.trackedRatio = j.value("tracked_ratio", 0.0f);
+    if (j.contains("preview") && j["preview"].is_object()) {
+        out.previewFps = j["preview"].value("fps", 15.0f);
+        out.previewCount = j["preview"].value("count", 0);
+    }
+    if (out.fps <= 0.0f || out.frames < 4) { err = takeJson + ": no frames"; return false; }
+    return true;
+}
+
+std::vector<VideoTake> listVideoTakes(const std::string& takesDir) {
+    namespace fs = std::filesystem;
+    std::vector<std::pair<fs::file_time_type, VideoTake>> found;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(cc::platform::fromUtf8(takesDir), ec)) {
+        const fs::path tj = e.path() / "take.json";
+        VideoTake t;
+        std::string err;
+        if (e.is_directory(ec) && fs::exists(tj, ec) && readVideoTake(cc::platform::toUtf8(tj), t, err)) found.push_back({fs::last_write_time(tj, ec), t});
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<VideoTake> out;
+    for (auto& f : found) out.push_back(std::move(f.second));
+    return out;
+}
+
+std::string videoTakeMotion(const std::string& takeName) { return "Video: " + takeName; }
+
+bool loadVideoTake(BodySystem& body, const VideoTake& take, std::string& err) {
+    return body.motion.loadMocapWithRoot(take.bin, take.rootBin, videoTakeMotion(take.name), take.fps, err);
+}
+
+std::string videoTakeFrame(const VideoTake& take, float seconds) {
+    if (take.previewCount <= 0) return {};
+    const int k = std::clamp(int(std::lround(seconds * take.previewFps)), 0, take.previewCount - 1);
+    char f[32];
+    std::snprintf(f, sizeof(f), "f_%05d.jpg", k);
+    return cc::platform::toUtf8(cc::platform::fromUtf8(take.dir) / "frames" / f);
 }
 
 int addLibraryStrip(Timeline& tl, const BodySystem* body, const std::string& name, float start, int layer, float fade, float seconds) {

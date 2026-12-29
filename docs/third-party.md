@@ -10,6 +10,14 @@ installed, and `tools/body_proportions.py` reads bone lengths and soft-tissue sh
 Neither model is bundled. GNM's own shape network was tried and not adopted: on five scanned people it was 1.56 mm from the scan
 with one photo, our estimate 0.94 mm.
 
+## RGB MoCap: video capture workflow
+
+The Video tab of the Animation library and `pipeline/video_to_clip.py` follow the workflow of
+[RGB MoCap](https://github.com/toyxyz/toyxyz_RGBMocap) (MIT): open or drop a video, trim it, track it, review the video with
+the tracked bones beside the character, then use the motion. No RGB MoCap code or model is used; its reconstruction models
+need a CUDA GPU, so tracking here is MediaPipe PoseLandmarker on the CPU. See
+[animation/MOTION_CAPTURE.md](animation/MOTION_CAPTURE.md).
+
 ## Humanoit: makeup
 
 The makeup page and `face.makeup` (`app/include/Makeup.hpp`, `app/src/Makeup.cpp`, `app/src/makeup_ui.inl`) follow the makeup

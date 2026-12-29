@@ -46,4 +46,33 @@ inline std::string importVideoMotionGraph(const std::string& videoPath, std::str
     return rc == 0 ? out : std::string();
 }
 
+/// video (trimmed to [start, end] seconds; end 0 = to the end) -> tracked take folder (pipeline/video_to_clip.py).
+/// Returns <artifacts>/motion/takes/<name>/take.json, or "" (*err says why).
+inline std::string trackVideoTake(const std::string& videoPath, const std::string& name, float start, float end,
+                                  std::string* err = nullptr) {
+    std::vector<std::string> args{videoPath, "--out-dir", cc::platform::toUtf8(artifactsDir("motion/takes"))};
+    if (!name.empty()) { args.push_back("--name"); args.push_back(name); }
+    args.push_back("--start"); args.push_back(std::to_string(start));
+    args.push_back("--end"); args.push_back(std::to_string(end));
+    const int rc = runPipelineScript("video_to_clip.py", args, "video_to_clip.log", err);
+    if (rc != 0) {
+        if (err && err->empty())
+            *err = rc == 3 ? "no person was tracked in the video" : "video tracking failed (artifacts/logs/video_to_clip.log)";
+        return {};
+    }
+    // the script names the folder from --name (or the video's file name) the same way: find the newest take.json
+    std::filesystem::path best;
+    std::filesystem::file_time_type bt{};
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(artifactsDir("motion/takes"), ec)) {
+        const auto tj = e.path() / "take.json";
+        if (std::filesystem::exists(tj, ec) && (best.empty() || std::filesystem::last_write_time(tj, ec) > bt)) {
+            best = tj;
+            bt = std::filesystem::last_write_time(tj, ec);
+        }
+    }
+    if (best.empty() && err) *err = "video_to_clip.py wrote no take.json";
+    return best.empty() ? std::string() : cc::platform::toUtf8(best);
+}
+
 }  // namespace cc::app

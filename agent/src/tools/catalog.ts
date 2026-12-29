@@ -1174,6 +1174,26 @@ const animationTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "animation.track_video", risk: "edit", scopes: ["Animation"],
+    description: "Track a person in a local video file (MediaPipe body tracking on the CPU, about 8 s per second of video) into a motion take named \"Video: <name>\", " +
+      "trimmed to start_s..end_s (end 0: to the end). The take then appears in animation.library; place it with animation.add_motions unless add_to_timeline is false.",
+    schema: z.object({
+      video_path: z.string().min(1).max(400), name: z.string().max(48).optional(),
+      start_s: z.number().min(0).default(0), end_s: z.number().min(0).default(0), add_to_timeline: z.boolean().default(true)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.end_s > 0 && a.end_s - a.start_s < 0.15) throw new BridgeError("INVALID_PARAMS", "end_s must come after start_s");
+      // tracking runs while the call waits: allow ~10 s per second of video plus model start-up
+      const secs = a.end_s > 0 ? a.end_s - a.start_s : 60;
+      const r = await ctx.studio.call("cmd.apply", { op: "body.motion.track_video", args: { video_path: a.video_path, name: a.name, start: a.start_s, end: a.end_s },
+        timeout_ms: Math.min(900_000, 60_000 + secs * 10_000) });
+      let strip: any;
+      if (a.add_to_timeline) strip = await ctx.studio.call("cmd.timeline", { op: "add_motion", name: r.motion });
+      return ok(`${r.motion}: ${r.duration.toFixed(1)} s, ${Math.round(r.tracked_ratio * 100)}% of frames tracked` + (strip ? `, strip ${strip.strip} at ${strip.start.toFixed(2)} s` : ""),
+        ctx, "command", { data: { ...r, strip } });
+    }),
+  }),
+  defineTool({
     name: "animation.add_motions", risk: "edit", scopes: ["Animation"],
     description: "Place library motions / expressions on the timeline as editable strips, in order. Motions share a layer and cross-fade where they overlap; without start_s each " +
       "follows the previous one of its kind. seconds: how long it plays (loops or is cut). from_live records what the character does now (active motion or motion graph). Names from animation.library.",

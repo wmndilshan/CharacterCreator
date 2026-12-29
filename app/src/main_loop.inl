@@ -2449,6 +2449,11 @@
                             ccUi.showPhotoModal = true;
                             ccUi.photoStatusMsg = "Photo loaded - click Generate 3D Human";
                             ccUi.photoStatusDetail.clear(); ccUi.photoStatusFull.clear(); ccUi.photoStatusError = false;
+                        } else if (ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mkv" || ext == ".webm" || ext == ".m4v") {
+                            std::snprintf(ccUi.mgVideoPath, sizeof(ccUi.mgVideoPath), "%s", istate.droppedPath.c_str());
+                            ccUi.pendingWorkspace = 7;   // Animation: the library's Video tab tracks it
+                            ccUi.showAnimDock = true;
+                            ccUi.openVideoTab = true;
                         }
                     }
                 }
