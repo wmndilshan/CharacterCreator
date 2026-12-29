@@ -372,6 +372,15 @@ const bodyTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "body.set_proportions", risk: "edit", scopes: ["Character"],
+    description: "Bone lengths and soft tissue of the body in standard deviations of real people (0 average, -3 .. 3): lengths of torso, neck, upper arm, forearm, thigh, shin and foot, width of shoulders and hips, hand size; body_fat (lean .. full), build (flat .. curvy), weight_high (pear .. apple), curves (waist to hip). Use body.set_shape for measurements in cm.",
+    schema: z.object({ values: z.record(z.enum(["torso_length", "neck_length", "shoulder_width", "upper_arm_length", "forearm_length", "hand_size", "hip_width", "thigh_length", "shin_length", "foot_length", "body_fat", "build", "weight_high", "curves"]), z.number().min(-3).max(3)) }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await apply(ctx, "body.proportions", { values: a.values });
+      return ok(`${Object.entries(r.applied).map(([k, v]: any) => `${k}: ${(+v.before).toFixed(2)} -> ${(+v.after).toFixed(2)}`).join("; ")} (height ${(+r.height_cm).toFixed(1)} cm)`, ctx, "command", { data: r.applied });
+    }),
+  }),
+  defineTool({
     name: "body.pose_preset", risk: "edit", scopes: ["Character", "Animation"],
     description: "Apply a static pose preset.",
     schema: z.object({ pose: z.enum(POSES) }),

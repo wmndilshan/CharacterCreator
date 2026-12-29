@@ -94,3 +94,17 @@ def test_glitter_in_one_place_is_not_the_skin():
     b[200:300, 600:700] *= 6
     k = c.believable(b, np.ones((W, W), np.float32))
     assert k[230:270, 630:670].max() < 0.4 and k[600:900, 200:500].min() > 0.95
+
+
+def test_eyes_lie_in_shade_as_deep_as_in_the_photo():
+    d, upper, along = r.lid_distance(W)
+    ok, eye = np.ones((W, W), np.float32), (along > 0.2) & (along < 0.7)
+    deep = np.where(d < 12, -1.3, 0).astype(np.float32)
+    a, _ = r.sockets(W, deep, ok, 0.0)
+    b, _ = r.sockets(W, 0 * deep, ok, 0.0)
+    under = eye & ~upper & (np.abs(d - 4) < 1)
+    assert a[under].mean() < b[under].mean() - 0.3 and b[under].mean() < -0.05
+    assert np.abs(a[(d > 18)]).max() < 0.02                                          # nothing reaches the cheek
+    line = eye & upper & (np.abs(d) < 0.5)
+    assert a[line].mean() < a[eye & upper & (np.abs(d - 4) < 1)].mean() - 0.2       # the lashes' own line
+    assert np.abs(np.diff(a[..., 1], axis=0)).max() < 0.75

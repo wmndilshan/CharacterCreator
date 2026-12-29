@@ -6,6 +6,7 @@
 #include "Mesh.hpp"
 #include "Shader.hpp"
 #include "body/asset_cache.hpp"
+#include "cc/assets/AssetResolver.hpp"
 #include "body/skin_assets.hpp"
 #include "body/skin_spectral.hpp"
 #include "cc/perf/CpuProfiler.hpp"
@@ -279,6 +280,7 @@ bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir,
 
     subdiv_.build(kV, smpl_.faces);
     buildRegionMasks();   // Phase 20
+    if (!proportions_.load(cc::assets::resolve("body/proportions.bin").string(), kV, kJ, smpl_.joint_reg)) status += " | body proportions unavailable (tools/body_proportions.py)";
 
     // measurement Jacobian at beta = 0 (central differences; measurements are smooth in beta)
     {
@@ -381,6 +383,7 @@ void BodySystem::solveShapeFromTargets(bool accurate) {
     auto jac = measJac_;
     for (int it = 0; it < (accurate ? 6 : 3); ++it) {
         shapeFromBetas(smpl_, b, v, J);
+        proportions_.apply(shape.proportion, v, J);
         auto cur = measureShape(v, J);
         if (accurate) {   // re-linearise around the current shape (girths are only locally linear in beta)
             for (int k = 0; k < 10; ++k) {
@@ -390,8 +393,10 @@ void BodySystem::solveShapeFromTargets(bool accurate) {
                 bp[k] += 0.25f; bm[k] -= 0.25f;
                 std::vector<float> v2, J2;
                 shapeFromBetas(smpl_, bp, v2, J2);
+                proportions_.apply(shape.proportion, v2, J2);
                 auto mp = measureShape(v2, J2);
                 shapeFromBetas(smpl_, bm, v2, J2);
+                proportions_.apply(shape.proportion, v2, J2);
                 auto mm = measureShape(v2, J2);
                 for (int m = 0; m < kMeasCount; ++m) jac[size_t(m)][size_t(k)] = (mp[size_t(m)] - mm[size_t(m)]) / 0.5f;
             }
@@ -425,6 +430,7 @@ const std::vector<std::string>& BodySystem::bodyPresetNames() {
 
 void BodySystem::applyBodyPreset(int idx) {
     if (!ready_) return;
+    for (float& p : shape.proportion) p = 0.0f;
     if (idx <= 0) {
         float z[10] = {0};
         setBetas(z);
@@ -521,6 +527,7 @@ static HandFootState restingLimbs() {
 void BodySystem::rebuildShapeDependent() {
     auto t0 = Clock::now();
     smpl_.setBetas(shape.betas);
+    proportions_.apply(shape.proportion, smpl_.v_shaped, smpl_.joints);   // these do move the skeleton
     applyRegionMorphs(smpl_.v_shaped);   // after the joints, so the skeleton is not moved by regional morphs
     limbRig_.applyShape(smpl_.v_shaped, smpl_.joints, limbs);
     limbRig_.locate(smpl_.v_shaped, smpl_.joints);
@@ -4732,6 +4739,9 @@ void BodySystem::toJson(std::string& out) const {
         nlohmann::json rm = nlohmann::json::object();
         for (int r = 0; r < kRegionMorphs; ++r) if (shape.regionMm[r] != 0.0f) rm[regionMorphDefs()[size_t(r)].id] = shape.regionMm[r];
         j["region_morphs_mm"] = rm;
+        nlohmann::json pr = nlohmann::json::object();
+        for (int i = 0; i < kProportions; ++i) if (shape.proportion[i] != 0.0f) pr[proportionDefs()[size_t(i)].id] = shape.proportion[i];
+        j["proportions"] = pr;
     }
     {   // hands, feet, nails: only what differs from the default
         nlohmann::json lj = nlohmann::json::object();
@@ -4807,6 +4817,8 @@ bool BodySystem::fromJson(const std::string& text) {
     showFloor = j.value("show_floor", showFloor);
     if (j.contains("betas") && j["betas"].size() == 10) for (int i = 0; i < 10; ++i) shape.betas[i] = j["betas"][size_t(i)];
     for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = 0.0f;
+    for (int i = 0; i < kProportions; ++i)
+        shape.proportion[i] = j.contains("proportions") && j["proportions"].is_object() ? std::clamp(j["proportions"].value(proportionDefs()[size_t(i)].id, 0.0f), -kProportionRange, kProportionRange) : 0.0f;
     if (j.contains("region_morphs_mm"))
         for (int r = 0; r < kRegionMorphs; ++r) shape.regionMm[r] = j["region_morphs_mm"].value(regionMorphDefs()[size_t(r)].id, 0.0f);
     if (j.contains("footwear")) {

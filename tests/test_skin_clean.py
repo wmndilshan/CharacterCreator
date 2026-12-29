@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
 import skin_clean as c    # noqa: E402
+from photo_beard import MOUTH    # noqa: E402
 
 W = c.W
 TONE = np.float32([0.45, 0.24, 0.14])
@@ -19,7 +20,7 @@ def spot(x, y, r):
 
 def run(photo, **masks):
     z = np.zeros((W, W), np.float32)
-    lips = (((X - c.MOUTH[0]) / 0.058) ** 2 + ((Y - c.MOUTH[1]) / 0.060) ** 2 < 1).astype(np.float32)
+    lips = (c.beyond_lips(W) < 0).astype(np.float32)
     a = {"brow": z, "beard": z, "lips": lips, "seen": np.ones((W, W), np.float32), **masks}
     gen = np.ones((2 * W, 2 * W, 3), np.float32) * TONE
     return c.clean(photo.astype(np.float32), gen, a["brow"], a["beard"], a["lips"], a["seen"], np.ones(3, np.float32), TONE)[::2, ::2]
@@ -69,9 +70,9 @@ def test_one_bright_side_is_evened_out(plain):
 
 def test_lips_keep_their_colour(plain):
     red = np.float32([0.42, 0.10, 0.09])
-    lips = (((X - c.MOUTH[0]) / 0.058) ** 2 + ((Y - c.MOUTH[1]) / 0.060) ** 2 < 1)
+    lips = c.beyond_lips(W) < 0
     out = run(np.where(lips[..., None], red, plain))
-    p = at(out, c.MOUTH[0], c.MOUTH[1] + 0.052, 2)
+    p = at(out, MOUTH[0], MOUTH[1] + 0.052, 2)
     assert p[0] / p[1] > 1.6 * TONE[0] / TONE[1]
 
 

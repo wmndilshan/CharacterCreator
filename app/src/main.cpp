@@ -4349,13 +4349,24 @@ int main(int argc, char** argv) {
             CC_PERF_SCOPE("body.sync.garment_engine");
             static float lastBetas[10] = {999.0f};
             static float lastReg[11] = {999.0f};
+            static float lastProp[fb::kProportions] = {999.0f};
             if (std::memcmp(lastBetas, gBody->shape.betas, sizeof(lastBetas)) != 0 ||
-                std::memcmp(lastReg, gBody->shape.regionMm, sizeof(lastReg)) != 0) {
+                std::memcmp(lastReg, gBody->shape.regionMm, sizeof(lastReg)) != 0 ||
+                std::memcmp(lastProp, gBody->shape.proportion, sizeof(lastProp)) != 0) {
+                std::memcpy(lastProp, gBody->shape.proportion, sizeof(lastProp));
                 std::memcpy(lastBetas, gBody->shape.betas, sizeof(lastBetas));
                 std::memcpy(lastReg, gBody->shape.regionMm, sizeof(lastReg));
                 std::vector<float> sv;
                 gBody->shapedRestVertices(sv);
-                gGarmentEngine->setBodyShape(gBody->shape.betas, gBody->shape.regionMm, sv);
+                // the engine tells bodies apart by these numbers: other proportions show as a hundredth of a millimetre on one region
+                float reg[11];
+                std::memcpy(reg, gBody->shape.regionMm, sizeof(reg));
+                uint32_t h = 0;
+                for (float p : gBody->shape.proportion) h = h * 31u + uint32_t(int(std::lround(p * 100.0f)) + 1000);
+                bool any = false;
+                for (float p : gBody->shape.proportion) any |= p != 0.0f;
+                if (any) reg[9] += 0.002f + 0.001f * float(h % 40u);
+                gGarmentEngine->setBodyShape(gBody->shape.betas, reg, sv);
             }
             gGarmentEngine->tick(glfwGetTime());
             fb::EngineFitResult fr;

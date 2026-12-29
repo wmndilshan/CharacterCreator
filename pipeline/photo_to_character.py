@@ -404,11 +404,13 @@ def sample_iris_profile_and_make_eye(bgr: np.ndarray, lms: np.ndarray, eye_scrip
         prof["photo_lift"] = float(np.clip(1.45 - 3.4 * (seen - 0.08), 0.90, 1.45))
     prof_path.write_text(json.dumps(prof, indent=2))
     # with the photographed skin around it a studio-white eyeball glares: lift the photo's shadowed white only part of the way
-    white = float(np.clip(1.5 * float(np.mean(scl)), 0.52, 0.78)) if photo_tone else 0.78
+    # (in portraits the white is 0.4-1.3 log units darker than the cheek, never as light as skin in the lamp)
+    was = float(np.clip(1.5 * float(np.mean(scl)), 0.52, 0.78))
+    white = float(np.clip(1.15 * float(np.mean(scl)), 0.40, 0.62)) if photo_tone else 0.78
     try:
         # iris_gain 0.75: the photo-relative iris read ~1.3x too light against the subject's photo in the camera-matched
         # comparison (likeness_eval compare_front_camera.png)
-        rc = subprocess.run([sys.executable, str(eye_script), str(prof_path), str(out_eye_png), f"{white:g}", "0.75"], check=False).returncode
+        rc = subprocess.run([sys.executable, str(eye_script), str(prof_path), str(out_eye_png), f"{white:g}", f"{0.75 * (was / white if photo_tone else 1.0):g}"], check=False).returncode
         return rc == 0 and out_eye_png.exists()
     except Exception:
         return False
@@ -2381,6 +2383,25 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
                                                       np.setdiff1d(np.arange(len(V_neutral_5023)), np.concatenate(balls)))
         V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_p
         print("eyelid opening:", json.dumps(lids_report), file=sys.stderr)
+    # Stage 2h: what is left between the finished fit and the calibrated dense points of the front photo
+    warp_report = {"accepted": False, "reason": "not run"}
+    if full_skin and not stereo_used and not front_edited:
+        import photo_warp
+        if photo_warp.available():
+            pts_w, sd_w = photo_warp.detect(bgr, [*obs2d.min(0), *obs2d.max(0)])
+            d_n, d_p, cam_, warp_report = photo_warp.fit(V_neutral_5023, V_posed_5023, masks,
+                                                         {"R": R_cam, "sc": sc, "f_px": f_px, "tx": tx, "ty": ty}, pts_w, sd_w, iod_px)
+            if warp_report["accepted"]:
+                V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_p
+                turned = [photo_warp.detect(q["bgr"], [*q["lms68"].min(0), *q["lms68"].max(0)]) for q in photos[1:]]
+                d_n, warp_report["nose"] = photo_warp.nose_from_turned(
+                    V_posed_5023, F, np.r_[masks["left_eyeball"], masks["right_eyeball"]], cam_, pts_w, turned)
+                V_neutral_5023, V_posed_5023 = V_neutral_5023 + d_n, V_posed_5023 + d_n
+                R_cam, sc, f_px, tx, ty = (cam_[k] for k in ("R", "sc", "f_px", "tx", "ty"))
+                px_fit, ps_fit = project_persp(np.einsum("lk,lkc->lc", lmk_b, V_posed_5023[F[lmk_f]]) @ R_cam.T, sc, f_px, tx, ty)
+        else:
+            warp_report["reason"] = "landmark model not installed"
+        print("photo points:", json.dumps(warp_report), file=sys.stderr)
     # the person's own ears (phase 14): from here every stage sees the fitted auricles
     import photo_ears
     seen_views, ears_report, around, around_report = None, None, [], {}
@@ -2430,7 +2451,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
     trust = np.zeros(68, bool)
     trust[17:31] = True     # brows + nose bridge / tip line
     trust[36:48] = True     # eyes
-    if stereo_used or dense_report["accepted"]:
+    if stereo_used or dense_report["accepted"] or warp_report["accepted"]:
         trust[:] = False    # a measured surface is not bent back toward landmark guesses
     d3_lmk[~trust] = 0.0
     d3_norm = np.linalg.norm(d3_lmk, axis=1, keepdims=True)
@@ -2598,6 +2619,8 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         try:
             def to_object(V):
                 return verts_f5 + apply_transfer(V - verts_f5[:5023], op) + (delta_v if not stereo_used else 0.0)
+            if warp_report["accepted"]:       # the head meets the photo's lids and lips; bent to the old landmarks they landed beside them
+                seen_views[0]["obs68"] = None
             skin_report = {"mode": "full", **photo_refine.skin(
                 out_dir, seen_views + around, V_obj_posed, np.einsum("lk,lkc->lc", lmk_b, V_obj_posed[F[lmk_f]]), to_object, stereo_model,
                 uvs, tris_v, tris_vt, V_neutral_5023, np.r_[masks["left_ear"], masks["right_ear"]],
@@ -2713,6 +2736,7 @@ def fit_photo_3d(front_path: Path | None, left_path: Path | None, right_path: Pa
         "multiview": mv_report,
         "aux_views": aux_report,
         "dense_fit": dense_report,
+        "photo_points": warp_report,
         "photo_stereo": stereo["report"] if stereo else {"accepted": False, "reason": "one photo" if not aux_views else "not run"},
         "photo_skin": skin_report,
         "eyelid_opening": lids_report,

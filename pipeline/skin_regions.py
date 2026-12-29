@@ -181,14 +181,66 @@ def tint(size, z, seed=9, lay=None, share=1.0):
     blood = share * (0.060 * bump(d, y, 0.140, 0.500, 0.085, 0.070, 0.9) + 0.085 * bump(d, y, 0, 0.480, 0.055, 0.042, 0.8) + 0.035 * bump(d, y, 0, 0.700, 0.070, 0.040, 0.9))
     gold = share * (0.035 * bump(d, y, 0, 0.215, 0.200, 0.090, 0.7) + 0.020 * bump(d, y, 0, 0.660, 0.140, 0.120, 0.9))
     # lids: thin skin over muscle and veins, darker toward the nose and the fold, uneven in small patches
-    blood = blood + lid * (0.060 + 0.030 * lay(noise(size, 26, 20, seed)) + 0.018 * lay(noise(size, 9, 8, seed + 1)))
-    brown = lid * (0.055 + 0.020 * lay(noise(size, 34, 24, seed + 2)) + 0.014 * lay(noise(size, 6, 6, seed + 3))) + 0.045 * under * bump(d, y, 0.075, 0.440, 0.040, 0.035, 0.9)
+    blood = blood + lid * (0.020 + 0.030 * lay(noise(size, 26, 20, seed)) + 0.018 * lay(noise(size, 9, 8, seed + 1)))
+    brown = lid * (0.045 + 0.020 * lay(noise(size, 34, 24, seed + 2)) + 0.014 * lay(noise(size, 6, 6, seed + 3))) + 0.045 * under * bump(d, y, 0.075, 0.440, 0.040, 0.035, 0.9)
     vein = np.clip(1 - np.abs(noise(size, 62, 34, seed + 4)) * 9, 0, 1) * np.clip(0.5 + noise(size, 90, 90, seed + 5), 0, 1)
     violet = 0.030 * under + 0.045 * lid * blur(vein.astype(np.float32), 1.6)
     out = np.empty((size, size, 3), np.float32)
     for c in range(3):
         out[..., c] = blood * (0.10, -1.0, -0.72)[c] + brown * (-0.55, -1.0, -1.45)[c] + gold * (0.10, -0.12, -0.75)[c] + violet * (-1.7, -1.1, -0.2)[c]
     return out
+
+
+# the edge of the lids in the shared UV layout (the 68 point eye contours of the head): upper from the outer corner inwards, lower back
+LIDS = (((0.3569, 0.4002), (0.3799, 0.3669), (0.3993, 0.3701), (0.4175, 0.3919), (0.4026, 0.4139), (0.3822, 0.4252)),
+        ((0.6364, 0.4000), (0.6136, 0.3668), (0.5942, 0.3701), (0.5757, 0.3919), (0.5906, 0.4139), (0.6109, 0.4251)))
+AT_MM = (1.0, 3.0, 5.5, 9.0, 14.0)                       # distances from the lid at which the shade is measured
+UP = (-1.50, -1.00, -0.60, -0.35, 0.0)                   # what portraits show there against the cheek (log brightness)
+LOW = (-0.95, -0.80, -0.60, -0.25, 0.0)
+OWN = 0.12                                               # and the renderer's own shade of it
+
+
+def lid_distance(size, eye_mm=30.0):
+    """(millimetres from the edge of the nearer eye's lids, negative over the eye; above the eye's axis; 0 outer .. 1 inner corner)"""
+    dist, upper, along = np.full((size, size), 1e3, np.float32), np.zeros((size, size), bool), np.zeros((size, size), np.float32)
+    x, y = grid(size)
+    for pts in LIDS:
+        p = np.float32(pts)
+        m = np.zeros((size, size), np.uint8)
+        cv2.fillPoly(m, [np.round(p * size * 16).astype(np.int32)], 1, shift=4)
+        mm = eye_mm / (np.linalg.norm(p[3] - p[0]) * size)
+        d = (cv2.distanceTransform(1 - m, cv2.DIST_L2, 5) - cv2.distanceTransform(m, cv2.DIST_L2, 5)) * mm
+        axis = p[3] - p[0]
+        t = ((x - p[0][0]) * axis[0] + (y - p[0][1]) * axis[1]) / float(axis @ axis)
+        near = d < dist
+        upper = np.where(near, y < p[0][1] + t * axis[1], upper)
+        along = np.where(near, t, along)
+        dist = np.minimum(dist, d)
+    return dist, upper, along
+
+
+def sockets(size, lum_log=None, ok=None, cheek=None):
+    """log shade (size x size x 3) round the eyes. It is darker there than any smooth lamp explains: lashes, the fold and the
+    hollow shade the skin, and lids are thin and brown. The clean-up takes the smeared lashes away and the shade with them; this
+    puts it back as a smooth profile, as deep as this person's photograph shows it. The dark line is where the lashes stand"""
+    d, upper, along = lid_distance(1024)
+    deep = {}
+    for name, side, typical in (("up", upper, UP), ("low", ~upper, LOW)):
+        v = np.float32(typical)
+        if lum_log is not None:
+            for i, mm in enumerate(AT_MM[:-1]):
+                band = side & (np.abs(d - mm) < 1.0 + 0.15 * mm) & (ok > 0.5) & (along > 0.05) & (along < 1.0)
+                if band.sum() > 60:                              # the lighter half: between the lashes
+                    v[i] = 0.35 * typical[i] + 0.65 * float(np.clip(np.percentile(lum_log[band], 60) - cheek, -1.6, 0.0))
+        deep[name] = np.minimum(np.minimum.accumulate(v[::-1])[::-1], 0)          # never lighter toward the eye
+    t = np.maximum(d, 0)
+    shade = np.where(upper, np.interp(t, AT_MM, deep["up"]), np.interp(t, AT_MM, deep["low"])).astype(np.float32)
+    shade = np.minimum(0.85 * shade + OWN * np.clip(1 - t / 9, 0, 1), 0)
+    shade *= smooth(-1.6, 0.2, d) * (1 - 0.25 * smooth(0.75, 1.05, along))
+    line = np.exp(-(d / 0.95) ** 2) * np.where(upper, 1.0, 0.45) * smooth(-0.06, 0.10, along) * (1 - smooth(0.80, 1.0, along))
+    shade = blur(shade.astype(np.float32), 2.5) - 1.15 * blur(line.astype(np.float32), 0.7)
+    s = cv2.resize(shade, (size, size), interpolation=cv2.INTER_LINEAR)[..., None]
+    return s * np.float32([0.86, 1.0, 1.08]), {k: [round(float(q), 2) for q in v] for k, v in deep.items()}
 
 
 def encode(normal, z):

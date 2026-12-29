@@ -20,7 +20,11 @@ from photo_skin import push_pull, to_linear, to_srgb    # noqa: E402
 ZONE = ("Cheek", "Nasolabial", "Upper lip", "Lower lip", "Mouth corner", "Chin", "Jawline", "Neck")
 LUM = np.float32([0.2126, 0.7152, 0.0722])
 MOUTH = (0.5025, 0.590, 0.054, 0.043)    # the mouth opening in the shared UV layout: centre and radii
-LIP = (0.013, 0.022)     # height of the upper and lower lip's red around it
+# where the red of the lips ends: direction from that centre (degrees, 90 is down) and distance in units of the opening's radii.
+# Measured in photographs projected on heads that fit them (photo_warp.py), without bending the photo; people differ by 0.02-0.05
+LIP_EDGE = np.float32([(20, 1.08), (50, 1.18), (60, 1.32), (70, 1.44), (80, 1.54), (90, 1.58), (100, 1.60), (110, 1.58), (120, 1.52), (130, 1.42),
+                       (140, 1.30), (165, 1.20), (190, 1.16), (210, 1.16), (220, 1.20), (230, 1.22), (240, 1.26), (250, 1.24), (260, 1.18),
+                       (270, 1.16), (280, 1.18), (290, 1.16), (300, 1.14), (310, 1.08), (320, 1.04)])
 W = 1024            # working size; the atlas keeps its own resolution
 
 
@@ -49,14 +53,20 @@ def region_masks(obj, size):
     grow = np.ones((size // 64 + 1,) * 2, np.uint8)
     zone = cv2.morphologyEx(mask(ZONE), cv2.MORPH_CLOSE, grow)
     # the "lip" regions reach to the nose and the chin; the red of the lips is only the rim of the mouth opening
-    (cx, cy, rx, ry), (up, low) = MOUTH, LIP
+    cx, cy = MOUTH[:2]
     x, y = np.meshgrid((np.arange(size) + 0.5) / size - cx, (np.arange(size) + 0.5) / size - cy)
-    w = np.where(y > 0, low, up)
-    lips = ((x / (rx + 0.004)) ** 2 + (y / (ry + w)) ** 2 < 1).astype(np.float32)
+    lips = (beyond_lips(size) < 0).astype(np.float32)
     # no beard grows on the nose or the lower lids, and both are dark enough to be taken for one
     zone[(y + cy < 0.522) & (np.abs(x) < 0.155)] = 0
     zone[(y + cy < 0.475) & (np.abs(x) < 0.215)] = 0
     return zone, mask(("Cheek", "Forehead", "Nasolabial")), lips
+
+
+def beyond_lips(size):
+    """distance past the edge of the lips in units of the mouth opening's radii (0.1 is about 1.7 mm); negative on the lips and in the mouth"""
+    x, y = np.meshgrid(((np.arange(size) + 0.5) / size - MOUTH[0]) / MOUTH[2], ((np.arange(size) + 0.5) / size - MOUTH[1]) / MOUTH[3])
+    edge = np.interp(np.degrees(np.arctan2(y, x)), LIP_EDGE[:, 0], LIP_EDGE[:, 1], period=360)
+    return (np.hypot(x, y) - np.maximum(edge, 1.0)).astype(np.float32)
 
 
 def opening(size):

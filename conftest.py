@@ -22,6 +22,7 @@ PYTEST_MODULES = frozenset({
     "test_skin_generate.py",
     "test_skin_clean.py",
     "test_skin_regions.py",
+    "test_photo_warp.py",
     "test_ear_surface.py",
     "test_profile_refine.py",
     "test_photo_dense.py",

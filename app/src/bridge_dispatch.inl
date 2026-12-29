@@ -664,6 +664,7 @@
                     for (const auto& g : gBody->garments()) if (g.procedural) acc.push_back(g.name);
                     for (const auto& a : gBody->headAccessories()) acc.push_back(a.name);
                     body = {{"presets", fb::BodySystem::bodyPresetNames()}, {"poses", fb::posePresetNames()}, {"measurements", meas},
+                            {"proportions", [] { std::vector<std::string> n; for (const auto& d : fb::proportionDefs()) n.push_back(d.id); return n; }()},
                             {"motions", clips}, {"accessories", acc}, {"regions", [&]() {
                                 nlohmann::json rr = nlohmann::json::array();
                                 for (const auto& d : fb::regionMorphDefs()) rr.push_back({{"id", d.id}, {"label", d.label}, {"lo_mm", d.lo}, {"hi_mm", d.hi}});
@@ -699,7 +700,7 @@
                     {"body", body}, {"lighting", apply19::lightNames()}, {"quality", apply19::qualityTiers()},
                     {"ops", [] {
                         std::vector<std::string> n = {"hair.style", "hair.set", "hair.set_region", "hair.set_bald", "hair.wind", "hair.physics", "face.expression", "face.rig", "face.rig.measure", "face.viseme", "face.morph", "face.morph_preset", "face.brow", "face.beard", "face.muscle", "face.detail", "face.reset_morphs", "face.landmarks.report", "character.subject", "face.mesh.info", "face.mesh.pick", "face.mesh.project", "face.mesh.vertex", "face.mesh.select", "face.mesh.transform", "face.mesh.sculpt", "face.mesh.clear", "face.mesh.lock", "face.mesh.validate",
-                             "body.preset", "body.shape", "body.pose", "body.motion",
+                             "body.preset", "body.shape", "body.proportions", "body.pose", "body.motion",
                              "body.motion_graph.state", "body.motion_graph.goto", "body.motion_graph.enable", "body.motion_graph.bake",
                              "body.motion_graph.add_node", "body.motion_graph.update_node", "body.motion_graph.remove_node",
                              "body.motion_graph.add_edge", "body.motion_graph.update_edge", "body.motion_graph.remove_edge",
@@ -1291,6 +1292,26 @@
                         ctx.body->enabled = true;
                         ctx.body->markShapeDirty();
                         ctx.body->update(0.0);
+                        res["applied"] = applied;
+                        res["height_cm"] = ctx.body->measured()[fb::kMeasHeight];
+                    } else if (op == "body.proportions") {   // bone lengths and soft tissue (standard deviations)
+                        if (!ctx.body || !ctx.body->ready()) { bad("UNAVAILABLE", "body not available"); return; }
+                        if (!v.contains("values") || !v["values"].is_object()) { bad("INVALID_PARAMS", "body.proportions needs values {name: -3 .. 3}"); return; }
+                        if (!ctx.body->hasProportions()) { bad("UNAVAILABLE", "assets/body/proportions.bin is not installed (tools/body_proportions.py)"); return; }
+                        for (const auto& [k, val] : v["values"].items()) {
+                            if (fb::proportionIndex(k) < 0 || !val.is_number()) { bad("UNKNOWN_FIELD", "'" + k + "' is not a body proportion (cmd.catalog body.proportions)"); return; }
+                            if (std::abs(val.get<float>()) > fb::kProportionRange + 1e-4f) { bad("OUT_OF_RANGE", k + " range is [-3, 3]"); return; }
+                        }
+                        nlohmann::json applied = nlohmann::json::object();
+                        for (const auto& [k, val] : v["values"].items()) {
+                            float& p = ctx.body->shape.proportion[fb::proportionIndex(k)];
+                            applied[k] = {{"before", p}, {"after", val.get<float>()}};
+                            p = val.get<float>();
+                        }
+                        ctx.body->enabled = true;
+                        ctx.body->markShapeDirty();
+                        ctx.body->update(0.0);
+                        ctx.body->resetShapeTargetsToMeasured();   // the measurements follow, or the next one solved would pull the old limbs back
                         res["applied"] = applied;
                         res["height_cm"] = ctx.body->measured()[fb::kMeasHeight];
                     } else if (op == "accessory.fit") {   // read-only fit of worn body accessories (mm from the body surface)
