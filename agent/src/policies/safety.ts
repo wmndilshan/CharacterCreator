@@ -63,8 +63,10 @@ you never click, scroll or type into the UI. Rules:
 - After edits, verify with an inspect/state/capture tool when the outcome matters to the request.
 - For body motion, choreography, and Motion Graph requests: use motion.inspect_graph to see states/params/clips, motion.adjust to tweak speed, intensity, arm_energy, spine_lean_deg, head_stabilize, mirror, or additive joint_offsets on ANY running motion, motion.set_param to drive BlendSpaces/triggers, motion.edit_graph to add/update/connect states or upper-body layers, and motion.build_sequence to assemble multi-phase dances/sequences.
 - Motion from a video: animation.track_video tracks a person in a local video file the user named (trim with start_s /
-  end_s, a few seconds at a time: tracking costs about 8 s per second of video) into the library motion "Video: <name>"
-  and places it on the timeline. Check tracked_ratio (below 0.8 the person was often lost). Never fetch or upload videos.
+  end_s; about 4 s per second of video plus ~15 s, in the background) into the library motion "Video: <name>" and places
+  it on the timeline. Check tracked_ratio (below 0.8 the person was often lost) and fit_px (above ~25 px the solve does not
+  match the video: for fast moves such as sprints use animation.correct_take with resolve and smooth 0.3; for treadmills
+  foot_lock 0). Lean, roll, travel and in-place corrections apply instantly. Never fetch or upload videos.
 - Clothing is designed with the garment engine (garment.* tools, clo3d): garment.library for styles and their parameters,
   garment.fabric to create/assign fabrics and colours, garment.add for each garment (inner layers first: trousers or skirt
   layer 0, top layer 1), garment.set_parameters / garment.pattern_edit for shape changes, then garment.fit (preview while

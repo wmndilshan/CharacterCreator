@@ -3,7 +3,11 @@
   * a video path, a take name and a trim are entered in the tab; Track Video makes a take and puts it on the timeline
   * the take is a library motion ("Video: <name>", category Captured) and the strip moves the body
   * the reference panel shows the tracked video at the playhead; the take card can be dragged onto the lanes
-  * body.motion.track_video does the same for the agent and refuses a missing file
+  * tracking runs in the background: the editor answers while it runs and shows its progress
+  * body.motion.track_video does the same for the agent (it returns at once; body.motion.track_status reports progress and
+    the result) and refuses a missing file
+  * corrections (lean, in place) update the take's strips at once; Solve Again / resolve_take re-fits the saved tracking;
+    Delete Take removes the take folder
 Needs a video with one person: FB_TEST_VIDEO, else RGB MoCap's sample at D:/toyxyz_RGBMocap (never committed here).
 Skips (exit 0) when there is none.   -> artifacts/tests/video_capture/report.json + captures
 """
@@ -22,6 +26,16 @@ checks = []
 def check(name, ok, detail=None):
     checks.append({"name": name, "pass": bool(ok), "detail": detail})
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else "  " + json.dumps(detail, default=str)[:400]), flush=True)
+
+
+def wait_job(b, limit=300):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        st = b.call("cmd.apply", op="body.motion.track_status", args={})
+        if not st.get("running"):
+            return st
+        time.sleep(1)
+    return {"timeout": True}
 
 
 def main():
@@ -48,10 +62,18 @@ def main():
         b.call("studio.set_value", selector={"label": "Trim end"}, value=2.0)
         t0 = time.time()
         click("Track Video")
-        strips = []
+        strips, answers, progress = [], [], []
         while time.time() - t0 < 300 and not strips:
             time.sleep(2)
+            q = time.time()
             strips = [s for s in nla()["strips"] if s["name"] == "Video: test_walk"]
+            answers.append(round(time.time() - q, 2))
+            if not strips:
+                try:
+                    progress.append(b.call("studio.find_control", selector={"label": "Video job"})["control"]["visible"])
+                except BridgeError:
+                    pass
+        check("the editor answers while a video is tracked, with a progress bar", max(answers) < 3.0 and any(progress), {"answers_s": answers, "progress_seen": progress})
         check("Track Video makes a take and puts it on the timeline", len(strips) == 1, {"strips": nla()["strips"], "seconds": round(time.time() - t0)})
         if not strips:
             return 1
@@ -85,10 +107,47 @@ def main():
             check("a missing video is refused", False)
         except BridgeError as e:
             check("a missing video is refused", "NOT_FOUND" in str(e), str(e))
-        r = b.call("cmd.apply", op="body.motion.track_video", args={"video_path": VIDEO, "name": "test_walk_b", "start": 0.5, "end": 1.5}, timeout_ms=300000)
-        check("body.motion.track_video registers a take", r.get("motion") == "Video: test_walk_b" and r.get("tracked_ratio", 0) > 0.8 and 0.8 < r.get("duration", 0) < 1.2, r)
+        q = time.time()
+        r = b.call("cmd.apply", op="body.motion.track_video", args={"video_path": VIDEO, "name": "test_walk_b", "start": 0.5, "end": 1.5})
+        check("body.motion.track_video returns at once", r.get("started") and time.time() - q < 5.0, r)
+        st = wait_job(b)
+        check("body.motion.track_status reports the take", st.get("ok") and st.get("motion") == "Video: test_walk_b" and st.get("tracked_ratio", 0) > 0.8
+              and 0.8 < st.get("duration", 0) < 1.2 and 0 <= st.get("fit_px", -1) < 30, st)
         r2 = tlc("add_motion", name="Video: test_walk_b", t=6.0)
         check("the agent's take goes on the timeline by name", r2.get("name") == "Video: test_walk_b", r2)
+
+        # corrections: lean tilts the root, in place zeroes travel; the strip already placed follows
+        ev = lambda ch: tlc("evaluate", t=r2["start"] + 0.5, channels=ch)["values"]
+        before = ev(["body.j0.x"])["body.j0.x"]
+        c = b.call("cmd.apply", op="body.motion.correct_take", args={"name": "test_walk_b", "lean_deg": 12.0, "in_place": True})
+        after = ev(["body.j0.x", "body.root.x", "body.root.z"])
+        check("a lean correction updates the placed strip", c.get("strips_updated", 0) >= 1 and abs(after["body.j0.x"] - before) > 6.0, {"before": before, "after": after, "r": c})
+        check("in place removes the travel", abs(after["body.root.x"]) < 1e-3 and abs(after["body.root.z"]) < 1e-3, after)
+        r3 = b.call("cmd.apply", op="body.motion.resolve_take", args={"name": "test_walk_b", "smooth": 0.5, "foot_lock": 0.0})
+        st = wait_job(b)
+        check("resolve_take solves the saved tracking again", r3.get("started") and st.get("ok") and st.get("fit_px", -1) >= 0, st)
+        tj = os.path.join(ROOT, "artifacts/motion/takes/test_walk_b/take.json")
+        settings = json.load(open(tj)).get("settings", {})
+        check("the re-solve used the new settings", settings.get("smooth") == 0.5 and settings.get("lock") == 0.0, settings)
+
+        # Delete Take (the re-solved take is the one shown under CORRECT)
+        b.call("studio.wait_for_idle", timeout_ms=30000)
+        ctl = None
+        for _ in range(30):   # below the take list: scroll the tab until the button is in view
+            try:
+                ctl = b.call("studio.find_control", selector={"label": "Delete Take"})["control"]
+                if not ctl["clipped"]:
+                    break
+            except BridgeError:
+                pass
+            b.call("studio.scroll", x=180, y=800, notches=-2)
+            b.call("studio.wait_for_idle", timeout_ms=30000)
+        b.call("studio.capture_screenshot", name="correct_panel")
+        click("Delete Take")
+        b.call("studio.wait_for_idle", timeout_ms=30000)
+        b.call("studio.click_control", selector={"label": "Delete"})
+        b.call("studio.wait_for_idle", timeout_ms=30000)
+        check("Delete Take removes the take folder", not os.path.exists(tj), tj)
     finally:
         json.dump({"pass": all(c["pass"] for c in checks), "checks": checks, "video": os.path.basename(VIDEO)},
                   open(os.path.join(OUT, "report.json"), "w"), indent=1, default=str)

@@ -4787,6 +4787,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     detail21::drawRuler(ctx, ui, vm);
     drawPanelSplitters(ctx, ui, vm);
     drawWorkspaceStrip(ctx, act, ui, vm);
+    anim18::pumpVideoJob(ctx, ui);   // a finished video tracking job loads here, whichever workspace is open
     drawAnimationDock(ctx, act, ui, vm);
     drawTopBar(ctx, act, ui, vm);
     drawLeftAssetBrowser(ctx, act, ui, vm);

@@ -212,14 +212,15 @@ static bool addFromLibrary(CharacterCreatorContext& ctx, CharacterCreatorUIState
 struct VideoTabState {
     char name[48] = "";
     float start = 0.0f, end = 0.0f;
-    std::future<std::pair<std::string, std::string>> job;   // take.json, error
-    double jobT0 = 0.0;
     std::vector<VideoTake> takes;
     bool listed = false;
     int captured = 0;                     // "Video: " motions registered when the list was read
     GLuint refTex = 0;
     int refW = 0, refH = 0;
     std::string refPath;
+    std::string sel;                      // take shown in CORRECT
+    float smooth = 1.0f, lock = 1.0f;     // re-solve settings, from the take shown (settingsOf) until edited
+    std::string settingsOf;
 };
 static VideoTabState& vtab() { static VideoTabState s; return s; }
 
@@ -301,21 +302,35 @@ static void drawVideoReference(CharacterCreatorContext& ctx, ImVec2 bottomLeft, 
     ImGui::End();
 }
 
+// every frame: a finished tracking / re-solve job (started here, or by the agent through the bridge) is loaded once, on the main thread
+static void pumpVideoJob(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui) {
+    const VideoJob& j = pollVideoJob();
+    if (!j.finished || !ctx.body) return;
+    const bool add = j.addAtPlayhead, again = j.resolve;
+    VideoTake t;
+    std::string err;
+    if (finishVideoJob(*ctx.body, ctx.timeline, t, err)) {
+        refreshTakes(ctx);
+        vtab().sel = t.name;
+        if (add && ctx.timeline) addFromLibrary(ctx, ui, videoTakeMotion(t.name), ctx.timeline->time);
+        else setStudioToast(ui, again ? "Take solved again: its strips updated" : "Video tracked into a take");
+    } else if (!err.empty()) setStudioToast(ui, err.c_str());
+}
+
+// a take's corrections changed: save them, reload the motion and re-bake the strips made from it
+static void applyTakeCorrection(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui, const VideoTake& t) {
+    std::string err;
+    if (!saveVideoTakeCorrection(t, err) || !ctx.body || !loadVideoTake(*ctx.body, t, err)) { setStudioToast(ui, err.c_str()); return; }
+    if (ctx.timeline) rebakeVideoTake(*ctx.timeline, *ctx.body, t.name);
+    ctx.body->markPoseDirty();
+}
+
 static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& ui) {
     VideoTabState& S = vtab();
     Timeline& tl = *ctx.timeline;
     bool changed = false;
     if (!S.listed || S.captured != capturedMotions(ctx.body)) refreshTakes(ctx);   // also takes the agent tracked meanwhile
-    if (S.job.valid() && S.job.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        auto [tj, err] = S.job.get();
-        VideoTake t;
-        if (!tj.empty() && readVideoTake(tj, t, err) && ctx.body && loadVideoTake(*ctx.body, t, err)) {
-            // a re-tracked take must bake again: retire the timeline clip baked from the old one
-            for (auto& c : tl.clips) if (c.source == "motion:" + videoTakeMotion(t.name)) c.source += " (replaced)";
-            refreshTakes(ctx);
-            changed |= addFromLibrary(ctx, ui, videoTakeMotion(t.name), tl.time);
-        } else setStudioToast(ui, err.empty() ? "Video tracking failed" : err.c_str());
-    }
+    const VideoJob& job = pollVideoJob();
 
     ImGui::BeginChild("##vidScroll", ImVec2(0, 0));
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -334,23 +349,21 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
     ImGui::SetNextItemWidth(hw);
     ImGui::DragFloat("##vtEnd", &S.end, 0.05f, 0.0f, 3600.0f, S.end > 0.0f ? "To %.2f s" : "To the end");
     uiProbeNote("Trim end");
-    if (S.job.valid()) {
-        ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-1, 0), "");
-        ImGui::TextColored(kColAccent, "Tracking poses... %.0f s", ImGui::GetTime() - S.jobT0);
+    if (job.running) {
+        char ov[64];
+        std::snprintf(ov, sizeof(ov), "%s %d%%", job.stage.c_str(), int(std::lround(job.progress * 100.0f)));
+        ImGui::ProgressBar(job.stage == "solving" ? -1.0f * float(ImGui::GetTime()) : job.progress, ImVec2(-1, 0), ov);
+        uiProbeNote("Video job");
+        ImGui::TextColored(kColAccent, "%s %s... %.0f s  (the editor stays usable)", job.resolve ? "Solving" : "Tracking", job.name.c_str(), job.seconds);
     } else {
         ImGui::BeginDisabled(!ui.mgVideoPath[0]);
         if (ImGui::Button("Track Video", ImVec2(-1, 0))) {
-            const std::string vp = ui.mgVideoPath, nm = S.name;
-            const float a = S.start, b = S.end;
-            S.jobT0 = ImGui::GetTime();
-            S.job = std::async(std::launch::async, [vp, nm, a, b]() {
-                std::string err;
-                std::string tj = cc::app::trackVideoTake(vp, nm, a, b, &err);
-                return std::make_pair(tj, err);
-            });
+            std::string err;
+            if (!startVideoTrackJob(ui.mgVideoPath, S.name, S.start, S.end, true, err)) setStudioToast(ui, err.c_str());
         }
         ImGui::EndDisabled();
-        ui20::tip("Track Video", nullptr, "MediaPipe body tracking on the CPU: about 8x the clip length. The take is added at the playhead.");
+        ui20::tip("Track Video", nullptr, "MediaPipe body tracking on the CPU, then the whole take is fitted to the video with gravity, joint "
+                                          "limits and foot contacts. Runs in the background; the take is added at the playhead.");
     }
 
     ImGui::Spacing();
@@ -368,7 +381,7 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
         ImDrawList* d = ImGui::GetWindowDrawList();
         const ImVec2 b(a.x + sz.x, a.y + sz.y);
         d->AddRectFilled(a, b, hov ? IM_COL32(44, 52, 66, 255) : IM_COL32(30, 34, 42, 255), 5.0f);
-        d->AddRect(a, b, hov ? kU32Accent : kU32Border, 5.0f);
+        d->AddRect(a, b, t.name == S.sel ? kU32Accent : hov ? kU32Accent : kU32Border, 5.0f);
         float tx = a.x + 6.0f;
         if (const PreviewTex& th = previewTexture(videoTakeFrame(t, t.duration * 0.25f)); th.tex) {
             const float ih = sz.y - 8.0f, iw = ih * float(th.w) / float(std::max(1, th.h));
@@ -376,17 +389,102 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
             tx += iw + 2.0f;
         }
         d->AddText(ImVec2(tx, a.y + 6), kU32TextPrimary, clipped(t.name, b.x - tx - 6.0f).c_str());
-        char info[64];
-        std::snprintf(info, sizeof(info), "%.1f s  %d%% tracked", t.duration, int(std::lround(t.trackedRatio * 100.0f)));
-        d->AddText(ImVec2(tx, a.y + 25), t.trackedRatio < 0.8f ? IM_COL32(235, 170, 80, 255) : kU32TextDisabled, info);
-        ui20::tip(t.name.c_str(), nullptr, "Click: add at the playhead. Drag onto a lane: add it there.");
+        char info[96];
+        if (t.reprojPx >= 0.0f)
+            std::snprintf(info, sizeof(info), "%.1f s  %d%% tracked  fit %.0f px", t.duration, int(std::lround(t.trackedRatio * 100.0f)), t.reprojPx);
+        else std::snprintf(info, sizeof(info), "%.1f s  %d%% tracked  (old solver)", t.duration, int(std::lround(t.trackedRatio * 100.0f)));
+        const bool weak = t.trackedRatio < 0.8f || t.reprojPx > 25.0f;
+        d->AddText(ImVec2(tx, a.y + 25), weak ? IM_COL32(235, 170, 80, 255) : kU32TextDisabled, info);
+        ui20::tip(t.name.c_str(), nullptr, "Click: add at the playhead (and edit it below). Drag onto a lane: add it there. "
+                                           "Fit: how far the solved body lands from the tracked joints in the video (lower is better).");
         if (ImGui::BeginDragDropSource()) {
             ImGui::SetDragDropPayload("FB_MOTION", motion.c_str(), motion.size() + 1);
             ImGui::TextUnformatted(motion.c_str());
             ImGui::EndDragDropSource();
         }
-        if (hit) changed |= addFromLibrary(ctx, ui, motion, tl.time);
+        if (hit) { changed |= addFromLibrary(ctx, ui, motion, tl.time); S.sel = t.name; }
         ImGui::PopID();
+    }
+
+    // CORRECT: load-time corrections (instant) and a re-solve from the saved landmarks (seconds, in the background)
+    VideoTake* ct = nullptr;
+    for (auto& t : S.takes) if (t.name == S.sel) ct = &t;
+    if (!ct && !S.takes.empty()) { ct = &S.takes.front(); S.sel = ct->name; }
+    if (ct) {
+        VideoTake& t = *ct;
+        if (const std::string k = t.name + "@" + std::to_string(t.smooth) + "/" + std::to_string(t.lock); k != S.settingsOf) {
+            S.settingsOf = k;
+            S.smooth = t.smooth;
+            S.lock = t.lock;
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(kColTextMuted, "CORRECT  %s", t.name.c_str());
+        uiProbeNote("Correct take");
+        if (t.reprojPx >= 0.0f) {
+            ScopedFont sm(ctx.fontSmall);
+            ImGui::TextColored(kColTextMuted, "camera tilt %.0f deg  foot skate %.0f cm/s  solved in %.0f s", t.cameraTiltDeg, t.skateCmS, t.solveS);
+        }
+        bool edit = false;
+        ImGui::SetNextItemWidth(hw);
+        ImGui::DragFloat("##vtTilt", &t.tiltDeg, 0.1f, -30.0f, 30.0f, "Lean %+.1f deg");
+        uiProbeNote("Take lean");
+        edit |= ImGui::IsItemDeactivatedAfterEdit();
+        ui20::tip("Lean", nullptr, "Tilts the whole performance forwards (+) or back: for a camera that looked up or down more than the solver estimated.");
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(hw);
+        ImGui::DragFloat("##vtRoll", &t.rollDeg, 0.1f, -30.0f, 30.0f, "Roll %+.1f deg");
+        uiProbeNote("Take roll");
+        edit |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SetNextItemWidth(hw);
+        ImGui::BeginDisabled(t.inPlace);
+        ImGui::DragFloat("##vtTravel", &t.travel, 0.01f, 0.0f, 3.0f, "Travel x%.2f");
+        uiProbeNote("Take travel");
+        edit |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::EndDisabled();
+        ui20::tip("Travel", nullptr, "Scales the distance the character covers (already scaled to its height). Depth travel from one camera is the least certain part.");
+        ImGui::SameLine(0, 4);
+        edit |= ImGui::Checkbox("In place", &t.inPlace);
+        uiProbeNote("Take in place");
+        if (edit) { applyTakeCorrection(ctx, ui, t); changed = true; }
+
+        ImGui::SetNextItemWidth(hw);
+        ImGui::DragFloat("##vtSmooth", &S.smooth, 0.02f, 0.1f, 10.0f, "Smooth x%.2f");
+        uiProbeNote("Take smoothing");
+        ui20::tip("Smooth", nullptr, "Less (< 1) follows fast moves such as sprints more closely; more (> 1) removes more jitter.");
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(hw);
+        ImGui::DragFloat("##vtLock", &S.lock, 0.02f, 0.0f, 5.0f, S.lock > 0.0f ? "Foot lock x%.2f" : "Foot lock off");
+        uiProbeNote("Take foot lock");
+        ui20::tip("Foot lock", nullptr, "How firmly feet in contact with the floor are held still (0: off, e.g. for a treadmill).");
+        ImGui::BeginDisabled(job.running || !t.hasLandmarks);
+        if (ImGui::Button("Solve Again", ImVec2(hw, 0))) {
+            std::string err;
+            if (!startVideoResolveJob(t, S.smooth, S.lock, err)) setStudioToast(ui, err.c_str());
+        }
+        ImGui::EndDisabled();
+        ui20::tip("Solve Again", nullptr, t.hasLandmarks ? "Fits the saved tracking again with these settings; strips of this take update."
+                                                         : "This take has no saved tracking (an older take): track the video again.");
+        ImGui::SameLine(0, 4);
+        ImGui::BeginDisabled(job.running);
+        if (ImGui::Button("Delete Take", ImVec2(hw, 0))) ImGui::OpenPopup("##delTake");
+        ImGui::EndDisabled();
+        if (ImGui::BeginPopup("##delTake")) {
+            ImGui::Text("Delete %s and its tracking?", t.name.c_str());
+            ImGui::TextColored(kColTextMuted, "Strips already on the timeline keep their keys.");
+            if (ImGui::Button("Delete")) {
+                std::string err;
+                if (!deleteVideoTake(t, err)) setStudioToast(ui, err.c_str());
+                S.sel.clear();
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                refreshTakes(ctx);
+                ImGui::EndChild();
+                return changed;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
     }
     ImGui::EndChild();
     return changed;
