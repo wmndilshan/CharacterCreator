@@ -28,6 +28,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from photo_beard import LUM, MOUTH, W, beard_mask, blur, membrane, opening, region_masks    # noqa: E402
 import skin_clean    # noqa: E402
+import skin_regions    # noqa: E402
 from photo_skin import to_linear, to_srgb    # noqa: E402
 from face_detail import install_normal_map, mesh_texel_size_mm    # noqa: E402
 from skin_measure import folds, read_skin, regional, relief_normal, uv_normals    # noqa: E402
@@ -475,7 +476,8 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     mesh = read_skin(d / "head.obj")
     off = regional(lin, uv_normals(mesh, W), bare, seen_tone)
     uneven = unevenness(lin, plain * (donors > 0))
-    skin = generate(tone, lip, cheek, nose, regional=off, uneven=uneven, surface=Surface(mesh))
+    surface = Surface(mesh)
+    skin = generate(tone, lip, cheek, nose, regional=off, uneven=uneven, surface=surface)
     rest = resting_folds(psi)
     # marks: on the forehead, cheeks, nose and temples; the underside of the nose shows the edge of what the photo saw
     # lashes painted over the upper lids and the shade at the wings of the nose and the corners of the mouth are no marks
@@ -486,9 +488,15 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     marks = find_marks(lin, ok)
     # the lower lip shades the hollow under it in every photo; the head has that hollow already
     h = folds(lin, bare * (ellipse(x, y, CENTRE, 0.668, 0.095, 0.036, 0.1) < 0.5).astype(np.float32)) * rest + marks_relief(marks, lin) / FOLD_MM
-    texel = mesh_texel_size_mm(mesh[0], mesh[2], mesh[1], mesh[3], (W, W))
-    normal = np.rint((relief_normal(h, texel, FOLD_MM) * 0.5 + 0.5) * 255).astype(np.uint8)
-    cv2.imwrite(str(d / "skin_folds.png"), normal[..., ::-1])
+    # each area of the face has its own structure, as strong as the photos show it there
+    zones = skin_regions.zones(W)
+    lum_log = np.log(np.maximum(lin @ LUM, 2e-3)).astype(np.float32)
+    strong = skin_regions.strengths(lum_log, bare, zones)
+    fine, pit = skin_regions.relief(SIZE, zones, strong, surface.lay, skin_regions.seen_structure(lum_log, bare))
+    fine += cv2.resize(h.astype(np.float32) * FOLD_MM, (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)
+    texel = mesh_texel_size_mm(mesh[0], mesh[2], mesh[1], mesh[3], (SIZE, SIZE))
+    cv2.imwrite(str(d / "skin_folds.png"), skin_regions.encode(relief_normal(fine, texel, 1.0), zones)[..., [2, 1, 0, 3]])
+    del fine
     install_normal_map(d / "head.mtl", "skin_folds.png")
     layer = marks_layer(lin, marks)
     if MODE == "clean":                                               # the marks are in it; the plain skin is what is left without
@@ -500,11 +508,15 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
     else:
         write(d / "skin_base.png", skin)
     skin *= np.exp(layer + blemishes(1, min(len(marks) / 60.0, 1.0)))
+    del layer
+    no_lip = 1 - cv2.resize(blur(lips, 2.0), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)[..., None]
+    skin *= np.exp(skin_regions.tint(SIZE, zones, lay=surface.lay, share=0.6 if MODE == "clean" else 1.0) * no_lip)
+    skin *= np.exp(-0.30 * pit[..., None] * np.float32([0.6, 0.9, 1.0]))      # what sits in a pore is darker and browner
     write(d / "skin.png", skin)
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
                 "source": MODE,                 "tone_linear": [round(float(v), 4) for v in tone], "lip_linear": [round(float(v), 4) for v in lip],
-                "tone_stated": stated is not None, "stated_linear": None if stated is None else [round(float(v), 4) for v in stated], "fold_share": round(rest, 3), "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
+                "tone_stated": stated is not None, "stated_linear": None if stated is None else [round(float(v), 4) for v in stated], "fold_share": round(rest, 3), "areas": {k: round(v, 2) for k, v in strong.items()}, "uneven": [round(v, 2) for v in uneven], "cheek": round(cheek, 3), "nose": round(nose, 3), "brows": rep,
                 "marks": [[round(m[0] / W, 4), round(m[1] / W, 4), round(m[2] / W, 5), round(m[3], 3)] for m in marks]}}
     if min(rep.values()) > 0.4:                                       # both brows were followed
         cv2.imwrite(str(d / "brow_map.png"), np.clip(bmap[..., [2, 1, 0, 3]] * 255, 0, 255).round().astype(np.uint8))

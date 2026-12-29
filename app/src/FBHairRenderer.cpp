@@ -173,7 +173,7 @@ void FBHairRenderer::cacheUniformLocations() {
     scLoc_.uShadowStrength = L(cp, "uShadowStrength"); scLoc_.uSpecScale = L(cp, "uSpecScale");
     scLoc_.uTilt = L(cp, "uTilt"); scLoc_.uRough = L(cp, "uRough");
     scLoc_.uSigma = L(cp, "uSigma"); scLoc_.uLightVol = L(cp, "uLightVol");
-    scLoc_.uHlInner = L(cp, "uHlInner"); scLoc_.uHlOuter = L(cp, "uHlOuter"); scLoc_.uHlJitter = L(cp, "uHlJitter");
+    scLoc_.uPart = L(cp, "uPart"); scLoc_.uHlInner = L(cp, "uHlInner"); scLoc_.uHlOuter = L(cp, "uHlOuter"); scLoc_.uHlJitter = L(cp, "uHlJitter");
     scLoc_.uColFreq = L(cp, "uColFreq"); scLoc_.uSegFreq = L(cp, "uSegFreq"); scLoc_.uStriate = L(cp, "uStriate");
     scLoc_.uDepthOnly = L(cp, "uDepthOnly");
 }
@@ -596,7 +596,8 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
             if (verts >= vbudget) break;
             uint32_t s2 = o.second, f = g.strandFirst[s2], c = g.strandCount[s2];
             std::vector<glm::vec3> poly(g.pos.begin() + f, g.pos.begin() + f + c);
-            fbh::simplifyDPBudget(poly, std::max(4, int(std::ceil(float(c) * keep))), kp);
+            fbh::simplifyDPBudget(poly, std::max(4, int(std::ceil(float(c) * keep))), kp,
+                                  g.guideGroup[g.strandGuide[s2]] >= 2 ? 0.0012f : 1e9f);   // tails: follow the wave
             for (size_t j = 1; j < kp.size(); ++j) {
                 uint32_t a0 = (f + uint32_t(kp[j - 1])) * 2, a1 = (f + uint32_t(kp[j])) * 2;
                 lk.push_back(a0); lk.push_back(a0 + 1); lk.push_back(a1);
@@ -761,7 +762,9 @@ void FBHairRenderer::upload(const fbh::Groom& g, std::shared_ptr<HairUploadPrep>
         // colour pass's decision only approximately on inset geometry: a seam at the interior's edge)
         static const float hlIn = std::getenv("FBH_HL_INNER") ? float(std::atof(std::getenv("FBH_HL_INNER"))) : hairlineInnerM;
         std::vector<uint32_t> pre;
-        auto inner = [&](uint32_t v) { return hasSd && g.scalpSd[v] > hlIn + 0.004f && g.scalpAux[v] >= 0.999f; };
+        // skin shows along a parting: nothing opaque there
+        auto atPart = [&](uint32_t v) { const glm::vec3& p = g.scalpPos[v]; return partLine.z > 0.5f && p.z > partLine.y - 0.012f && std::abs(p.x - partLine.x) < 0.014f; };
+        auto inner = [&](uint32_t v) { return hasSd && !atPart(v) && g.scalpSd[v] > hlIn + 0.004f && g.scalpAux[v] >= 0.999f; };
         for (size_t t = 0; t + 2 < g.scalpIdx.size(); t += 3)
             if (inner(g.scalpIdx[t]) && inner(g.scalpIdx[t + 1]) && inner(g.scalpIdx[t + 2]))
                 pre.insert(pre.end(), {g.scalpIdx[t], g.scalpIdx[t + 1], g.scalpIdx[t + 2]});
@@ -1160,7 +1163,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
             static const float hlIn = ef("FBH_HL_INNER", hairlineInnerM), hlOut = ef("FBH_HL_OUTER", hairlineOuterM),
                                hlJit = ef("FBH_HL_JITTER", hairlineJitterM), colF = ef("FBH_HL_COLF", scalpColFreq),
                                segF = ef("FBH_HL_SEGF", scalpSegFreq), str = ef("FBH_HL_STRIATE", scalpStriate);
-            glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
+            glUniform3fv(scLoc_.uPart, 1, glm::value_ptr(partLine)); glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
             glUniform1f(scLoc_.uColFreq, colF); glUniform1f(scLoc_.uSegFreq, segF); glUniform1f(scLoc_.uStriate, str);
         }
         {   // P11 X104: sky sheen on the base (FBH_SCALP_SHEEN=0: P10 base)
@@ -1193,7 +1196,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     const bool volOn = (volEnv >= 0) ? (volEnv != 0) : drawHairVolume;
     // wavy-or-curlier styles only (P3 X37, P5 X43): on sleek/straight styles the 32^3 density (~1 cm cells) is
     // coarser than the silhouette and reads as a dark halo or a blob where hair rests on the shoulders
-    const bool volStyleOk = (styleCurl_ >= volMinCurl || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
+    const bool volStyleOk = ((styleCurl_ >= volMinCurl && !allTied) || volEnv == 2) && (!manualGroom_ || manualHairVolume || volEnv == 2);
     lastStats.hairVolume = volOn && volStyleOk;
     if (volOn && volStyleOk && volN_ > 0 && volSh_ && (activeUseLines || !hairVolumeLinesOnly)) {
         static const float dsEnv = std::getenv("FBH_HAIRVOL_DENS") ? float(std::atof(std::getenv("FBH_HAIRVOL_DENS"))) : -1.0f;
@@ -1462,7 +1465,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     // banded sheen; curl/volume styles keep the P2 scale (stronger turned the curls silvery: X56)
     const bool sleek = styleCurl_ < volMinCurl;
     const float lineSpec = lineSpecEnv >= 0.0f ? lineSpecEnv : (sleek ? lineSpecScaleSleek : lineSpecScale);
-    glUniform1f(sL.uSpecScale, specularScale * (linesPath ? lineSpec : 1.0f));
+    glUniform1f(sL.uSpecScale, combGloss * specularScale * (linesPath ? lineSpec : 1.0f));
     glUniform1f(sL.uTilt, tiltRad);
     glUniform1f(sL.uRough, roughness);
     glUniform3fv(sL.uHiSigma, 1, glm::value_ptr(hiSigma_));
@@ -1474,7 +1477,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     }
     {
         static const float envSpecEnv = std::getenv("FBH_ENV_SPEC") ? float(std::atof(std::getenv("FBH_ENV_SPEC"))) : -1.0f;
-        glUniform1f(sL.uEnvSpec, envSpecEnv >= 0.0f ? envSpecEnv : envSpecular);
+        glUniform1f(sL.uEnvSpec, envSpecEnv >= 0.0f ? envSpecEnv : envSpecular * combGloss);
     }
     glUniform1i(sL.uLightVol, 5);
     glUniformMatrix4fv(sL.uHeadModel, 1, GL_FALSE, glm::value_ptr(headModel));
@@ -1594,7 +1597,7 @@ void FBHairRenderer::draw(const glm::mat4& view, const glm::mat4& proj, const gl
     if (locksOn) {
         // under the line strands: the ribbon shader in strip mode, wide (lockWidthScale) and fibre-striated
         auto ef = [](const char* k, float d) { const char* e = std::getenv(k); return e ? float(std::atof(e)) : d; };
-        static const float lw = ef("FBH_LOCK_W", lockWidthScale), la = ef("FBH_LOCK_A", lockOpacity), lk = ef("FBH_LOCK_FIB", lockFibreK);
+        const float lw = ef("FBH_LOCK_W", lockWidthScale), la = ef("FBH_LOCK_A", lockOpacity), lk = ef("FBH_LOCK_FIB", lockFibreK);
         lockSh_->use();
         setStrandUniforms(sLockLoc_, true);   // q0 line specular scale: a lock is many fibres, not one glossy ribbon
         glUniform1f(sLockLoc_.uWidthScale, widthScale * lw);
@@ -1704,7 +1707,7 @@ void FBHairRenderer::drawScalpDepthPrepass(const glm::mat4& view, const glm::mat
         auto ef = [](const char* k, float d) { const char* e = std::getenv(k); return e ? float(std::atof(e)) : d; };
         static const float hlIn = ef("FBH_HL_INNER", hairlineInnerM), hlOut = ef("FBH_HL_OUTER", hairlineOuterM),
                            hlJit = ef("FBH_HL_JITTER", hairlineJitterM);
-        glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
+        glUniform3fv(scLoc_.uPart, 1, glm::value_ptr(partLine)); glUniform1f(scLoc_.uHlInner, hlIn); glUniform1f(scLoc_.uHlOuter, hlOut); glUniform1f(scLoc_.uHlJitter, hlJit);
     }
     if (scLoc_.uDepthOnly >= 0) glUniform1i(scLoc_.uDepthOnly, 1);
     // inset to the skin itself (the base sits 0.35 mm out, hair roots 0.4 mm): anything behind it was already behind

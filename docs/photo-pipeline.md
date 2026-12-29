@@ -85,6 +85,8 @@ The generated skin, and what is measured for it:
 | Pigment, pores, lip creases | generated, 2048 px, the same detail everywhere |
 | Slow colour changes (dark round the eyes, golden forehead) | `skin_measure.regional`: the photo's light is estimated from the head's shape and divided out, then low-passed (3 mm) so that no feature or hair survives |
 | Creases and bags | `skin_measure.folds`: lines darker than both sides become relief (`skin_folds.png`, the skin's `map_Bump`), lit by the renderer |
+| Areas of the face | `skin_regions.py`: forehead lines, round nose pores, drawn-out cheek pores, lid crepe and veins, orange peel on the chin. Relief is baked into `skin_folds.png` (2048, RGBA), as strong as the photos show it in each area compared with the rest of the face, plus the photo's own fine structure. Alpha tells `face_pbr.frag` how much of its finest tiled pores an area keeps; a normal map without alpha keeps the old single pattern |
+| Eyes and glitter | `skin_clean.py`: lashes, liner and their smears are cut out round the eyes and filled from the skin beside them; below the lower lashes the photo stays. A patch where pores glitter in the lamp counts no more than the rest of the face |
 | Moles, pimples, freckles, spots | found one by one on skin a photo really saw, copied as an offset. Creases, hairs and shade are not round and stay out |
 | Beard | not in the skin; `beard_coverage.png` grows strands, stubble too |
 | Brows | not in the skin; `brow_map.png` (r coverage, g/b direction as cos and sin of twice the angle, a confidence) places and combs strands |
@@ -114,6 +116,25 @@ A colour cast is removed only when it is certain: no human skin reflects less re
 loose, in one photo only it is a tail. If no hair shows below the ears, short and tied-up hair look the same; a measured
 moustache or chin beard, or `--gender male`, then gives the short style, otherwise the tied one. That guess is marked
 `"certain": false` in `hair_photo.init.evidence`. Set the style by hand if it is wrong.
+
+Hair that is tied shows a parting when the photos do: `photo_hair.parting` finds where the combing direction over the forehead
+turns from one side to the other (none found: combed straight back). Thin locks that slipped out of the tie are a manual setting
+(Hair > Hairline, fringe & cut > Loose strands by the face, agent `hair.set_groom`).
+Hair beside a parting stands up from its roots before it falls over, so the outline of the head has no step there. Loose locks are
+led past the ear, because hair that touches the ear is cut off (`Groomer::growFaceStrand`). Their number, length and thickness are
+separate settings.
+
+A bun is coiled (wound round) or a fan (out of the middle, over a ring and under its rim): Hair > Gathers > Bun shape, agent
+`hair.ties` with `action: edit, bun_shape`. The photos do not choose the shape. A ponytail is about 30 locks that wave together
+(`Groomer::tailLock`).
+The dark base under gathered hair follows just below the lowest hairs, flat at the hairline, parting, ears and tie. The wide
+background ribbons of a tail keep to its waves within 1.2 mm: with a fixed number of points they cut across the hollows as a
+grey veil. Seen against the main light the base has no highlight (it glittered white between the hairs along the crest).
+
+Hair brushed to a bun or ponytail lies in flat locks (`Groomer::combLock`). A lock is what runs together on the way to the tie, not
+what shares a root, because hair from the front lies over hair rooted behind it. The lock size setting makes them wider or finer,
+the clumping setting stronger or weaker. Dark tied hair is up to 1.5 times glossier than loose hair (`Groomer::combGloss`, fitted on
+one photographed head).
 
 With side and back photos a ponytail is measured, not guessed (`photo_hair.find_ponytail`): when the strands on the back and the
 sides of the head all point to one place, and both ears are free, the hair is tied there. It is then measured again as pulled hair

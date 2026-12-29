@@ -2483,8 +2483,7 @@
                             ctx.studio->spec.ties.clear();
                         } else {
                             if (action == "set") ctx.studio->spec.ties.clear();
-                            auto addTieObj = [&](const nlohmann::json& tj) {
-                                fbh::TieSpec t;
+                            auto withFields = [&](fbh::TieSpec t, const nlohmann::json& tj) {
                                 nlohmann::json base = t;
                                 if (tj.contains("kind")) base["kind"] = tj["kind"];
                                 if (tj.contains("region")) base["region"] = tj["region"];
@@ -2492,11 +2491,15 @@
                                 if (tj.contains("elevation_deg")) base["elevationDeg"] = tj["elevation_deg"];
                                 if (tj.contains("tail_length_cm")) base["tailLengthCm"] = tj["tail_length_cm"];
                                 if (tj.contains("bun_radius_cm")) base["bunRadiusCm"] = tj["bun_radius_cm"];
+                                if (tj.contains("bun_shape")) base["bunFan"] = tj["bun_shape"] == "fan";
                                 if (tj.contains("braid_width_cm")) base["braidWidthCm"] = tj["braid_width_cm"];
-                                t = base.get<fbh::TieSpec>();
-                                ctx.studio->spec.ties.push_back(t);
+                                return base.get<fbh::TieSpec>();
                             };
-                            if (v.contains("ties") && v["ties"].is_array()) {
+                            auto addTieObj = [&](const nlohmann::json& tj) { ctx.studio->spec.ties.push_back(withFields(fbh::TieSpec{}, tj)); };
+                            if (action == "edit") {   // the ties that are there, all other settings kept
+                                if (ctx.studio->spec.ties.empty()) { bad("NO_TIES", "the hair is not tied"); return; }
+                                for (auto& t : ctx.studio->spec.ties) t = withFields(t, v);
+                            } else if (v.contains("ties") && v["ties"].is_array()) {
                                 for (const auto& tj : v["ties"]) addTieObj(tj);
                             } else {
                                 addTieObj(v);

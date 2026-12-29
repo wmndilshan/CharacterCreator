@@ -19,6 +19,7 @@ from skin_measure import CENTRE, mirror
 SIDES = 0.35              # share of the slow left-right difference that is kept
 GLARE = 0.08              # log units a highlight may stay above the skin around it
 DEEP = 0.42               # and a shadow below it
+LASHES = (0.08, 0.20)     # round the eyes: darker than this against the skin is lashes, liner or the socket's own shadow
 LASH = 0.05               # the same for the fine lines on the lids, which are lashes and creases
 HUE, HUE_FINE = 0.085, 0.10       # log units the colour of bare skin may differ from the person's tone: more is coloured light
 BROW_TINT = 0.45          # share of the brow's darkness left on the skin: the roots and the finest hairs
@@ -73,6 +74,18 @@ def loose_hairs(lum_log, near):
     return cv2.dilate(out, np.ones((5, 5), np.uint8)).astype(np.float32)
 
 
+def believable(b, ok, reach=16.0, most=1.4):
+    """0..1: how much of the fine band b to believe. Where a lamp grazes the skin its pores glitter and the photo shows leather
+    in one patch of the face: no place counts for more than `most` times the usual unevenness of this face. It is the share of
+    rough skin that tells, so a single mole is no glitter"""
+    m = ok > 0.5
+    if m.sum() < 500:
+        return np.ones_like(b)
+    usual = max(float(np.median(np.abs(b[m]))), 0.003)
+    local = blur(np.minimum(np.abs(b), 6 * usual) * ok, reach) / np.maximum(blur(ok, reach), 1e-2)
+    return np.clip(most * max(float(np.median(local[m])), usual) / np.maximum(local, 1e-5), 0, 1).astype(np.float32)
+
+
 def fill(q, keep):
     """q (log, h x w x c) with everything outside keep continued from the kept texels, without an edge"""
     q, keep = q.astype(np.float32), np.asarray(keep, np.float32)
@@ -92,10 +105,15 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     fine = lambda c: np.log(np.maximum(cv2.resize(photo[..., c], (size, size), interpolation=cv2.INTER_CUBIC) * np.float32(gain[c]), np.float32(3e-3)))    # noqa: E731
     p = np.dstack([cv2.resize(fine(c), (W, W), interpolation=cv2.INTER_AREA) for c in range(3)])
     d = np.abs(x - CENTRE)
-    ring = np.zeros((W, W), np.float32)                             # the lids
+    ring, socket, seam = (np.zeros((W, W), np.float32) for _ in range(3))      # the lids, all around the eyes, their outer corners
     for cx, cy in EYES:
         e = np.sqrt(((x - cx) / 0.100) ** 2 + ((y - cy + 0.004) / np.where(y < cy, 0.106, 0.078)) ** 2)
-        ring = np.maximum(ring, 1 - smooth(0.75, 1.0, e))
+        # under the lower lashes the photo shows skin: only the lid itself is calmed there
+        ring = np.maximum(ring, (1 - smooth(0.70, 1.05, e)) * (1 - 0.85 * smooth(cy + 0.036, cy + 0.060, y)))
+        socket = np.maximum(socket, 1 - smooth(0.95, 1.40, e))
+        # where the side photo ends, older projections have a fine oval edge at the outer corner of the eye
+        seam = np.maximum(seam, smooth(0.80, 0.95, e) * (1 - smooth(1.20, 1.45, e)) * smooth(0.0, 0.03, (x - cx) * np.sign(cx - CENTRE)))
+    p = p * (1 - seam[..., None]) + blur(p, 7.0) * seam[..., None]
     mouth = opening(W)
     lip = blur(lips, 2.0)
     brow_w = blur(cv2.dilate((brow > 0.03).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))).astype(np.float32), 3.0)
@@ -106,6 +124,9 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     # skin to continue from: seen, no hair, no lips, not the lids
     good = (seen > 0.5) * (brow_w < 0.05) * (beard < 0.02) * (hairs < 0.5) * (cv2.dilate(lips, np.ones((9, 9), np.uint8)) < 0.5) * (1 - mouth)
     plain = (good * (ring < 0.05) * (y < 0.80)).astype(np.float32)
+    if (plain > 0).any():                                           # nor what lashes and liner darkened beside them
+        q = blur(p @ LUM, 1.5)
+        plain *= 1 - cv2.dilate(((socket > 0) & (q < np.median(q[plain > 0]) - 0.28)).astype(np.float32), np.ones((13, 13), np.uint8))
     ref = blur(fill(p, plain), 12.0)                                # the slow colour of the bare skin, under everything else
     t = np.log(np.maximum(np.float32(tone), 3e-3))
     ry = (ref - t) @ LUM
@@ -124,16 +145,20 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     under = np.clip(1.5 - (((x - CENTRE) / 0.075) ** 2 + ((y - 0.520) / 0.030) ** 2), 0, 1)      # the shadow of the nose
     lipzone = 1 - smooth(0.80, 1.05, np.sqrt(((x - MOUTH[0]) / (MOUTH[2] + 0.034)) ** 2 + ((y - MOUTH[1]) / (MOUTH[3] + 0.030)) ** 2))
     dark = DEEP * (1 - 0.5 * under)
-    bare = press(dy, GLARE, dark)
-    wide = blur(dy, 10.0)
-    lid = press(wide, GLARE, 0.19) + press(dy - wide, 0.04, LASH)    # the hollow of the eye stays, the lines on it fade
+    # lashes and what they shade are cut out round the eyes; pressing them flat left patches with an outline
+    lash = blur(cv2.dilate(smooth(*LASHES, -dy) * socket, np.ones((9, 9), np.uint8)), 5.0)
+    lash = np.clip(1.3 * lash, 0, 1)
+    wide = press(blur(np.maximum(dy, -0.5), 24.0), 0.04, 0.12)      # the hollow of the eye stays
+    clear = dy * (1 - lash) + wide * lash
+    bare = press(clear, GLARE, dark)
+    lid = wide + press((clear - wide) * (1 - lash), 0.04, LASH)
     red = press(dy, 0.14, 0.95)                                     # the lips as they are, without gloss and the black of the gap
     dy2 = bare * (1 - ring) + lid * ring
     dy2 = dy2 * (1 - lipzone) + red * lipzone
     hue = rel - dy[..., None]
     calm = press(hue, HUE_FINE, HUE_FINE) * np.clip(1 - np.maximum(-dy - 0.35, 0) / 0.5, 0.15, 1)[..., None]
     calm *= (1 - 0.8 * smooth(0.02, 0.20, dy))[..., None]
-    calm = calm * (1 - 0.6 * ring[..., None])                       # smeared lashes have no colour of the skin's;
+    calm = calm * (1 - 0.6 * ring[..., None]) * (1 - 0.8 * lash[..., None])                       # smeared lashes have no colour of the skin's;
     calm += (ring * smooth(0.05, 0.35, -wide))[..., None] * np.float32([0.05, -0.015, -0.035])       # thin lids are warm
     black = smooth(0.7, 1.5, -dy)[..., None]                        # nor has the gap between the lips
     wet = press(blur(hue, 3.0), 0.6, 0.6) * (1 - black) + np.float32([0.22, -0.06, -0.05]) * black
@@ -159,6 +184,9 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     # spots, open pores and blotches of a few millimetres: as strong as in the photograph again
     band = skin - blur(skin, 10.0)
     band -= blur(band, 16.0)                                       # the bend of a slow shade is no spot
+    even = believable(p @ LUM - blur(p @ LUM, 4.0), plain)
+    skin -= ((1 - even) * plain)[..., None] * (skin - blur(skin, 6.0))
+    band *= even[..., None]
     band = band * 0.25 + (band @ LUM)[..., None] * 0.95             # in brightness more than in redness, which survives better
     calmer = ((1 - ring) * (1 - lipzone) * (1 - hole[..., 0]) * (seen > 0.5))[..., None]
     skin += (press((MID - 1) * band, 0.2 * MID_MAX, MID_MAX)) * blur(calmer[..., 0], 3.0)[..., None]
@@ -181,10 +209,10 @@ def clean(photo, gen, brow, beard, lips, seen, gain, tone):
     up = lambda q: cv2.resize(q.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)    # noqa: E731
     # detail between the working size and the atlas: from the photo where it is clean (against the photo itself: against the
     # corrected p the room light came back in)
-    sharp = up((1 - hole[..., 0]) * (1 - ring) * reach)
+    sharp = up((1 - hole[..., 0]) * (1 - ring) * (1 - lash) * (1 - seam) * even * reach)
     k, soft = up(reach), 1 - 0.6 * up(lip)
     # filled places need the slower unevenness as well
-    patch = np.clip(up(np.maximum(hole[..., 0], np.maximum(creases, 0.6 * model * (1 - mouth)))), 0, 1)
+    patch = np.clip(up(np.maximum(np.maximum(hole[..., 0], np.maximum(ring, np.maximum(lash, seam))), np.maximum(creases, 0.6 * model * (1 - mouth)))), 0, 1)
     out = np.empty((size, size, 3), np.float32)
     for c in range(3):
         q = up(skin[..., c]) + np.clip(1.5 * (fine(c) - up(asis[..., c])), -0.14, 0.05) * sharp

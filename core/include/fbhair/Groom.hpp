@@ -193,7 +193,8 @@ inline void simplifyDP(const std::vector<glm::vec3>& p, float tol, std::vector<i
 
 // Douglas-Peucker to a point budget: repeatedly split the span with the largest deviation until nKeep
 // points are kept (ends always kept). Keeps curl extremes and drops redundant points on straight runs.
-inline void simplifyDPBudget(const std::vector<glm::vec3>& p, int nKeep, std::vector<int>& keep) {
+// tol: go on past the budget while a span still misses the curve by more than this (a wide ribbon must not cut across a wave).
+inline void simplifyDPBudget(const std::vector<glm::vec3>& p, int nKeep, std::vector<int>& keep, float tol = 1e9f) {
     keep.clear();
     int n = int(p.size());
     if (n <= 2 || nKeep >= n) { for (int i = 0; i < n; ++i) keep.push_back(i); return; }
@@ -215,7 +216,7 @@ inline void simplifyDPBudget(const std::vector<glm::vec3>& p, int nKeep, std::ve
     std::vector<char> mark(n, 0);
     mark[0] = mark[n - 1] = 1;
     int kept = 2;
-    while (kept < nKeep && !heap.empty()) {
+    while (!heap.empty() && (kept < nKeep || heap.front().dev > tol)) {
         std::pop_heap(heap.begin(), heap.end(), cmp);
         Span sp = heap.back(); heap.pop_back();
         if (sp.m < 0) continue;
@@ -302,7 +303,30 @@ public:
             const float edge = r.scalpDist - 0.0055f * vnoise(r.p * 110.0f) - 0.0025f * vnoise(r.p * 420.0f);
             float keep = 0.30f + 0.70f * glm::smoothstep(-0.001f, 0.012f, edge);
             if (ph()) keep *= photo_.at(r.p).density;
+            if (hasPartLine(S)) {   // no root on the parting itself
+                const float w = glm::smoothstep(H.C.z + 0.002f, H.C.z + 0.020f, r.p.z) * glm::smoothstep(H.C.y + 0.02f, H.C.y + 0.05f, r.p.y);
+                keep *= 1.0f - 0.95f * w * (1.0f - glm::smoothstep(0.0003f, 0.0014f, std::abs(r.p.x - partX() - partWobble(r.p.z))));
+            }
             if (u01(rng) < keep) fol.push_back(r);
+        }
+        // a lock that slipped out of a tie is a few dozen hairs; the thinning to the point budget below leaves one in five
+        if (S.faceStrands > 0.01f && !S.ties.empty()) {
+            const size_t n = fol.size();
+            std::unordered_map<int, int> rootsOf;   // how many roots a lock happens to have differs a lot: all get about as many hairs
+            const float thick = faceStrandThick();
+            int c = 0, c2 = 0; bool nape = false;
+            for (size_t i = 0; i < n; ++i) if (isFaceStrand(fol[i], &c)) ++rootsOf[c];
+            for (size_t i = 0; i < n; ++i) {
+                const ScalpPoint f = fol[i];
+                if (!isFaceStrand(f, &c, &nape)) continue;
+                const int extra = std::clamp(int((nape ? 28.0f : 48.0f) * thick) / rootsOf[c] - 1, 0, 60);   // wisps at the neck, locks beside the face
+                for (int k = 0; k < extra; ++k) {
+                    ScalpPoint q = f;
+                    const glm::vec3 d(u01(rng) - 0.5f, u01(rng) - 0.5f, u01(rng) - 0.5f);
+                    q.p += projT(d, f.n) * 0.0016f;
+                    if (isFaceStrand(q, &c2) && c2 == c) fol.push_back(q);
+                }
+            }
         }
         // a fringe is cut from a small, dense section: scale extra follicles inversely with bangsWispy so wispy/pixie fringes stay airy!
         if (S.bangsLengthCm > 0.1f) {
@@ -769,6 +793,7 @@ public:
             }
             float wmul = 0.75f + 0.5f * hash11(seedKey ^ 0x51u);
             if (it.vel) wmul *= 0.45f;
+            else if (isFaceStrand(fol[it.src])) wmul *= 1.25f;
             else if (grp[it.src] != 1) wmul *= glm::mix(1.0f, glm::mix(0.28f, 1.0f, edgeIn(fol[it.src])), std::max(std::max(edgeShort(), sweptEdge()), 0.75f));   // fine hair at the edge, tied or loose
             else if (grp[it.src] == 1) wmul *= 0.95f + 0.55f * (1.0f - S.bangsWispy);
             out.strandWidth.push_back(G.fiberWidthMm * 1e-3f * wmul * std::min(widthComp, 2.6f));
@@ -779,7 +804,8 @@ public:
             // highlights are balayage-like: dark roots, pigment shifting toward the highlight along the lengths
             float hiW = (hiSel < S.highlightFraction) ? 0.75f + 0.25f * hash11(seedKey ^ 0x3cu) : 0.0f;
             out.strandHighlight.push_back(hiW);
-            if (ph() && grp[it.src] < 2 && !P.empty()) sig *= photo_.tint(P[P.size() * (S.lengthTopCm > 9.0f ? 6 : 3) / 10]);     // photographed colour where the strand shows
+            if (ph() && grp[it.src] < 2 && !P.empty()) sig *= photo_.tint(isFaceStrand(fol[it.src]) ? P[0] : P[P.size() * (S.lengthTopCm > 9.0f ? 6 : 3) / 10]);   // (a loose lock hangs over skin)
+                // photographed colour where the strand shows
             if (hash11(seedKey ^ 0x99u) < S.gray) sig *= 0.03f;
             out.strandSigma.push_back(sig);
             float L = polyLength(P);
@@ -965,6 +991,7 @@ private:
     // groups: 0 loose, 1 bangs, 2+i tie i
     int classify(const ScalpPoint& f) const {
         if (isBang(f)) return 1;
+        if (isFaceStrand(f)) return 0;
         float px = partX();
         for (size_t i = 0; i < S.ties.size(); ++i) {
             const auto& t = S.ties[i];
@@ -981,9 +1008,86 @@ private:
         }
         return 0;
     }
-    float partX() const {
-        if (S.part == PartType::Side) return H.C.x + S.partOffset * float(H.anat.rx) * 0.75f;
-        return H.C.x;
+    float partX() const { return partLineX(S, H); }
+public:
+    static float partLineX(const StyleSpec& s, const HeadModel& h) { return h.C.x + (s.part == PartType::Side ? s.partOffset * float(h.anat.rx) * 0.75f : 0.0f); }
+    // a parting is combed by hand: not a ruled line (the same curve in fbh_scalp.frag)
+    static float partWobble(float z) { return 0.0011f * std::sin(z * 95.0f) + 0.0005f * std::sin(z * 260.0f + 1.0f); }
+    // Dark hair brushed to a tie lies in one direction and is glossier than the same hair hanging loose (fitted on photos).
+    static float combGloss(const StyleSpec& sp) {
+        for (const auto& t : sp.ties)
+            if (t.kind == TieKind::Bun || t.kind == TieKind::Ponytail) return 1.0f + 0.5f * glm::smoothstep(3.0f, 7.0f, sp.eumelanin);
+        return 1.0f;
+    }
+    // hair gathered as one from both sides of a parting shows it; hair combed straight back has none
+    static bool hasPartLine(const StyleSpec& s) {
+        return s.part != PartType::None && s.ties.size() == 1 && s.ties[0].region == TieRegion::All && s.ties[0].kind != TieKind::ScalpBraid;
+    }
+private:
+    // Hair that slipped out of the tie: small groups of roots at the hairline before the ears and at the nape.
+    // which: the group, side: +1 / -1, nape: behind the ear
+    bool isFaceStrand(const ScalpPoint& f, int* which = nullptr, bool* nape = nullptr) const {
+        if (S.faceStrands < 0.01f || S.ties.empty() || f.scalpDist > 0.011f || f.scalpDist < 0.002f) return false;
+        const glm::vec3 d = f.p - H.C;
+        if (std::abs(d.x) < 0.012f || d.y > 0.050f) return false;
+        const float az = std::abs(std::atan2(d.x, d.z));
+        const bool back = az > 2.0f;
+        if (!back && (az < 1.02f || az > 1.34f)) return false;   // in front of the ear, not above it
+        // along the hairline: by height beside the face, down behind the ear and round the nape at the back
+        const float along = back ? az * 0.080f - d.y + 0.5f : d.y + 0.5f;
+        const float cell = back ? 0.014f : 0.011f;
+        const int c = int(std::floor(along / cell)) * 4 + (d.x > 0.0f ? 1 : 0) + (back ? 2 : 0);
+        const uint32_t h = uint32_t(c) * 2654435761u + 0x5bd1u;
+        // both sides loosen at about the same places, not in the same way
+        if (hash11(uint32_t(c & ~1) * 2654435761u + 0x5bd1u) >= glm::clamp(S.faceStrands * (back ? 1.1f : 2.0f), 0.0f, 1.0f)) return false;
+        const float mid = (std::floor(along / cell) + 0.3f + 0.4f * hash11(h ^ 0x11u)) * cell;
+        if (std::abs(along - mid) > ((back ? 0.0007f : 0.0014f) + 0.0010f * hash11(h ^ 0x12u)) * std::min(1.3f, 0.4f + 0.6f * faceStrandThick())) return false;
+        if (which) *which = c;
+        if (nape) *nape = back;
+        return true;
+    }
+    float faceStrandThick() const { const float t = glm::clamp(S.faceStrandsThick, 0.0f, 1.0f); return t < 0.5f ? 0.2f + 1.6f * t : 1.0f + 2.4f * (t - 0.5f); }   // 0.2 .. 1 .. 2.2 times the hairs
+    // one such lock: out of the hairline, round the cheek or down the neck in one long bend of its own, hanging free. Its hairs start
+    // together and drift apart towards the ends, a few of them on their own way
+    std::vector<glm::vec3> growFaceStrand(const ScalpPoint& f, uint32_t key) const {
+        int c = 0; bool back = false;
+        isFaceStrand(f, &c, &back);
+        const uint32_t h = uint32_t(c) * 2246822519u + 0x77u;
+        const float own = hash11(key ^ 0x7u);
+        float L = S.faceStrandsCm * 0.01f * (0.60f + 0.55f * hash11(h)) * (0.55f + 0.45f * std::sqrt(own));
+        if (back) L *= 0.22f + 0.28f * hash11(h ^ 9u);
+        const float sx = f.p.x >= H.C.x ? 1.0f : -1.0f;
+        glm::vec3 dir = safeNorm(projT(back ? glm::vec3(sx * 0.25f, -1.0f, 0.1f) : glm::vec3(0.0f, -1.0f, 0.05f + 0.25f * hash11(h ^ 3u)), f.n) + f.n * 0.30f);
+        const float wave = std::max(0.090f, L) * (0.85f + 0.50f * hash11(h ^ 5u)), ph0 = 2.0f * kPi * hash11(h ^ 6u);
+        const float sway = 0.16f + 0.22f * hash11(h ^ 7u);
+        const float shell = 0.0020f + 0.0022f * hash11(h ^ 8u) + 0.0010f * hash11(key ^ 0x9u);
+        const float stray = hash11(key ^ 0x15u) < 0.20f ? 2.2f : 1.0f, fan = (back ? 0.11f : 0.028f) * stray;
+        const glm::vec3 apart = glm::vec3(hash11(key ^ 0x16u) - 0.5f, 0.0f, hash11(key ^ 0x17u) - 0.5f) * (2.0f * fan);
+        const glm::vec3 root = f.p + f.n * 0.0004f;
+        std::vector<glm::vec3> pts{root};
+        const float ds = 0.004f;
+        for (float s = ds; s < L; s += ds) {
+            const float a = 2.0f * kPi * s / wave + ph0, k = glm::smoothstep(0.0f, 0.05f, s);
+            const glm::vec3 want = safeNorm(glm::vec3(sx * 0.6f * std::cos(a * 0.8f) * sway * k, -1.0f, std::sin(a) * sway * k) + apart * k);
+            dir = safeNorm(dir + (want - dir) * 0.16f);
+            pts.push_back(pts.back() + dir * ds);
+        }
+        const auto& ear = sx > 0.0f ? H.anat.earL : H.anat.earR;
+        const float earRoom = 0.0065f + std::min(0.012f, 1.5f * curlModel().r);   // waves swing to both sides of this line
+        // clear of the skin in one bend: pushed out point by point it followed every hollow with a kink
+        for (int pass = 0; pass < 5; ++pass) {
+            for (size_t k = 1; k < pts.size(); ++k) {
+                glm::vec3 g;
+                const float sd = H.sdf(pts[k], g), need = shell * glm::smoothstep(0.0f, 0.02f, float(k) * ds) + 0.0006f;
+                if (sd < need) pts[k] += g * (need - sd);
+                // past the ear on its own side of it: a lock that touches the ear is cut off there
+                for (int e = 0; ear.valid && e < 30 && std::abs(pts[k].y - float(ear.center.y)) < 0.06f && H.earMaskDist(pts[k]) < earRoom; ++e) pts[k].z += back ? -0.001f : 0.001f;
+            }
+            if (pass == 4 || pts.size() < 5) break;
+            for (int it = 0; it < 6; ++it)
+                for (size_t k = 2; k + 1 < pts.size(); ++k) pts[k] = glm::mix(pts[k], 0.5f * (pts[k - 1] + pts[k + 1]), 0.5f);
+        }
+        return pts;
     }
     bool isBang(const ScalpPoint& f) const {
         if (S.bangsLengthCm <= 0.1f) return false;
@@ -1384,6 +1488,7 @@ private:
     // ---- growth of an un-curled centre line
     std::vector<glm::vec3> grow(const ScalpPoint& f, int grp, uint32_t key, bool, std::vector<float>* crest = nullptr, float* bareRun = nullptr) const {
         if (grp >= 2) return growTied(f, grp - 2, key, crest);
+        if (isFaceStrand(f)) return growFaceStrand(f, key);
         std::vector<glm::vec3> pts;
         float jitter = 1.0f + S.lengthJitter * (hash11(key ^ 0x1u) * 2.0f - 1.0f);
         float L;
@@ -1782,6 +1887,10 @@ private:
         // route along the scalp to the destination (tight, slicked layers)
         float ds = 0.003f, s = 0.0f;
         float shellBase = 0.0005f + 0.0012f * hash11(key ^ 0x6u);
+        const bool parted = hasPartLine(S);
+        // hair beside a parting stands up from its roots at once: rising as slowly as elsewhere it left a valley ~4 cm wide in the outline
+        const float byPart = parted ? glm::smoothstep(0.034f, 0.010f, std::abs(f.p.x - partX())) * glm::smoothstep(H.C.y + 0.025f, H.C.y + 0.060f, f.p.y) : 0.0f;
+        const float partRise = byPart > 0.0f ? (0.35f + 0.65f * std::sqrt(hash11(key ^ 0x77u))) * (0.003f + (ph() ? 0.45f * photo_.at(f.p).height * photo_.at(f.p).heightW : 0.0f)) : 1.0f;
         for (int it = 0; it < 400; ++it) {
             glm::vec3 g;
             H.sdf(p, g);
@@ -1793,11 +1902,21 @@ private:
             float dist = glm::length(to);
             if (dist < (scalpBraid ? 0.006f : tr * 1.6f)) break;
             glm::vec3 dir = safeNorm(projT(to, g) * 1.0f + to * 0.15f);
+            if (parted) {   // combed away from the parting first, over the side of the head, and only then back to the tie
+                const float w = 0.92f * glm::smoothstep(H.C.z - 0.045f, H.C.z + 0.020f, p.z) * glm::smoothstep(H.C.y + 0.025f, H.C.y + 0.080f, p.y);
+                if (w > 0.01f) {
+                    glm::vec3 side = glm::vec3(f.p.x >= partX() ? 1.0f : -1.0f, 0.0f, -0.50f);
+                    if (H.scalpDist(p, g, S.hairlineOffsetMm * 1e-3f, S.napeOffsetMm * 1e-3f, ph()) < 0.003f) side.z -= 0.8f;    // not over the bare forehead
+                    dir = safeNorm(glm::mix(dir, safeNorm(projT(side, g), dir), w), dir);
+                }
+            }
+            // up first, then over: beside a parting on the side of the head "away from the skin" alone already points down to the ear
+            if (byPart > 0.0f) dir = safeNorm(glm::mix(dir, glm::vec3(0.0f, 1.0f, 0.0f), 0.88f * byPart * glm::smoothstep(partRise, 0.35f * partRise, s)), dir);
             glm::vec3 q = p + dir * std::min(ds, dist);
             float shell = shellBase + 0.0022f * std::min(1.0f, s / 0.15f);
             if (ph() && !scalpBraid) {   // loosely gathered hair stands off the head as photographed and closes in on the tie
                 const PhotoHair::Sample ps = photo_.at(p);
-                const float hs = ps.height * (0.25f + 0.75f * std::sqrt(hash11(key ^ 0x77u))) * glm::smoothstep(0.0f, 0.8f * ps.height + 0.006f, s)
+                const float hs = ps.height * (0.25f + 0.75f * std::sqrt(hash11(key ^ 0x77u))) * glm::smoothstep(0.0f, glm::mix(0.8f * ps.height + 0.006f, 0.25f * ps.height + 0.002f, byPart), s)
                                * glm::smoothstep(0.0f, 1.5f * ps.height + 0.012f, dist - tr);
                 shell = glm::mix(shell, std::max(hs, shellBase), ps.heightW);
             }
@@ -1861,7 +1980,7 @@ private:
             // around the shared, collision-aware tail centre line. (A per-fibre launch angle alone was cancelled by
             // gravity within a few cm, leaving ~1 cm rods.)
             const auto& cl = tailCentre_[ti];
-            float rho = std::sqrt(hash11(key ^ 0x8u)), phi = 2.0f * kPi * hash11(key ^ 0x9u);
+            const TailLock tl = tailLock(key);
             float halfW = 0.012f + 0.030f * glm::clamp(t.tailSpread, 0.0f, 1.0f);
             glm::vec3 start = pts.back();
             float Lc = polyLength(cl);
@@ -1875,7 +1994,7 @@ private:
                 float open = glm::smoothstep(0.0f, 0.06f, sArc);
                 float taper = 1.0f - 0.55f * glm::smoothstep(0.45f * tailL, tailL, sArc);
                 float w = halfW * open * taper;
-                glm::vec3 q = c + (lat * (std::cos(phi) * w) + dep * (std::sin(phi) * w * 0.6f)) * rho;
+                glm::vec3 q = c + lat * (tl.at.x * w) + dep * (tl.at.y * w * 0.6f);
                 if (k * 0.004f < 0.012f) q = glm::mix(start, q, glm::smoothstep(0.0f, 0.012f, sArc));
                 glm::vec3 g;
                 float sd = H.sdf(q, g);
@@ -2001,7 +2120,7 @@ private:
     // share of bun fibres (x flyaways) pulled out of their loop (P9 rope 0.10; also flags them loose: no interior core)
     static float kBunPulled() { return std::getenv("FBH_BUN_P9") ? 0.10f : 0.16f; }
     struct BunSection {
-        bool wrap = false;
+        bool wrap = false, fan = false;
         float weight = 1.0f;      // share of the bun's fibres
         float th0 = 0.0f;         // start angle round the knot
         float turns = 1.4f;       // how far the section winds round the knot
@@ -2020,6 +2139,25 @@ private:
         float a0 = 2.0f * kPi * hash11(uint32_t(ti) * 7919u + 0x61u);
         BunSection wr; wr.wrap = true; wr.weight = 1.0f; wr.th0 = a0; wr.turns = 1.15f; wr.w = 0.15f * R; wr.d = 0.13f * R;
         v.push_back(wr);
+        if (t.bunFan) {   // locks laid out of the middle over a ring and under its rim, all leaning the same way
+            const int K = 13;
+            const float lean = hash11(uint32_t(ti) * 331u + 5u) < 0.5f ? -1.0f : 1.0f;
+            v[0].weight = 1.3f;
+            for (int k = 0; k < K; ++k) {
+                const uint32_t h = uint32_t(ti) * 131u + uint32_t(k) * 977u + 40009u;
+                BunSection b;
+                b.fan = true;
+                b.weight = 0.7f + 0.6f * hash11(h + 1u);
+                b.th0 = a0 + 2.0f * kPi * (float(k) + 0.45f * hash11(h + 2u)) / float(K);
+                b.turns = lean * (0.10f + 0.10f * hash11(h + 3u) + 0.05f * messy);
+                b.r1 = 0.93f + 0.13f * hash11(h + 4u);
+                b.h0 = R * 0.09f * (hash11(h + 5u) - 0.5f);
+                b.w = R * kPi / float(K) * (0.95f + 0.22f * b.weight);
+                b.d = R * (0.08f + 0.05f * b.weight);
+                v.push_back(b);
+            }
+            return v;
+        }
         const int K = 5;
         for (int k = 0; k < K; ++k) {
             uint32_t h = uint32_t(ti) * 131u + uint32_t(k) * 977u;
@@ -2050,7 +2188,7 @@ private:
         }
         return v;
     }
-    struct BunFrame { glm::vec3 c, tan, bin, nrm; float hRel; };
+    struct BunFrame { glm::vec3 c, tan, bin, nrm; float hRel; float ws = 1.0f, occ = 1.0f; };   // ws: width of the section here, occ: shade of the hollow and the rim
     // dome over the elastic: height above the anchor plane at radius r
     float bunDome(float R, float r) const { return 0.95f * R * std::sqrt(std::max(0.0f, 1.0f - (r * r) / (1.10f * 1.10f * R * R))); }
     // centre line of section sec at parameter u in [0, 1]
@@ -2059,9 +2197,14 @@ private:
         glm::vec3 A = tieCenter_[ti], ax = tieAxis_[ti];
         glm::vec3 b1 = safeNorm(glm::cross(ax, glm::vec3(0, 1, 0)), glm::vec3(1, 0, 0)), b2 = glm::cross(ax, b1);
         float R = t.bunRadiusCm * 0.01f;
+        auto ringAngle = [](float uu) { return glm::mix(1.02f * kPi, -0.42f * kPi, uu); };   // round the ring: from its hole over the top to under the rim
         auto P = [&](float uu) {
             float phi = b.th0 + 2.0f * kPi * b.turns * uu, r, h;
-            if (b.wrap) {
+            if (b.fan) {
+                const float a = ringAngle(uu);
+                r = R * (0.53f + 0.45f * std::cos(a)) * glm::mix(1.0f, b.r1, uu);
+                h = R * (0.34f + 0.44f * std::sin(a)) + b.h0 * std::sin(kPi * uu);
+            } else if (b.wrap) {
                 // twisted band wound round the base, low against the head (the band seen in profile)
                 r = R * (0.80f + 0.05f * std::sin(uu * 9.0f));
                 h = 0.20f * R + 0.08f * R * uu;
@@ -2075,7 +2218,7 @@ private:
             // (the bun sits on the head like a cap: built on the elastic's tangent plane its rim stood ~1.5 cm off the
             // curved scalp, a bun on a stalk; every point drops by the head's curvature at its radius, below)
             glm::vec3 rad = b1 * std::cos(phi) + b2 * std::sin(phi);
-            if (b.wrap || (b.tilt == 0.0f && b.offX == 0.0f && b.offY == 0.0f)) {   // P10 bun, bit for bit
+            if (b.wrap || b.fan || (b.tilt == 0.0f && b.offX == 0.0f && b.offY == 0.0f)) {   // P10 bun, bit for bit
                 h -= r * r / (2.0f * 0.085f);
                 return A + ax * h + rad * r;
             }
@@ -2095,6 +2238,13 @@ private:
         F.c = P(u);
         F.tan = safeNorm(P(std::min(1.0f, u + 0.01f)) - P(std::max(0.0f, u - 0.01f)), ax);
         glm::vec3 outN = safeNorm(F.c - (A - ax * (0.45f * R)), ax);     // dome normal
+        if (b.fan) {   // the ring's own normal
+            const float a = ringAngle(u), phi = b.th0 + 2.0f * kPi * b.turns * u;
+            outN = safeNorm((b1 * std::cos(phi) + b2 * std::sin(phi)) * std::cos(a) + ax * std::sin(a), ax);
+            const float r = 0.53f + 0.45f * std::cos(a);
+            F.ws = std::max(0.16f, r);
+            F.occ = glm::mix(0.50f, 1.0f, glm::smoothstep(0.10f, 0.45f, a > 0.5f * kPi ? r : 1.0f)) * glm::mix(0.60f, 1.0f, glm::smoothstep(-0.35f * kPi, 0.12f * kPi, a));
+        }
         F.bin = safeNorm(glm::cross(F.tan, outN), b1);
         F.nrm = safeNorm(glm::cross(F.bin, F.tan), outN);
         F.hRel = glm::clamp(glm::dot(F.c - A, ax) / std::max(0.01f, R), 0.0f, 1.5f);
@@ -2124,8 +2274,14 @@ private:
         float L = bunSectionLength(ti, b);
         float sEnd = std::min(remain, L * (b.wrap ? 0.98f : 1.0f));
         // rise from the elastic to the section start
+        // each section is made of locks: hairs drawn together, one lock a little higher than the next, dark between them
+        const CombLock lk = combLock(0.4999f * (pu + 1.0f), b.fan || b.wrap ? 2 : 4, 4001u + uint32_t(ti) * 97u + uint32_t(si) * 13u);
+        const float place = pu;
+        pu = glm::clamp(pu - lk.x * (b.fan || b.wrap ? 0.12f : 0.06f), -1.0f, 1.0f);
+        const float ridge = 1.0f * (1.0f - lk.x * lk.x) - 0.7f * place * place + 0.60f * lk.a - 0.60f;   // each lock and the section itself bulge
+        const float gap = glm::mix(0.88f, 0.48f, 0.35f + 0.65f * lk.cut);
         BunFrame F0 = bunSectionAt(ti, b, 0.0f);
-        glm::vec3 S0 = F0.c + F0.bin * (pu * b.w) + F0.nrm * (pv * b.d);
+        glm::vec3 S0 = F0.c + F0.bin * (pu * b.w * F0.ws) + F0.nrm * (pv * b.d);
         for (int k = 1; k <= 3; ++k) {
             pts.push_back(glm::mix(A, S0, float(k) / 3.0f));
             if (crest) crest->push_back(2.62f);
@@ -2142,7 +2298,7 @@ private:
                 float cu = pu * std::cos(tw) - pv * std::sin(tw), sv = pu * std::sin(tw) + pv * std::cos(tw);
                 o = (F.bin * cu * b.w + F.nrm * sv * b.d) * taper;
             } else {
-                o = (F.bin * pu * b.w + F.nrm * pv * b.d) * taper;
+                o = (F.bin * pu * b.w * F.ws + F.nrm * (0.55f * pv + ridge) * b.d) * taper;
             }
             float lift = pulled ? R * 0.16f * std::pow(std::max(0.0f, std::sin(kPi * u)), 2.0f) : 0.0f;
             glm::vec3 q = F.c + o + F.nrm * lift;
@@ -2155,6 +2311,8 @@ private:
                 // loops lying lower on the dome
                 float cv = (0.52f + 0.48f * glm::smoothstep(-0.8f, 0.7f, pv)) * (0.78f + 0.20f * glm::clamp(F.hRel, 0.0f, 1.1f));
                 cv *= 1.0f - 0.20f * glm::smoothstep(0.80f, 1.0f, std::abs(pu));
+                const float wave = 0.5f + 0.5f * std::sin(2.0f * kPi * (u * L / (0.040f + 0.030f * lk.b) + lk.a) + 0.8f * lk.x);
+                cv *= F.occ * glm::mix(1.14f, gap, glm::smoothstep(0.45f, 1.0f, std::abs(lk.x))) * glm::mix(0.76f, 1.08f, wave);
                 crest->push_back(2.0f + (pulled ? std::max(cv, 0.90f) : cv));
             }
         }
@@ -2265,10 +2423,10 @@ private:
                         float taper = 1.0f - 0.35f * glm::smoothstep(0.75f, 1.0f, u);
                         float sc = scale * taper * (b.wrap ? 1.0f : 0.2f + 0.8f * glm::smoothstep(0.0f, 0.06f, u));
                         uint32_t r = uint32_t(out.shellPos.size());
-                        addShellRing(out, ti + 2, F.c, F.tan, F.bin, F.nrm, b.w * sc, b.d * sc, float(100 + ti * 10 + si),
+                        addShellRing(out, ti + 2, F.c, F.tan, F.bin, F.nrm, b.w * F.ws * sc, b.d * sc, float(100 + ti * 20 + si),
                                      [&](float cu, float sv) {
                                          float cv = (0.52f + 0.48f * glm::smoothstep(-0.8f, 0.7f, sv)) * (0.78f + 0.20f * glm::clamp(F.hRel, 0.0f, 1.1f));
-                                         return cv * (1.0f - 0.20f * glm::smoothstep(0.80f, 1.0f, std::abs(cu)));
+                                         return 0.85f * F.occ * cv * (1.0f - 0.20f * glm::smoothstep(0.80f, 1.0f, std::abs(cu)));
                                      });
                         if (prev >= 0) addShellQuads(out, uint32_t(prev), r);
                         prev = int(r);
@@ -2464,6 +2622,41 @@ private:
         }
     }
 
+    // A tail is made of locks that wave together. With a place of its own for every hair it was a dark mass with a furry edge.
+    struct TailLock { int id = 0; glm::vec2 at{0.0f}; float x = 0.0f, out = 0.0f, rim = 0.0f; };   // place in the tail's section (unit disc); in its lock: -1..1 sideways, -1..1 outwards; 0 inner lock .. 1 outer
+    static TailLock tailLock(uint32_t key) {   // key as in growTied
+        const int n = 30;
+        TailLock t;
+        t.id = std::min(n - 1, int(hash11(key ^ 0x71u) * float(n)));
+        t.rim = std::sqrt((float(t.id) + 0.5f) / float(n));
+        const float a = float(t.id) * 2.39996f, r = std::sqrt(hash11(key ^ 0x8u)), b = 2.0f * kPi * hash11(key ^ 0x9u);
+        const glm::vec2 o(std::cos(a), std::sin(a)), s(-o.y, o.x);
+        t.x = r * std::cos(b); t.out = r * std::sin(b);
+        t.at = o * (0.88f * t.rim) + (s * t.x + o * t.out) * (0.15f + 0.05f * hash11(uint32_t(t.id) * 977u + 3u));
+        return t;
+    }
+    // Locks of hair combed to a tie. Hair from the front lies over hair rooted behind it, so a lock is what runs together on the
+    // way to the tie, not what shares a root: grouped by root, every lock covered the grooves of the one below.
+    struct CombLock { float x = 0.0f, a = 0.0f, b = 0.0f, cut = 0.0f; };   // x -1..1 across the lock, two random numbers of the lock, depth 0..1 of the nearer groove
+    float combTurn(const std::vector<glm::vec3>& P, int ti) const {   // 0..1 round the tie, taken where the hair is ~6 cm away from it
+        const glm::vec3 A = tieCenter_[ti], N = safeNorm(tieNormal_[ti]);
+        const glm::vec3 U = safeNorm(glm::cross(std::abs(N.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0), N)), V = glm::cross(N, U);
+        size_t k = 0;
+        while (k + 1 < P.size() && glm::length(P[k] - A) > 0.06f) ++k;
+        const float a = std::atan2(glm::dot(P[k] - A, V), glm::dot(P[k] - A, U)) / (2.0f * kPi);
+        return a - std::floor(a);
+    }
+    static CombLock combLock(float turn, int n, uint32_t salt) {   // n locks of uneven width round the tie
+        auto at = [&](int i) { const int w = ((i % n) + n) % n; return float(i) + 0.90f * (hash11(uint32_t(w) * 2654435761u + salt) - 0.5f); };
+        const float x = turn * float(n);
+        int i = int(std::floor(x));
+        if (x < at(i)) --i; else if (x >= at(i + 1)) ++i;
+        const float lo = at(i), hi = at(i + 1);
+        const uint32_t w = uint32_t(((i % n) + n) % n) * 2246822519u + salt;
+        const int near = x - lo < hi - x ? i : i + 1;   // some grooves are deep, some locks melt into each other
+        const float d = hash11(uint32_t(((near % n) + n) % n) * 2654435761u + salt + 77u);
+        return {glm::clamp(2.0f * (x - lo) / std::max(1e-3f, hi - lo) - 1.0f, -1.0f, 1.0f), hash11(w + 1u), hash11(w + 2u), d * d};
+    }
     // ---- clumping, multi-scale curl bifurcation, frizz, flyaways, and 3D lock/weave micro-AO
     void detail(const ScalpPoint& f, int grp, const std::vector<glm::vec3>& own, const std::vector<glm::vec3>* clump,
                 uint32_t clumpKey, uint32_t key, std::vector<glm::vec3>& out, std::vector<float>& baseT,
@@ -2473,6 +2666,8 @@ private:
         float L = polyLength(own);
         if (L < 1e-4f) { out = own; baseT.assign(own.size(), 0.0f); shadeOut.assign(own.size(), uint8_t(110)); return; }
         float segLen = curly ? std::max(0.0008f, cm.period / float(cm.ptsPerTurn)) : 0.004f;
+        const bool looseLock = grp == 0 && isFaceStrand(f);
+        if (looseLock) segLen = std::min(segLen, 0.004f);                         // seen one by one against the skin: no corners
         int n = std::clamp(int(L / segLen) + 2, 4, G.maxPointsPerStrand);
         if (L < 0.05f && !curly) n = std::clamp(n, 5, 18);
         auto P = resampleByArc(own, n);
@@ -2518,6 +2713,7 @@ private:
         bool stray = !noStray && hash11(key ^ 0x32u) < ((tightRinglet ? 0.012f : 0.025f) + 0.12f * S.frizz * cm.helix);
         float cl = glm::clamp(S.clumping, 0.0f, 1.0f) * (0.62f + 0.45f * hash11(key ^ 0x31u));
         if (stray) cl *= 0.25f;
+        if (looseLock) cl *= 0.25f;                                               // it hangs as separate hairs, not as a rope
         const float edgeW = grp == 0 ? edgeShort() * (1.0f - edgeIn(f)) : 0.0f;   // 1 at the hairline of a short style
         cl *= 1.0f - 0.88f * edgeW;                                               // no comb-tooth tufts along the nape
         if (grp == 1) {
@@ -2527,7 +2723,14 @@ private:
         }
         std::vector<glm::mat3> Fr;
         transportFrames(Cc.empty() ? P : Cc, f.n, Fr);
-        uint32_t ck = clumpKey * 2654435761u;
+        const bool tail = grp >= 2 && S.ties[grp - 2].kind == TieKind::Ponytail;
+        const TailLock tl = tail ? tailLock(key * 2654435761u + G.seed) : TailLock{};
+        if (tail)   // hairs of one lock come from all over the head: past the tie they share the lock's frame, not their root's
+            for (int k = int(tieStart * float(n - 1)); k < n; ++k) {
+                const glm::vec3 T = safeNorm(P[std::min(k + 1, n - 1)] - P[std::max(k - 1, 0)], glm::vec3(0, -1, 0)), N = safeNorm(projT(glm::vec3(1, 0, 0), T), glm::vec3(1, 0, 0));
+                Fr[k] = glm::mat3(T, N, glm::cross(T, N));
+            }
+        uint32_t ck = (tail ? 90001u + uint32_t(grp * 100 + tl.id) : clumpKey) * 2654435761u;
         // Multi-scale sub-lock bifurcation: afro/wavy hair branches into 3 organic sub-coils, while high-clumping
         // long_curly ringlets stay phase-coherent so spirals form crisp glossy ribbons with clean negative space!
         int subLock = int(hash11(key ^ 0x61u) * 3.0f) % 3;
@@ -2544,6 +2747,10 @@ private:
         float planeRot = 2.0f * kPi * hash11(ck + 2u);
         float hand = hash11(ck + 5u) < 0.5f ? 1.0f : -1.0f;
         float perC = cm.period * (0.76f + 0.48f * hash11(ck + 3u)) * subPerMul;
+        if (tail) {   // neighbouring locks wave nearly together, else they cross like a plait
+            phC = 2.0f * kPi * 0.30f * hash11(ck + 1u) + subPhOff; planeRot = 0.9f * hash11(ck + 2u); hand = 1.0f;
+            perC = cm.period * (0.94f + 0.12f * hash11(ck + 3u));
+        }
         float ampC = cm.r * (0.62f + 0.76f * hash11(ck + 4u)) * (0.92f + 0.16f * hash11(ck + 29u));
         float wanderA = (0.0038f + 0.011f * cm.helix) * glm::clamp(S.curlPattern - 1.0f, 0.0f, 1.0f) * (0.5f + hash11(ck + 6u));
         if (S.flow == FlowMode::Radial) wanderA *= 0.45f;
@@ -2560,6 +2767,13 @@ private:
         bool flyaway = !frontRoot && grp != 1 && hash11(key ^ 0x34u) < S.flyaways * 0.05f;
 
         const float edgeStray = grp != 1 && L > 0.05f ? 0.0030f * (1.0f - edgeIn(f)) : 0.0f;
+        const bool combed = grp >= 2 && !stray && tieStart > 0.05f && (S.ties[grp - 2].kind == TieKind::Bun || S.ties[grp - 2].kind == TieKind::Ponytail);
+        CombLock lock, sub;
+        if (combed) {
+            const float turn = combTurn(P, grp - 2);
+            const int locks = std::max(6, int(0.50f / (1.7e-3f * glm::clamp(S.clumpSizeMm, 4.0f, 30.0f))));   // around ~50 cm of head
+            lock = combLock(turn, locks, 101u + uint32_t(grp)); sub = combLock(turn, locks * 3 + 1, 907u + uint32_t(grp));
+        }
         float frizzA = S.frizz * 0.0010f * (0.5f + hash11(key ^ 0x35u)) * (stray ? 2.0f : 1.0f) * (1.0f - 0.85f * edgeW);
         out.resize(n);
         baseT.resize(n);
@@ -2579,7 +2793,7 @@ private:
             float active = (tieStart > 0.0f) ? glm::clamp(tt, 0.0f, 1.0f) : t;
             const float onset = glm::clamp(S.curlOnset, 0.0f, 0.8f);
             float curlRamp = curly ? glm::smoothstep(onset, onset + (S.flow == FlowMode::Radial ? 0.09f : 0.22f), active) : 0.0f;
-            if (!Cc.empty() && active > 0.0f) {
+            if (!Cc.empty() && active > 0.0f && !tail) {
                 // Short pixie & wispy bangs taper into pointed micro-locks toward tips; curls gather smoothly
                 float prof = (grp == 1 || L < 0.10f)
                            ? glm::smoothstep(0.12f, 0.90f, active)
@@ -2587,6 +2801,19 @@ private:
                 float w = cl * prof * 0.92f;
                 if (cm.helix > 0.0f && !stray) w = std::max(w, cm.helix * curlRamp * (0.86f + 0.11f * cl));
                 p = glm::mix(p, Cc[k], w);
+            }
+            // hair on its way to the tie lies in flat locks as the brush left them: each rises and sinks a little on its own, so it
+            // catches the light in patches, and is dark in the grooves between. Without them it was one smooth black shell
+            float groove = 1.0f;
+            if (combed) {
+                const float ramp = glm::smoothstep(0.004f, 0.030f, sArc) * (1.0f - glm::smoothstep(0.85f * tieStart, tieStart, t));
+                const float amount = std::min(1.0f, 2.0f * S.clumping) * ramp;
+                const float r = glm::length(P[k] - tieCenter_[grp - 2]);   // distance to the tie, not along the hair: layers agree
+                const float wave = 0.5f + 0.5f * std::sin(2.0f * kPi * (r / (0.050f + 0.045f * lock.b) + lock.a) + 0.8f * lock.x);
+                const float edge = std::abs(lock.x), subEdge = std::abs(sub.x);
+                p += safeNorm(p - H.C) * (amount * (0.0020f * lock.a + 0.0012f * wave + 0.0022f * (1.0f - edge * edge)));
+                groove = glm::mix(1.0f, glm::mix(1.12f, glm::mix(0.98f, 0.56f, lock.cut * (0.45f + 0.55f * wave)), glm::smoothstep(0.50f, 1.0f, edge)) * glm::mix(1.04f, glm::mix(1.0f, 0.70f, sub.cut), glm::smoothstep(0.55f, 1.0f, subEdge))
+                                        * glm::mix(0.70f, 1.06f, wave) * (0.86f + 0.24f * lock.b), amount);
             }
             if (curly && active > 0.0f) {
                 float irr = S.curlIrregularity;
@@ -2649,11 +2876,14 @@ private:
                 float hRel = glm::dot(p - tieCenter_[grp - 2], outN) / std::max(0.02f, S.ties[grp - 2].bunRadiusCm * 0.01f);
                 sh = glm::clamp(0.76f + 0.30f * hRel, 0.58f, 1.06f) * (0.86f + 0.16f * uRadLock);
             }
+            if (tail && active > 0.0f)   // each lock is bright where it bulges out, dark at its sides, and the inner ones lie in shade
+                sh *= glm::mix(1.0f, glm::mix(0.62f, 1.0f, tl.rim) * glm::mix(1.12f, 0.60f, glm::smoothstep(0.35f, 0.95f, std::abs(tl.x))) * (0.90f + 0.14f * tl.out), glm::smoothstep(0.0f, 0.12f, active));
+            sh *= groove;
             // bit 0: point belongs to a woven plait or coiled bun (X77: only these carry the interior core)
             shadeOut[k] = uint8_t((uint8_t(glm::clamp(sh * 110.0f, 40.0f, 125.0f)) & 0xFEu) | (woven ? 1u : 0u));
             out[k] = p;
         }
-        if (grp == 0) {
+        if (grp == 0 && !looseLock) {   // (a loose lock is meant to hang beside the face)
             const float hl = S.hairlineOffsetMm * 1e-3f, np = S.napeOffsetMm * 1e-3f;
             const float foreHalfW = std::max(0.036f, float(H.anat.rx) * 0.58f);
             for (int k = 1; k < n; ++k) {
@@ -2690,6 +2920,7 @@ private:
         float dpTolMm = G.simplifyTolMm;
         if (S.curlPattern >= 3.0f) dpTolMm = std::max(dpTolMm, 0.28f);
         else if (hasBraidOrBun) dpTolMm = std::max(dpTolMm, 0.26f);
+        if (looseLock) dpTolMm = std::min(dpTolMm, 0.05f);
         simplifyDP(out, dpTolMm * 1e-3f, keep);
         if (keep.size() < out.size()) {
             std::vector<glm::vec3> o2; std::vector<float> t2; std::vector<uint8_t> s2;
@@ -3023,6 +3254,16 @@ private:
     }
 
     // Hair base on the scalp: skin triangles inside the hairline, offset outward, with 1-level adaptive boundary refinement.
+    // Gathered hair stands off the head as photographed, but its dark base lay on the skin: over the crest of the head the
+    // background shone through between the two. The base follows just under the lowest hairs, flat at every edge.
+    float baseLift(const glm::vec3& p, float sd, int grp) const {
+        if (!ph() || grp < 2 || size_t(grp - 2) >= tieCenter_.size() || S.ties[size_t(grp - 2)].kind == TieKind::ScalpBraid) return 0.0f;
+        const PhotoHair::Sample ps = photo_.at(p);
+        float w = ps.heightW * glm::smoothstep(0.012f, 0.035f, sd) * glm::smoothstep(0.006f, 0.030f, H.earMaskDist(p, true));
+        if (hasPartLine(S)) w *= std::max(glm::smoothstep(0.004f, 0.022f, std::abs(p.x - partX())), glm::smoothstep(H.C.y + 0.060f, H.C.y + 0.025f, p.y));
+        w *= glm::smoothstep(0.0f, 1.5f * ps.height + 0.012f, glm::length(tieCenter_[size_t(grp - 2)] - p) - tieRad_[size_t(grp - 2)]);
+        return 0.40f * ps.height * w;
+    }
     void buildScalpBase(Groom& out) const {
         float hl = S.hairlineOffsetMm * 1e-3f, np = S.napeOffsetMm * 1e-3f;
         const int nOrig = int(H.bvh.V.size());
@@ -3047,10 +3288,10 @@ private:
             glm::vec3 n = nrmOf(vi);
             float sd = H.scalpDist(p, n, hl, np, ph());
             uint32_t id = uint32_t(out.scalpPos.size());
-            out.scalpPos.push_back(p + n * 0.00035f);
-            out.scalpNrm.push_back(n);
             ScalpPoint sp{p, n, sd};
             int grp = classify(sp);
+            out.scalpPos.push_back(p + n * (0.00035f + baseLift(p, sd, grp)));
+            out.scalpNrm.push_back(n);
             glm::vec3 fl = flowDir(p, n, grp);
             if (sd < 0.014f) {
                 glm::vec3 t1 = safeNorm(glm::cross(n, std::abs(n.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)), glm::vec3(1, 0, 0));

@@ -69,6 +69,18 @@ static bool picButton(const char* name, const char* iconName, bool selected, flo
     return hit;
 }
 
+// how the hair lies in a bun: wound round like a coil, or fanned out of the middle and folded under the rim
+static bool bunShape(bool& fan) {
+    ImGui::PushID(&fan);
+    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Bun shape"); ImGui::SameLine();
+    int v = fan ? 1 : 0;
+    bool ch = ImGui::RadioButton("Coiled", &v, 0); ImGui::SameLine();
+    ch |= ImGui::RadioButton("Fan", &v, 1);
+    ImGui::PopID();
+    ch = ch && fan != (v == 1);
+    fan = v == 1;
+    return ch;
+}
 static bool pSlider(const char*, const char* label, float* v, float mn, float mx, float def, const char* fmt, ImFont* mono) {
     return studioSlider(label, v, mn, mx, def, fmt, nullptr, mono);
 }
@@ -958,12 +970,12 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
         auto mirror = [&]() {
             for (size_t i = 1; i < sp.ties.size(); ++i) {
                 auto& t = sp.ties[i];
-                t.tailLengthCm = t0.tailLengthCm; t.braidWidthCm = t0.braidWidthCm; t.tailSpread = t0.tailSpread; t.bunRadiusCm = t0.bunRadiusCm;
+                t.tailLengthCm = t0.tailLengthCm; t.braidWidthCm = t0.braidWidthCm; t.tailSpread = t0.tailSpread; t.bunRadiusCm = t0.bunRadiusCm; t.bunFan = t0.bunFan;
                 if (t.kind == t0.kind && t.region != t0.region) t.elevationDeg = t0.elevationDeg;
             }
         };
         if (t0.kind != fbh::TieKind::ScalpBraid) { hair20::pSlider("height", "Height", &t0.elevationDeg, -40.0f, 70.0f, 10.0f, "%.0f\xc2\xb0", ctx.fontMono); mirror(); commitIf(true); }
-        if (t0.kind == fbh::TieKind::Bun) { hair20::pSlider("bulk", "Bun size", &t0.bunRadiusCm, 1.5f, 8.0f, 4.5f, "%.1f cm", ctx.fontMono); mirror(); commitIf(true); }
+        if (t0.kind == fbh::TieKind::Bun) { hair20::pSlider("bulk", "Bun size", &t0.bunRadiusCm, 1.5f, 8.0f, 4.5f, "%.1f cm", ctx.fontMono); mirror(); commitIf(true); if (hair20::bunShape(t0.bunFan)) { mirror(); regen = true; anyCommit = true; } }
         else { hair20::pSlider("back", "Tail length", &t0.tailLengthCm, 6.0f, 60.0f, 28.0f, "%.1f cm", ctx.fontMono); mirror(); commitIf(true); }
         if (t0.kind == fbh::TieKind::Ponytail) { hair20::pSlider("bulk", "Tail fullness", &t0.tailSpread, 0.0f, 1.0f, 0.45f, "%.2f", ctx.fontMono); mirror(); commitIf(true); }
         if (t0.kind == fbh::TieKind::Braid || t0.kind == fbh::TieKind::ScalpBraid) { hair20::pSlider("clump", "Braid width", &t0.braidWidthCm, 1.0f, 7.0f, 3.0f, "%.1f cm", ctx.fontMono); mirror(); commitIf(true); }
@@ -1047,6 +1059,11 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
             hair20::pSlider("fringe", "Fringe length", &sp.bangsLengthCm, 0.0f, 22.0f, 0.0f, "%.1f cm", ctx.fontMono); commitIf(true);
             hair20::pSlider("fringe", "Fringe width", &sp.bangsWidth, 0.2f, 1.0f, 0.6f, "%.2f", ctx.fontMono); commitIf(true);
             hair20::pSlider("fringe", "Fringe see-through", &sp.bangsWispy, 0.0f, 1.0f, 0.4f, "%.2f", ctx.fontMono); commitIf(true);
+            if (!sp.ties.empty()) {
+                hair20::pSlider("flyaway", "Loose strands by the face", &sp.faceStrands, 0.0f, 1.0f, 0.0f, "%.2f", ctx.fontMono); commitIf(true);
+                hair20::pSlider("side", "Loose strand length", &sp.faceStrandsCm, 3.0f, 35.0f, 16.0f, "%.1f cm", ctx.fontMono); commitIf(true);
+                hair20::pSlider("bulk", "Loose strand thickness", &sp.faceStrandsThick, 0.0f, 1.0f, 0.5f, "%.2f", ctx.fontMono); commitIf(true);
+            }
             bool cut = sp.cutEnabled;
             if (ImGui::Checkbox("Blunt cut line", &cut)) { sp.cutEnabled = cut; regen = true; anyCommit = true; }
             if (sp.cutEnabled) {
@@ -1120,6 +1137,7 @@ static void drawHairBuilder(CharacterCreatorContext& ctx, bool& anyCommit) {
             hair20::pSlider("lift", "Lift off scalp", &t.liftMm, 0.0f, 30.0f, 6.0f, "%.1f mm", ctx.fontMono); commitIf(true);
             if (t.kind == fbh::TieKind::Bun) {
                 hair20::pSlider("bulk", "Bun radius", &t.bunRadiusCm, 1.5f, 8.0f, 3.2f, "%.1f cm", ctx.fontMono); commitIf(true);
+                if (hair20::bunShape(t.bunFan)) { regen = true; anyCommit = true; }
             } else {
                 hair20::pSlider("back", "Tail length", &t.tailLengthCm, 6.0f, 60.0f, 28.0f, "%.1f cm", ctx.fontMono); commitIf(true);
                 if (t.kind == fbh::TieKind::Ponytail) { hair20::pSlider("bulk", "Tail spread", &t.tailSpread, 0.0f, 1.0f, 0.35f, "%.2f", ctx.fontMono); commitIf(true); }

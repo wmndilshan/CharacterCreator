@@ -257,6 +257,10 @@ void main() {
     float ths = dot(T, uSkyH);
     float ks = max(0.0, 1.0 - ths * ths);
     ks *= ks; ks *= ks; ks *= ks; ks *= ks; ks *= 0.65;
+    // away from the main light the room itself lights the hair, from behind the viewer: hanging hair (tails, buns) was black there
+    float room = max(0.0, 1.0 - dot(T, V) * dot(T, V));
+    room *= room; room *= room; room *= room;
+    ks += 0.80 * room * smoothstep(0.05, 0.65, -dot(V, uKeyDir));
     vec3 skyTint = mix(vec3(0.86, 0.82, 0.78), albedoMS * 1.40 + vec3(0.08, 0.06, 0.05), 0.58);
     spec += skyTint * (uEnvSpec * uShellSheen * uAmbient * ks * mix(1.0, lv.b, uShadowStrength)) * specAO * formAmb;
     vec3 diff = albedoMS * (uKeyColor * sinKey * sKey * 0.30 * shade * formKey + uFillColor * sinFill * 0.20 * ao + vec3(0.14 * uAmbient * ao));

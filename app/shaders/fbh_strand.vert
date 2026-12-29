@@ -324,6 +324,7 @@ void main() {
     hairLobes2(Ts, V, uKeyDir, uRimDir, sigma, tilt, bR, glint, lobeKey, lobeRim);
     // light from behind reaches the eye through many fibres, not one: at full strength the crown of dark hair turned grey
     lobeRim *= 1.0 - 0.82 * smoothstep(0.10, 0.75, -dot(V, uRimDir));
+    lobeKey *= 1.0 - 0.82 * smoothstep(0.10, 0.75, -dot(V, uKeyDir));   // the same for the main light, seen from behind the head
     vec3 spec = (lobeKey * uKeyColor * sKey + lobeRim * uRimColor * sRim) * specAO;
     // dark fibres absorb what bounces between them: their lit side is not brighter in proportion, else black hair greys on top
     vec3 diff = albedoMS * (uKeyColor * sinKey * sKey * (1.0 - 0.75 * sKey * (1.0 - albedoMS.r)) * 0.30 * microAO + uFillColor * sinFill * 0.20 * ao + vec3(0.14 * uAmbient * ao));
@@ -336,6 +337,10 @@ void main() {
     float ths = dot(Ts, Hs) + (fract(seed * 5.71) - 0.5) * (sleekFeeder ? 0.06 : 0.30);
     float ks = max(0.0, 1.0 - ths * ths);
     ks *= ks; ks *= ks; ks *= ks; ks *= ks; ks *= 0.65;
+    // away from the main light the room itself lights the hair, from behind the viewer: hanging hair (tails, buns) was black there
+    float room = max(0.0, 1.0 - dot(Ts, V) * dot(Ts, V));
+    room *= room; room *= room; room *= room;
+    ks += 0.80 * room * smoothstep(0.05, 0.65, -dot(V, uKeyDir));
     vec3 skyTint = mix(vec3(0.86, 0.82, 0.78), albedoMS * 1.40 + vec3(0.08, 0.06, 0.05), 0.58);
     spec += skyTint * (uEnvSpec * (ownT ? 0.76 : 0.50) * uAmbient * ks * mix(1.0, lv.b, uShadowStrength)) * specAO;
     // weak shine on every hair adds up to a grey veil over dark hair: there only the bright bands are kept

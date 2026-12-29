@@ -2878,6 +2878,11 @@ static void drawRightInspector(CharacterCreatorContext& ctx, CharacterCreatorAct
                     trackSlider("Lock Clumping", &sp.clumping, 0.0f, 1.0f, 0.55f, "%.2f", gDirty);
                     trackSlider("Natural Flyaways", &sp.flyaways, 0.0f, 0.8f, 0.14f, "%.2f", gDirty);
                     trackSlider("Frizz", &sp.frizz, 0.0f, 0.6f, 0.10f, "%.2f", gDirty);
+                    if (!sp.ties.empty()) {
+                        trackSlider("Loose Face Strands", &sp.faceStrands, 0.0f, 1.0f, 0.0f, "%.2f", gDirty);
+                        trackSlider("Face Strand Length (cm)", &sp.faceStrandsCm, 3.0f, 35.0f, 16.0f, "%.1f", gDirty);
+                        trackSlider("Face Strand Thickness", &sp.faceStrandsThick, 0.0f, 1.0f, 0.5f, "%.2f", gDirty);
+                    }
 
                     studioSectionHeader("Styling & Ties", ctx.fontBold);
                     const bool isLoose = sp.ties.empty();

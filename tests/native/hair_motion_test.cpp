@@ -3,8 +3,10 @@
 #include "fbhair/HairSim.hpp"
 #include "fbhair/StyleSpec.hpp"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <string>
 
 using namespace fbh;
@@ -43,6 +45,81 @@ int main(int argc, char** argv) {
         const Groom g = generateSettledGroom(H, sp, gs);
         const size_t nS = g.strandFirst.size();
 
+        if (!sp.ties.empty()) {   // brushed to a tie the hair lies in locks: spots next to each other differ in shade, one spot does not
+            struct Cell { double n = 0, sum = 0, sq = 0; };
+            std::map<std::array<int, 3>, Cell> cells;
+            bool finite = true;
+            for (size_t s = 0; s < nS; ++s)
+                for (uint32_t k = 0; k < g.strandCount[s]; ++k) {
+                    const vec3& p = g.pos[g.strandFirst[s] + k];
+                    finite = finite && std::isfinite(p.x + p.y + p.z);
+                    vec3 n;
+                    if (g.strandVellus[s] || p.y < H.C.y || H.sdf(p, n) > 0.02f) continue;
+                    const double v = g.vertShade[g.strandFirst[s] + k] & 0x7F;
+                    Cell& c = cells[{int(std::floor(p.x / 0.005f)), int(std::floor(p.y / 0.005f)), int(std::floor(p.z / 0.005f))}];
+                    c.n += 1; c.sum += v; c.sq += v * v;
+                }
+            double m = 0, mq = 0, in = 0, n = 0;
+            for (const auto& [at, c] : cells) if (c.n >= 6) { const double a = c.sum / c.n; m += a; mq += a * a; in += c.sq / c.n - a * a; n += 1; }
+            const double between = std::sqrt(std::max(0.0, mq / n - m / n * (m / n))), within = std::sqrt(in / n);
+            CHECK(finite, "(no broken point)");
+            CHECK(n > 200 && between > 6.0 && within < 1.2 * between, "(shade differs by %.1f from spot to spot, %.1f inside a spot, %.0f spots)", between, within, n);
+            // locks that slipped out of the tie hang beside the face in smooth bends, on both sides, and are not cut off at the ear
+            StyleSpec slipped = sp;
+            slipped.faceStrands = 0.5f; slipped.faceStrandsCm = 16.0f;
+            GroomSettings full;                                       // (8000 strands leave too few of them to judge)
+            const Groom lg = generateGroom(H, slipped, full);
+            size_t left = 0, right = 0, bends = 0, corners = 0;
+            for (size_t s = 0; s < lg.strandFirst.size(); ++s) {
+                const vec3* p = &lg.pos[lg.strandFirst[s]];
+                const uint32_t c = lg.strandCount[s];
+                if (lg.strandVellus[s] || c < 4 || p[0].z < H.C.z + 0.008f || p[c - 1].z < H.C.z - 0.03f || p[c - 1].y > H.C.y - 0.06f) continue;
+                ++(p[0].x > H.C.x ? left : right);
+                for (uint32_t k = 1; k + 1 < c; ++k) {
+                    ++bends;
+                    corners += glm::dot(glm::normalize(p[k] - p[k - 1]), glm::normalize(p[k + 1] - p[k])) < 0.94f;   // 20 degrees
+                }
+            }
+            CHECK(left >= 5 && right >= 5, "(%zu and %zu loose hairs reach below the cheek)", left, right);
+            CHECK(corners * 50 < bends, "(%zu corners in %zu bends)", corners, bends);
+            auto looseHairs = [&](float thick) {
+                StyleSpec v = slipped;
+                v.faceStrandsThick = thick;
+                const Groom q = generateGroom(H, v, full);
+                size_t c = 0;
+                for (size_t s = 0; s < q.strandFirst.size(); ++s) {
+                    const vec3 a = q.pos[q.strandFirst[s]], b = q.pos[q.strandFirst[s] + q.strandCount[s] - 1];
+                    c += !q.strandVellus[s] && a.z > H.C.z + 0.008f && b.z > H.C.z - 0.03f && b.y < H.C.y - 0.06f;
+                }
+                return c;
+            };
+            const size_t thin = looseHairs(0.0f), thick = looseHairs(1.0f);
+            CHECK(thin >= 2 && thick > 2 * thin, "(%zu loose hairs at the thinnest, %zu at the thickest)", thin, thick);
+            // a fanned bun: a ring with a hollow in the middle
+            StyleSpec bun = sp;
+            bun.ties[0].kind = TieKind::Bun; bun.ties[0].bunRadiusCm = 4.5f; bun.ties[0].bunFan = true; bun.ties[0].elevationDeg = -10.0f; bun.ties[0].azimuthDeg = 180.0f;
+            const Groom bg = generateGroom(H, bun, gs);
+            vec3 bn;
+            const vec3 A = H.surfacePoint(180.0f, -10.0f, bun.ties[0].liftMm * 1e-3f, &bn);
+            std::vector<float> mid, ring;
+            bool ok = true;
+            for (const vec3& p : bg.pos) {
+                ok = ok && std::isfinite(p.x + p.y + p.z);
+                const vec3 d = p - A;
+                const float h = glm::dot(d, bn), r = glm::length(d - bn * h);
+                if (h > 0.0f && r < 0.006f) mid.push_back(h);
+                if (h > 0.0f && r > 0.018f && r < 0.030f) ring.push_back(h);
+            }
+            CHECK(ok && mid.size() > 50 && ring.size() > 500, "(%zu points in the middle, %zu on the ring)", mid.size(), ring.size());
+            if (mid.size() > 50 && ring.size() > 500) {
+                auto top = [](std::vector<float>& v) { std::nth_element(v.begin(), v.begin() + long(v.size() * 9 / 10), v.end()); return v[v.size() * 9 / 10]; };
+                const float hm = top(mid), hr = top(ring);
+                CHECK(hr > hm + 0.006f, "(the ring stands %.0f mm, the middle %.0f mm off the head)", 1e3f * hr, 1e3f * hm);
+            }
+            StyleSpec dark = sp, fair = sp, loose = sp;
+            dark.eumelanin = 9.0f; fair.eumelanin = 1.0f; loose.eumelanin = 9.0f; loose.ties.clear();
+            CHECK(Groomer::combGloss(dark) > 1.4f && Groomer::combGloss(fair) == 1.0f && Groomer::combGloss(loose) == 1.0f, "(only dark tied hair is glossier)");
+        }
         if (sp.ties.empty()) {   // the comb: no wings beside the head, ears free, front hair combed back and not along the hairline
             const auto& e = H.anat.earL;
             const float earOut = std::max(std::abs(float(e.bmax.x) - H.C.x), std::abs(float(e.bmin.x) - H.C.x));

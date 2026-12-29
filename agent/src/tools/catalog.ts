@@ -19,7 +19,7 @@ export const HAIR_STYLES: Record<string, string> = {
   "Twin Braids": "double_dutch_braids",
 };
 const HAIR_PARAMS = ["Back Length (cm)", "Side Length (cm)", "Crown Length (cm)", "Tail Length (cm)", "Fringe Length (cm)", "Wave / Curl", "Curl Irregularity",
-  "Frizz", "Root Volume", "Body Bulk", "Layering", "Lock Clumping", "Natural Flyaways", "Hairline Height (mm)", "Fringe Width", "Fringe Softness", "Stiffness",
+  "Frizz", "Root Volume", "Body Bulk", "Layering", "Lock Clumping", "Natural Flyaways", "Hairline Height (mm)", "Fringe Width", "Fringe Softness", "Loose Face Strands", "Face Strand Length (cm)", "Part Position", "Stiffness",
   "Tie Elevation (deg)"] as const;
 const HAIR_COLOUR = ["Darkness (Eumelanin)", "Warmth / Auburn", "Silver / Gray Blend", "Ombre Tip Lighten", "Specular Sheen", "Strand Variation"] as const;
 const EXPRESSIONS = ["Soft Smile", "Warm Smile", "Broad Grin", "Cheeky Smirk", "Open Laugh", "Joyful Gleam", "Neutral"] as const;
@@ -559,6 +559,7 @@ const HAIR_FIELD: Record<string, string> = {
   "Back Length (cm)": "lengthBackCm", "Side Length (cm)": "lengthSideCm", "Crown Length (cm)": "lengthTopCm", "Fringe Length (cm)": "bangsLengthCm",
   "Wave / Curl": "curlPattern", "Curl Irregularity": "curlIrregularity", "Frizz": "frizz", "Root Volume": "rootLift", "Body Bulk": "bulk", "Layering": "layering",
   "Lock Clumping": "clumping", "Natural Flyaways": "flyaways", "Hairline Height (mm)": "hairlineOffsetMm", "Fringe Width": "bangsWidth", "Fringe Softness": "bangsWispy",
+  "Loose Face Strands": "faceStrands", "Face Strand Length (cm)": "faceStrandsCm", "Face Strand Thickness": "faceStrandsThick", "Part Position": "partOffset",
   "Darkness (Eumelanin)": "eumelanin", "Warmth / Auburn": "pheomelanin", "Silver / Gray Blend": "gray", "Ombre Tip Lighten": "tipLighten", "Strand Variation": "pigmentVariation",
   "Highlight Amount": "highlightFraction", "Highlight Darkness": "highlightEumelanin", "Highlight Warmth": "highlightPheomelanin",
 };
@@ -625,7 +626,7 @@ const hairTools: ToolDef[] = [
   }),
   defineTool({
     name: "hair.set_groom", risk: "edit", scopes: ["Hair"],
-    description: "Groom shape (lengths in cm, 'Wave / Curl' 0.5..4.15, 'Frizz' 0..0.6, 'Hairline Height (mm)' -12..12, 'Root Volume', 'Body Bulk', 'Layering', ...). Regenerates the groom and waits for it.",
+    description: "Groom shape (lengths in cm, 'Wave / Curl' 0.5..4.15, 'Frizz' 0..0.6, 'Hairline Height (mm)' -12..12, 'Root Volume', 'Body Bulk', 'Layering', ...). 'Loose Face Strands' 0..1 are thin locks that slipped out of a tie; 'Part Position' -0.8..0.8 (+ is the character's left) needs a side part. Regenerates the groom and waits for it.",
     schema: z.object({ values: z.array(z.object({ param: z.enum(HAIR_PARAMS), value: z.number() })).min(1).max(10) }),
     run: (a, ctx) => guard(ctx, async () => {
       const r = await hairSet(ctx, a.values.filter((v) => HAIR_FIELD[v.param]));
@@ -704,15 +705,16 @@ const hairTools: ToolDef[] = [
   }),
   defineTool({
     name: "hair.ties", risk: "edit", scopes: ["Hair"],
-    description: "Set, add, or clear hair ties (ponytail, bun, braid, scalp_braid) anchored on head regions (all, top, left, right).",
+    description: "Set, add, edit or clear hair ties (ponytail, bun, braid, scalp_braid) anchored on head regions (all, top, left, right). edit changes only the given fields of the ties that are there. bun_shape: coiled (wound round) or fan (out of the middle and under the rim).",
     schema: z.object({
-      action: z.enum(["set", "add", "clear"]).default("set"),
+      action: z.enum(["set", "add", "edit", "clear"]).default("set"),
       kind: z.enum(["ponytail", "bun", "braid", "scalp_braid"]).optional(),
       region: z.enum(["all", "top", "left", "right"]).optional(),
       azimuth_deg: z.number().min(-180).max(180).optional(),
       elevation_deg: z.number().min(-60).max(80).optional(),
       tail_length_cm: z.number().min(2).max(60).optional(),
       bun_radius_cm: z.number().min(1).max(12).optional(),
+      bun_shape: z.enum(["coiled", "fan"]).optional(),
       braid_width_cm: z.number().min(0.5).max(8).optional(),
     }),
     run: (a, ctx) => guard(ctx, async () => {
