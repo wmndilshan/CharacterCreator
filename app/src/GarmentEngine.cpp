@@ -458,8 +458,10 @@ json GarmentEngine::commands(const json& list) {
     for (const auto& c : list)
         if (c.is_object()) {
             const std::string op = c.value("op", std::string());
-            needsBody |= op == "convert_garment_to_pattern" || c.contains("template") ||
-                         (op == "garment_command" && c.contains("command") && c["command"].is_object() && c["command"].contains("template"));
+            const bool inner = op == "garment_command" && c.contains("command") && c["command"].is_object();
+            // templates, conversion and the garment composer (add_garment design, compose_garment) size from the body
+            needsBody |= op == "convert_garment_to_pattern" || c.contains("template") || c.contains("design") ||
+                         (inner && (c["command"].contains("template") || c["command"].value("op", std::string()) == "compose_garment"));
         }
     std::string berr;
     float b[10];

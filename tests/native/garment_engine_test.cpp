@@ -142,6 +142,14 @@ int main(int argc, char** argv) {
     // undo / redo
     check("undo restores the parameter", e.undo() && e.garmentView(gBlouse)["parameters"].dump().find(std::to_string(pval).substr(0, 5)) != std::string::npos);
     check("redo re-applies it", e.redo());
+    {   // a fresh engine (no fit yet, so no body cached) drafts a designed garment: the command builds the body itself
+        fb::GarmentEngine fresh;
+        std::string ferr;
+        fresh.init(argv[1], ferr);
+        fresh.autoFit = false;
+        const json fr = fresh.command({{"op", "add_garment"}, {"style", "pattern"}, {"design", {{"type", "skirt"}}}});
+        check("composer works before the first fit (body built on demand)", fr.value("ok", false), fr);
+    }
     // garment composer (clo3d phases 17-19): a design drafted into an editable, sewn pattern sized from the body
     const json dressDesign = {{"type", "dress"}, {"neckline", "crew"}, {"sleeve_left", "short"}, {"sleeve_right", "short"},
                               {"darts", "waist"}, {"closure", "zip_back"}};

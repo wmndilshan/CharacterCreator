@@ -59,6 +59,15 @@ generator garments.
 6. **Solvers:** a VBD or OGC-style contact path would need a CPU implementation that runs on the target hardware, and
    matched evidence against the XPBD path; not started.
 
+## Darts in the live cloth
+
+The editor's live cloth (BodySystem, when the clo3d live simulation is not running) stitched only boundary vertices of
+*different* pattern islands. Darts are sewn within one piece, so with cloth dynamics on the composed dress's side bust
+darts opened into slits while the static fit showed them closed. The stitch search now also pairs same-island boundary
+vertices that lie on the sewn boundary (the engine's seam edges), are not mesh neighbours and coincide (< 1.5 mm) in the
+fitted shape. The seam ids on those edges cannot do it: a dart's two legs carry different ids. On the composed V-neck
+dress this adds 18 dart pairs (308 -> 326 stitches) and leaves no coincident seam vertex unpaired. These pairs join the seam weld, so a dart renders as one line.
+
 ## Open shirt investigation (fixed by the clo3d update)
 
 `tests/test_outfit_layers.py` (jeans, a tee tucked into them, a shirt worn open over both) failed B "the open shirt sits

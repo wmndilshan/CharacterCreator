@@ -888,8 +888,8 @@ const garmentTools: ToolDef[] = [
     schema: z.object({ instance: z.string().optional(), tiles: z.boolean().optional(), sheet_width_mm: z.number().min(300).max(5000).optional(), title: z.string().optional() }),
     run: (a, ctx) => guard(ctx, async () => {
       const r = await ctx.studio.call("garment.export_pattern", { ...a });
-      return ok(`pattern written to ${r.path} (${(r.pieces ?? []).length} pieces${a.tiles ? `, ${(r.tiles ?? []).length} A4 tiles` : ""})`, ctx, "command",
-        { data: { path: r.path, width_mm: r.width_mm, height_mm: r.height_mm, pieces: r.pieces, tiles: (r.tiles ?? []).length, approximate: r.approximate } });
+      return ok(`pattern written to ${r.file} (${(r.pieces ?? []).length} pieces${a.tiles ? `, ${(r.tiles ?? []).length} A4 tiles` : ""})`, ctx, "command",
+        { data: { file: r.file, width_mm: r.width_mm, height_mm: r.height_mm, pieces: r.pieces, tiles: (r.tiles ?? []).length, approximate: r.approximate }, artifacts: [r.file] });
     }),
   }),
   defineTool({

@@ -577,8 +577,10 @@
                     if (!pathAllowed(out)) { fail("PATH_NOT_ALLOWED", "'" + out.string() + "' is outside the approved roots"); return; }
                     nlohmann::json o = nlohmann::json::object();
                     for (const char* k : {"tiles", "sheet_width_mm", "title"}) if (a.contains(k)) o[k] = a[k];
-                    const nlohmann::json res = ge.exportPattern(inst, out.string(), o);
+                    nlohmann::json res = ge.exportPattern(inst, out.string(), o);
                     if (!res.value("ok", false)) { fail(res.value("error_code", std::string("EXPORT_FAILED")), res.value("error", std::string())); return; }
+                    // the reply envelope owns "path" (the dispatch route), so the written file travels as "file"
+                    if (res.contains("path")) { res["file"] = res["path"]; res.erase("path"); }
                     ok(res, "command");
                 }
                 else fail("UNKNOWN_METHOD", "unknown garment method '" + m + "'");
