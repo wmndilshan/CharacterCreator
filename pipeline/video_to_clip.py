@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -65,6 +66,23 @@ def intervals(flags: np.ndarray, fps: float) -> list:
     return out
 
 
+def swap_in(new: Path, final: Path) -> None:
+    """new replaces final; retried because the editor reads progress.json in final while it waits"""
+    old = final.with_name(f".{final.name}.old")
+    shutil.rmtree(old, ignore_errors=True)
+    for attempt in range(50):
+        try:
+            if final.exists():
+                final.rename(old)
+            new.rename(final)
+            break
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.1)
+    shutil.rmtree(old, ignore_errors=True)
+
+
 class Progress:
     def __init__(self, path: Path):
         self.path, self.last = path, 0.0
@@ -75,7 +93,19 @@ class Progress:
             self.last = now
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps({"stage": stage, "progress": round(float(frac), 3)}))
-            tmp.replace(self.path)
+            for _ in range(5 if force else 1):   # the editor may be reading it (Windows refuses the replace): skip, never fail the job
+                try:
+                    tmp.replace(self.path)
+                    break
+                except PermissionError:
+                    time.sleep(0.05)
+
+
+def leg_frac(b) -> float:
+    """hip-knee-ankle over that plus pelvis-to-head: the leg proportion, unit-free (the editor scales travel by it)"""
+    L = lambda js: sum(float(np.linalg.norm(b.offsets[j])) for j in js)  # noqa: E731
+    leg = L([4, 7])
+    return leg / (leg + L([3, 6, 9, 12, 15]))
 
 
 def solve_and_write(out: Path, name: str, tr: dict, take: dict, opts: dict, progress) -> dict:
@@ -90,28 +120,45 @@ def solve_and_write(out: Path, name: str, tr: dict, take: dict, opts: dict, prog
             w[k] = {"smooth_rot": 6000.0, "smooth_root": 3000.0}[k] * float(opts["smooth"])
     if opts.get("lock", 1.0) != 1.0:
         w["slide"] = 40.0 * float(opts["lock"])
-    res = solve_take(tr, weights=w, contacts=opts.get("lock", 1.0) > 0, focal=opts.get("focal") or None)
-    solve_s = time.time() - t
+    from mocap import edits as ed
     fps = float(tr["fps"])
+    edits = ed.validate(take.get("edits"))
+    n = len(tr["vis"])
+    res = solve_take(ed.apply_to_track(tr, edits), weights=w, contacts=opts.get("lock", 1.0) > 0,
+                     focal=opts.get("focal") or None, contact_edits=ed.contact_override(edits, fps, n))
+    solve_s = time.time() - t
+    res["root"] = ed.apply_to_root(res["root"], edits, fps)
     pose72 = mat_to_aa(res["R"]).astype(np.float32)
     pose72.tofile(out / f"{name}_f32.bin")
     res["root"].astype(np.float32).tofile(out / f"{name}_root_f32.bin")
+    # per-frame fit to the video (median px over the tracked points, -1 = not seen) for the editor's quality strip
+    res["reproj_frame_px"].astype(np.float32).tofile(out / "frame_fit_px_f32.bin")
+    # where the solve cannot match the video (the tracker lost the body or confused its parts): shown, not hidden
+    fit = res["reproj_frame_px"]
+    seen = fit >= 0
+    bad = seen & (fit > max(20.0, 3.0 * float(np.median(fit[seen])) if seen.any() else 20.0))
     q = metrics.plausibility(res["R"], res["root"], fps)
+    sb = res.get("body") or mean_body()           # the performer's estimated body (or the mean one)
     con = res["contacts"]
     take.update({
         "ok": True, "name": name, "fps": fps, "frames": int(len(pose72)), "duration": len(pose72) / fps,
         "bin": f"{name}_f32.bin", "root_bin": f"{name}_root_f32.bin", "landmarks": "landmarks.npz",
         "solver": "mocap v2: whole-take fit (2D image + 3D posture), gravity, joint limits, foot contacts",
         "contacts": {"left": intervals(con[:, 0] | con[:, 1], fps), "right": intervals(con[:, 2] | con[:, 3], fps)},
+        "uncertain": intervals(bad, fps),
         "quality": dict(q, reproj_px=round(float(np.median(list(res["reproj_px"].values()))), 1),
-                        camera_tilt_deg=round(res["camera_tilt_deg"], 1), gravity_from=res["gravity_from"],
+                        uncertain_ratio=round(float(bad.mean()), 3), camera_tilt_deg=round(res["camera_tilt_deg"], 1), gravity_from=res["gravity_from"],
                         focal_px=round(res["focal"], 1), solve_s=round(solve_s, 1),
-                        body_height_m=round(float(np.ptp(mean_body().v_rest[:, 1])), 3)),
+                        body_height_m=round(float(np.ptp(sb.v_rest[:, 1])), 3), leg_frac=round(leg_frac(sb), 4)),
         "settings": {"smooth": float(opts.get("smooth", 1.0)), "lock": float(opts.get("lock", 1.0))},
+        "frame_fit": "frame_fit_px_f32.bin",
         "dir": str(out.resolve()),
     })
+    take["edits"] = edits
     take.setdefault("correct", {"tilt_deg": 0.0, "roll_deg": 0.0, "in_place": False, "travel": 1.0})
-    (out / "take.json").write_text(json.dumps(take, indent=1), encoding="utf-8")
+    tmp = out / "take.json.tmp"           # replaced in one step: a cancelled solve never leaves half a take.json
+    tmp.write_text(json.dumps(take, indent=1), encoding="utf-8")
+    tmp.replace(out / "take.json")
     progress("done", 1.0, True)
     return take
 
@@ -165,11 +212,14 @@ def main() -> int:
 
     from mocap import track
     name = safe_name(args.name or video.stem)
-    out = Path(args.out_dir) / name
+    final = Path(args.out_dir) / name
+    final.mkdir(parents=True, exist_ok=True)
+    progress = Progress(final / "progress.json")      # where the editor looks, also while an older take is there
+    # the new take is made beside the old one and replaces it only when it is complete (a failed or cancelled run
+    # leaves the old take as it was)
+    out = Path(args.out_dir) / f".{name}.partial"
+    shutil.rmtree(out, ignore_errors=True)
     (out / "frames").mkdir(parents=True, exist_ok=True)
-    for old in (out / "frames").glob("f_*.jpg"):
-        old.unlink()
-    progress = Progress(out / "progress.json")
     progress("tracking", 0.0, True)
     n_frames = end_f - start_f
     step = max(1, int(round(src_fps / max(args.preview_fps, 1.0))))
@@ -204,7 +254,11 @@ def main() -> int:
         "tracker": "MediaPipe PoseLandmarker (CPU)", "track_s": round(track_s, 1),
         "tracked_size": [int(v) for v in tr["size"]],
     }
-    take = solve_and_write(out, name, tr, take, opts, progress)
+    take = solve_and_write(out, name, tr, take, opts, lambda st, fr, force=False: None if st == "done" else progress(st, fr, force))
+    swap_in(out, final)
+    take["dir"] = str(final.resolve())
+    (final / "take.json").write_text(json.dumps(take, indent=1), encoding="utf-8")
+    Progress(final / "progress.json")("done", 1.0, True)
     print(json.dumps(take))
     return 0
 

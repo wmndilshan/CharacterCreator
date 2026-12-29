@@ -24,9 +24,10 @@ inline std::filesystem::path artifactsDir(const std::string& sub) {
     return d;
 }
 
-/// Run pipeline/<script> with `args` and wait. Returns the exit code (-1: could not start; *err says why).
+/// Run pipeline/<script> with `args` and wait. Returns the exit code (-1: could not start, *err says why;
+/// cc::platform::kCancelled when *cancel turned true).
 inline int runPipelineScript(const std::string& script, std::vector<std::string> args, const std::string& logName,
-                             std::string* err = nullptr) {
+                             std::string* err = nullptr, const std::atomic<bool>* cancel = nullptr) {
     const std::filesystem::path root = cc::platform::projectRoot();
     cc::platform::ProcessSpec ps;
     ps.program = cc::platform::pythonExecutable(root);
@@ -35,7 +36,7 @@ inline int runPipelineScript(const std::string& script, std::vector<std::string>
     ps.workingDir = root;
     ps.env = {{"MPLCONFIGDIR", cc::platform::toUtf8(std::filesystem::temp_directory_path())}, {"PYTHONUTF8", "1"}};
     ps.outputLog = artifactsDir("logs") / logName;
-    return cc::platform::runProcess(ps, err);
+    return cc::platform::runProcess(ps, err, cancel);
 }
 
 /// video -> MediaPipe pose -> motion graph JSON (pipeline/video_to_motion_graph.py). Returns the graph path or "".

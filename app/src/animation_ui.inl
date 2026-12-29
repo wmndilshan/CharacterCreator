@@ -221,6 +221,8 @@ struct VideoTabState {
     std::string sel;                      // take shown in CORRECT
     float smooth = 1.0f, lock = 1.0f;     // re-solve settings, from the take shown (settingsOf) until edited
     std::string settingsOf;
+    int edType = 0, edPart = 0;           // the edit being added (kEdTypes, kEdRegions / kEdSides)
+    float edFrom = 0.0f, edTo = 0.5f;
 };
 static VideoTabState& vtab() { static VideoTabState s; return s; }
 
@@ -314,7 +316,49 @@ static void pumpVideoJob(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
         vtab().sel = t.name;
         if (add && ctx.timeline) addFromLibrary(ctx, ui, videoTakeMotion(t.name), ctx.timeline->time);
         else setStudioToast(ui, again ? "Take solved again: its strips updated" : "Video tracked into a take");
-    } else if (!err.empty()) setStudioToast(ui, err.c_str());
+    } else if (!err.empty()) setStudioToast(ui, err == "cancelled" ? "Video job cancelled" : err.c_str());
+}
+
+// take edits (pipeline/mocap/edits.py): ids as take.json stores them, labels as the panel shows them
+static const char* const kEdTypes[] = {"ignore", "plant", "free", "hold"};
+static const char* const kEdRegions[] = {"head", "left_arm", "right_arm", "arms", "left_leg", "right_leg", "legs", "body"};
+static const char* const kEdSides[] = {"left", "right"};
+
+// the take's quality over time: fit to the video per frame (green good, amber, red poor, grey not seen), the left and
+// right foot contacts below, edits outlined, the playhead. Click sets where a new edit starts, Shift+click where it ends.
+static void drawTakeStrip(const VideoTake& t, float at, float width) {
+    VideoTabState& S = vtab();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float hFit = 12.0f, hLane = 5.0f, H = hFit + 2.0f * (hLane + 2.0f);
+    ImGui::InvisibleButton("##takeStrip", ImVec2(width, H));
+    uiProbeNote("Take quality strip");
+    const float dur = std::max(t.duration, 1e-3f);
+    const auto X = [&](float sec) { return p.x + width * std::clamp(sec / dur, 0.0f, 1.0f); };
+    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + H), IM_COL32(28, 28, 32, 255));
+    const size_t n = t.frameFitPx.size();
+    for (size_t i = 0; i < n; ++i) {
+        const float v = t.frameFitPx[i];
+        const ImU32 c = v < 0.0f ? IM_COL32(70, 70, 76, 255) : v < 8.0f ? IM_COL32(70, 170, 90, 255) : v < 20.0f ? IM_COL32(210, 160, 50, 255) : IM_COL32(200, 70, 60, 255);
+        dl->AddRectFilled(ImVec2(p.x + width * float(i) / float(n), p.y), ImVec2(p.x + width * float(i + 1) / float(n) + 0.5f, p.y + hFit), c);
+    }
+    for (int sd = 0; sd < 2; ++sd) {
+        const float y = p.y + hFit + 2.0f + float(sd) * (hLane + 2.0f);
+        for (const auto& iv : t.contacts[sd]) dl->AddRectFilled(ImVec2(X(iv.x), y), ImVec2(std::max(X(iv.y), X(iv.x) + 1.0f), y + hLane), IM_COL32(90, 140, 230, 255));
+    }
+    for (const auto& e : t.edits) dl->AddRect(ImVec2(X(e.start), p.y), ImVec2(std::max(X(e.end), X(e.start) + 2.0f), p.y + H), IM_COL32(240, 240, 240, 220));
+    dl->AddRectFilled(ImVec2(X(S.edFrom), p.y + H - 2.0f), ImVec2(std::max(X(S.edTo), X(S.edFrom) + 1.0f), p.y + H), IM_COL32(255, 255, 255, 160));
+    if (at >= 0.0f) dl->AddLine(ImVec2(X(at), p.y), ImVec2(X(at), p.y + H), IM_COL32(255, 255, 255, 255));
+    if (ImGui::IsItemHovered()) {
+        const float sec = std::clamp((ImGui::GetIO().MousePos.x - p.x) / width, 0.0f, 1.0f) * dur;
+        const size_t fi = std::min(n ? n - 1 : 0, size_t(sec * t.fps));
+        if (n && t.frameFitPx[fi] >= 0.0f) ImGui::SetTooltip("%.2f s: %.0f px from the video\nclick: edit from here, shift+click: edit to here", sec, t.frameFitPx[fi]);
+        else ImGui::SetTooltip("%.2f s: %s\nclick: edit from here, shift+click: edit to here", sec, n ? "not seen in the video" : "fit not recorded (solve again)");
+        if (ImGui::IsItemClicked()) {
+            (ImGui::GetIO().KeyShift ? S.edTo : S.edFrom) = sec;
+            if (S.edTo < S.edFrom) std::swap(S.edFrom, S.edTo);
+        }
+    }
 }
 
 // a take's corrections changed: save them, reload the motion and re-bake the strips made from it
@@ -352,8 +396,11 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
     if (job.running) {
         char ov[64];
         std::snprintf(ov, sizeof(ov), "%s %d%%", job.stage.c_str(), int(std::lround(job.progress * 100.0f)));
-        ImGui::ProgressBar(job.stage == "solving" ? -1.0f * float(ImGui::GetTime()) : job.progress, ImVec2(-1, 0), ov);
+        ImGui::ProgressBar(job.stage == "solving" ? -1.0f * float(ImGui::GetTime()) : job.progress, ImVec2(avail - 64.0f, 0), ov);
         uiProbeNote("Video job");
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button("Cancel", ImVec2(-1, 0))) cancelVideoJob();
+        ui20::tip("Cancel", nullptr, "Stops tracking or solving. An existing take of the same name is kept.");
         ImGui::TextColored(kColAccent, "%s %s... %.0f s  (the editor stays usable)", job.resolve ? "Solving" : "Tracking", job.name.c_str(), job.seconds);
     } else {
         ImGui::BeginDisabled(!ui.mgVideoPath[0]);
@@ -456,6 +503,55 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
         ImGui::DragFloat("##vtLock", &S.lock, 0.02f, 0.0f, 5.0f, S.lock > 0.0f ? "Foot lock x%.2f" : "Foot lock off");
         uiProbeNote("Take foot lock");
         ui20::tip("Foot lock", nullptr, "How firmly feet in contact with the floor are held still (0: off, e.g. for a treadmill).");
+        // EDITS: time-range corrections for the next solve (reversible: remove one and solve again)
+        {
+            float at = -1.0f;
+            if (const VideoTake* pt = takeAtPlayhead(tl, at); !pt || pt->name != t.name) at = -1.0f;
+            drawTakeStrip(t, at, avail);
+            static const char* const kTypesUi = "Ignore\0Plant foot\0Free foot\0Hold in place\0";
+            static const char* const kRegionsUi = "Head\0Left arm\0Right arm\0Arms\0Left leg\0Right leg\0Legs\0Whole body\0";
+            ImGui::SetNextItemWidth(hw);
+            if (ImGui::Combo("##edType", &S.edType, kTypesUi)) S.edPart = 0;
+            uiProbeNote("Edit type");
+            ui20::tip("Edit", nullptr, "Ignore: drop the video's evidence for a body part (occluded, mistracked). Plant / Free: a foot is on / off "
+                                       "the ground. Hold: no travel. Applied when the take is solved again; remove it and solve again to undo.");
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(hw);
+            if (S.edType == 0) ImGui::Combo("##edPart", &S.edPart, kRegionsUi);
+            else if (S.edType <= 2) ImGui::Combo("##edPart", &S.edPart, "Left foot\0Right foot\0");
+            else ImGui::TextColored(kColTextMuted, "the whole body");
+            uiProbeNote("Edit part");
+            ImGui::SetNextItemWidth(hw);
+            ImGui::DragFloat("##edFrom", &S.edFrom, 0.01f, 0.0f, t.duration, "From %.2f s");
+            uiProbeNote("Edit from");
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(hw);
+            ImGui::DragFloat("##edTo", &S.edTo, 0.01f, 0.0f, t.duration, "To %.2f s");
+            uiProbeNote("Edit to");
+            if (ImGui::Button("Add Edit", ImVec2(-1, 0))) {
+                const int part = std::clamp(S.edPart, 0, S.edType == 0 ? 7 : 1);
+                t.edits.push_back({kEdTypes[S.edType], S.edType == 0 ? kEdRegions[part] : S.edType <= 2 ? kEdSides[part] : "",
+                                   std::min(S.edFrom, S.edTo), std::max(S.edFrom, S.edTo)});
+                std::string err;
+                if (!saveVideoTakeCorrection(t, err)) setStudioToast(ui, err.c_str());
+            }
+            for (size_t i = 0; i < t.edits.size(); ++i) {
+                const auto& e = t.edits[i];
+                ImGui::PushID(int(i));
+                if (ImGui::SmallButton("x")) {
+                    t.edits.erase(t.edits.begin() + std::ptrdiff_t(i));
+                    std::string err;
+                    if (!saveVideoTakeCorrection(t, err)) setStudioToast(ui, err.c_str());
+                    ImGui::PopID();
+                    break;
+                }
+                uiProbeNote("Remove edit " + std::to_string(i + 1));
+                ImGui::SameLine();
+                ImGui::Text("%s %s  %.2f-%.2f s", e.type.c_str(), e.part.c_str(), e.start, e.end);
+                ImGui::PopID();
+            }
+            if (!t.edits.empty()) { ScopedFont sm(ctx.fontSmall); ImGui::TextColored(kColTextMuted, "Edits apply when the take is solved again."); }
+        }
         ImGui::BeginDisabled(job.running || !t.hasLandmarks);
         if (ImGui::Button("Solve Again", ImVec2(hw, 0))) {
             std::string err;

@@ -6,6 +6,7 @@
 #include "cc/platform/Platform.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <cctype>
@@ -161,6 +162,17 @@ std::vector<MotionItem> motionLibrary(const BodySystem* body) {
     return out;
 }
 
+namespace {
+std::vector<float> readFloats(const std::string& path) {
+    std::ifstream f(cc::platform::fromUtf8(path), std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    std::vector<float> v(size_t(f.tellg()) / sizeof(float));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(float)));
+    return v;
+}
+}  // namespace
+
 bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err) {
     namespace fs = std::filesystem;
     std::ifstream f{cc::platform::fromUtf8(takeJson)};
@@ -193,7 +205,20 @@ bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err
         out.cameraTiltDeg = q.value("camera_tilt_deg", 0.0f);
         out.solveS = q.value("solve_s", 0.0f);
         out.srcHeightM = q.value("body_height_m", 0.0f);
+        out.srcLegFrac = q.value("leg_frac", 0.0f);
     }
+    if (j.contains("edits") && j["edits"].is_array())
+        for (const auto& e : j["edits"]) {
+            if (!e.is_object()) continue;
+            VideoTake::Edit ed{e.value("type", std::string()), e.value(e.contains("region") ? "region" : "side", std::string()), e.value("start", 0.0f), e.value("end", 0.0f)};
+            if (!ed.type.empty()) out.edits.push_back(std::move(ed));
+        }
+    if (j.contains("contacts") && j["contacts"].is_object())
+        for (int s = 0; s < 2; ++s)
+            if (const char* k = s ? "right" : "left"; j["contacts"].contains(k) && j["contacts"][k].is_array())
+                for (const auto& iv : j["contacts"][k])
+                    if (iv.is_array() && iv.size() == 2 && iv[0].is_number() && iv[1].is_number()) out.contacts[s].push_back({iv[0].get<float>(), iv[1].get<float>()});
+    if (j.contains("frame_fit")) out.frameFitPx = readFloats(cc::platform::toUtf8(dir / cc::platform::fromUtf8(j.value("frame_fit", std::string()))));
     if (j.contains("settings") && j["settings"].is_object()) {
         out.smooth = j["settings"].value("smooth", 1.0f);
         out.lock = j["settings"].value("lock", 1.0f);
@@ -227,17 +252,6 @@ std::vector<VideoTake> listVideoTakes(const std::string& takesDir) {
 
 std::string videoTakeMotion(const std::string& takeName) { return "Video: " + takeName; }
 
-namespace {
-std::vector<float> readFloats(const std::string& path) {
-    std::ifstream f(cc::platform::fromUtf8(path), std::ios::binary | std::ios::ate);
-    if (!f) return {};
-    std::vector<float> v(size_t(f.tellg()) / sizeof(float));
-    f.seekg(0);
-    f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(float)));
-    return v;
-}
-}  // namespace
-
 bool loadVideoTake(BodySystem& body, const VideoTake& t, std::string& err) {
     const std::vector<float> raw = readFloats(t.bin), rr = readFloats(t.rootBin);
     if (raw.empty() || raw.size() % 72) { err = t.bin + ": not a pose file"; return false; }
@@ -258,7 +272,14 @@ bool loadVideoTake(BodySystem& body, const VideoTake& t, std::string& err) {
     if (rr.size() == n * 3) {
         // travel follows the character's size: a shorter character covers less ground with the same steps
         const float h = body.bodyHeightM();
-        const float s = t.srcHeightM > 0.5f && h > 0.5f ? std::clamp(h / t.srcHeightM, 0.5f, 2.0f) : 1.0f;
+        float s = t.srcHeightM > 0.5f && h > 0.5f ? h / t.srcHeightM : 1.0f;
+        // steps are leg-driven: a long-legged character covers more ground than its height alone says
+        if (t.srcLegFrac > 0.2f) {
+            const auto len = [&](int a, int b) { return glm::length(body.jointWorld(a) - body.jointWorld(b)); };
+            const float leg = len(1, 4) + len(4, 7), spine = len(0, 3) + len(3, 6) + len(6, 9) + len(9, 12) + len(12, 15);
+            if (leg > 1e-4f) s *= std::clamp(leg / (leg + spine) / t.srcLegFrac, 0.7f, 1.4f);
+        }
+        s = std::clamp(s, 0.4f, 2.5f);
         const float ts = t.inPlace ? 0.0f : t.travel * s;
         roots.resize(n);
         for (size_t fr = 0; fr < n; ++fr) {
@@ -279,6 +300,13 @@ bool saveVideoTakeCorrection(const VideoTake& t, std::string& err) {
     }
     if (!j.is_object()) { err = "cannot read " + cc::platform::toUtf8(path); return false; }
     j["correct"] = {{"tilt_deg", t.tiltDeg}, {"roll_deg", t.rollDeg}, {"travel", t.travel}, {"in_place", t.inPlace}};
+    auto& ed = j["edits"] = nlohmann::json::array();
+    for (const auto& e : t.edits) {
+        nlohmann::json o{{"type", e.type}, {"start", e.start}, {"end", e.end}};
+        if (e.type == "ignore") o["region"] = e.part;
+        else if (e.type == "plant" || e.type == "free") o["side"] = e.part;
+        ed.push_back(std::move(o));
+    }
     const auto tmp = path.parent_path() / "take.json.tmp";
     {
         std::ofstream o(tmp);
@@ -322,9 +350,24 @@ struct JobState {
     std::filesystem::path progress;
     std::chrono::steady_clock::time_point t0;
     bool consumed = true;
+    std::atomic<bool> cancel{false};
+    ~JobState() { cancel = true; }   // quitting the editor kills a running job instead of waiting for it (fut waits after this)
 };
-// shortcut: a job still running when the editor quits makes the exit wait for it (std::async), add cancel when that matters
 JobState& jobState() { static JobState j; return j; }
+
+// the script's own reason, from the last {"ok": false, "error": ...} line it printed into the log
+std::string scriptError(const std::string& fallback) {
+    std::ifstream f(cc::app::artifactsDir("logs") / "video_to_clip.log", std::ios::binary | std::ios::ate);
+    if (!f) return fallback;
+    const std::streamoff n = std::min<std::streamoff>(f.tellg(), 16384);
+    f.seekg(-n, std::ios::end);
+    std::string tail(size_t(n), '\0');
+    f.read(tail.data(), n);
+    const size_t at = tail.rfind("{\"ok\": false");
+    if (at == std::string::npos) return fallback;
+    const nlohmann::json j = nlohmann::json::parse(tail.substr(at, tail.find('\n', at) - at), nullptr, false);
+    return j.is_object() && j.contains("error") ? j["error"].get<std::string>() : fallback;
+}
 
 bool launchJob(std::vector<std::string> args, const std::string& name, bool resolve, bool add, std::string& err) {
     JobState& J = jobState();
@@ -336,8 +379,9 @@ bool launchJob(std::vector<std::string> args, const std::string& name, bool reso
     std::filesystem::remove(J.progress, ec);   // a stale "done" from the last run must not be read
     J.t0 = std::chrono::steady_clock::now();
     J.consumed = false;
+    J.cancel = false;
     args.insert(args.end(), {"--out-dir", cc::platform::toUtf8(dir), "--name", name});
-    J.fut = std::async(std::launch::async, [args]() { return cc::app::runPipelineScript("video_to_clip.py", args, "video_to_clip.log"); });
+    J.fut = std::async(std::launch::async, [args, &J]() { return cc::app::runPipelineScript("video_to_clip.py", args, "video_to_clip.log", nullptr, &J.cancel); });
     return true;
 }
 }  // namespace
@@ -373,12 +417,19 @@ const VideoJob& pollVideoJob() {
         J.st.finished = true;
         J.st.ok = rc == 0 && std::filesystem::exists(tj, ec);
         J.st.takeJson = J.st.ok ? cc::platform::toUtf8(tj) : std::string();
-        J.st.stage = J.st.ok ? "done" : "failed";
-        if (!J.st.ok) J.st.error = rc == 3 ? "no person was tracked in the video"
+        J.st.stage = J.st.ok ? "done" : rc == cc::platform::kCancelled ? "cancelled" : "failed";
+        if (!J.st.ok) J.st.error = rc == cc::platform::kCancelled ? "cancelled"
                                  : rc == -1 ? "could not start Python (see artifacts/logs/video_to_clip.log)"
-                                            : "video tracking failed (artifacts/logs/video_to_clip.log)";
+                                            : scriptError("video tracking failed (artifacts/logs/video_to_clip.log)");
     }
     return J.st;
+}
+
+bool cancelVideoJob() {
+    JobState& J = jobState();
+    if (!J.st.running) return false;
+    J.cancel = true;
+    return true;
 }
 
 bool finishVideoJob(BodySystem& body, Timeline* tl, VideoTake& out, std::string& err) {
