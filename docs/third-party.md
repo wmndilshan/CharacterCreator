@@ -3,6 +3,13 @@
 Bundled libraries are listed in [app/third_party/README.md](../app/third_party/README.md). This page names projects whose
 design we followed without bundling them.
 
+## GNM: dense landmarks and body proportions
+
+`pipeline/photo_warp.py` runs the small landmark model of [GNM](https://github.com/google/GNM) (Google, Apache 2.0) when it is
+installed, and `tools/body_proportions.py` reads bone lengths and soft-tissue shapes from GNM Body (Apache 2.0) onto our body.
+Neither model is bundled. GNM's own shape network was tried and not adopted: on five scanned people it was 1.56 mm from the scan
+with one photo, our estimate 0.94 mm.
+
 ## Humanoit: makeup
 
 The makeup page and `face.makeup` (`app/include/Makeup.hpp`, `app/src/Makeup.cpp`, `app/src/makeup_ui.inl`) follow the makeup

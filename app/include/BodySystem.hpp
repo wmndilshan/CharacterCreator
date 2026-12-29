@@ -22,6 +22,7 @@
 #include "BodyMotion.hpp"
 #include "GltfExporter.hpp"
 #include "body/smpl_body.hpp"
+#include "BodyProportions.hpp"
 #include "body/subdivision.hpp"
 
 namespace clo3d {
@@ -59,6 +60,7 @@ const std::array<RegionMorphDef, kRegionMorphs>& regionMorphDefs();
 struct BodyShapeParams {
     float betas[10] = {0};
     float regionMm[kRegionMorphs] = {0};   // Phase 20
+    float proportion[kProportions] = {0};  // bone lengths and soft tissue, in standard deviations
     std::array<float, kMeasCount> target{};   // slider targets (filled from the measured body on reset)
     std::array<bool, kMeasCount> lock{};       // measurement participates in the solve
 };
@@ -424,6 +426,7 @@ public:
         if (s != subdivide) { subdivide = s; shapeDirty_ = poseDirty_ = true; wireFacesSig_ = 0; }
     }
     void drawWire(const glm::mat4& view, const glm::mat4& proj, float alpha = 0.35f);
+    bool hasProportions() const { return proportions_.ready(); }
     glm::vec3 regionCentroidWorld(int region) const;   // posed centroid of a region mask (preview framing)
     size_t displayVertexCount() const { return dispPos_.size() / 3; }
     void drawFloor(const glm::mat4& view, const glm::mat4& proj);
@@ -488,6 +491,7 @@ private:
     bool hasNet_ = false;
     zdskin::LoopSubdivider subdiv_;
     std::vector<float> regionMask_[kRegionMorphs];   // Phase 20, per SMPL vertex
+    BodyProportions proportions_;
     void buildRegionMasks();
     void applyRegionMorphs(std::vector<float>& vs) const;
     HandFootRig limbRig_;

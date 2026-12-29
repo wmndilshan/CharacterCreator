@@ -199,6 +199,22 @@ static void drawBodyShapeTab(CharacterCreatorContext& ctx, CharacterCreatorActio
         }
     }
 
+    // bone lengths and soft tissue: people differ in these at the same height and weight
+    studioSectionHeader("Proportions", ctx.fontBold);
+    if (!(flt && *flt)) ImGui::TextColored(kColTextMuted, body.hasProportions() ? "0 is an average body, -3 and 3 the edges of real people." : "Not installed: assets/body/proportions.bin");
+    for (int i = 0; body.hasProportions() && i < kProportions; ++i) {
+        const ProportionDef& def = proportionDefs()[size_t(i)];
+        if (flt && *flt && !containsCI(def.label, flt)) continue;
+        ImGui::PushID(2100 + i);
+        if (studioSlider(def.label, &body.shape.proportion[i], -kProportionRange, kProportionRange, 0.0f, "%.2f", nullptr, ctx.fontMono)) {
+            body.markShapeDirty();
+            if (!body.enabled) body.enabled = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", def.tip);
+        if (ImGui::IsItemDeactivatedAfterEdit()) { body.update(0.0); body.resetShapeTargetsToMeasured(); anyCommit = true; bodyCommit(act); }
+        ImGui::PopID();
+    }
+
     // Phase 20 HD-style regional detail morphs: rendered region thumbnail | slider | value (mm along the surface)
     studioSectionHeader("Body Detail", ctx.fontBold);
     for (int r = 0; r < kRegionMorphs; ++r) {
