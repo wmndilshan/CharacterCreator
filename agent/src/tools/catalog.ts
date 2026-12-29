@@ -852,6 +852,35 @@ const garmentTools: ToolDef[] = [
     }),
   }),
   defineTool({
+    name: "garment.design", risk: "edit", scopes: ["Wardrobe"],
+    description: "Draft a sewn, editable 2D pattern garment from a short design, sized from the character's body (clo3d garment composer). Without instance: adds a new garment; with instance: drafts that composed garment again (replace_edits=true if its pieces were edited by hand). design keys (snake_case; only 'type' is required, leave the rest out to let the composer choose, e.g. ease cut for sitting): type top|dress|skirt|trousers|jumpsuit; neckline crew|scoop|v|boat|square; shoulders both|left|right|none; sleeve_left/sleeve_right none|cap|short|elbow|long; leg_shape straight|slim (full-length legs); waist_height mid|high and waist_finish elastic|band (skirt, trousers); darts none|waist (skirt, dress); bust_dart auto|none|side; gather 1-1.5 (dress, or skirt with band); cuffs none|band (needs sleeves); collar none|stand (crew neckline, both shoulders); closure none|zip_back|zip_front; numbers in metres or fractions: neck_depth, strap_width, chest_ease, waist_ease, hip_ease, leg_ease, torso_ease, length, inseam, flare, seat_rise; fabric/bottom_fabric (presets), color/bottom_color [r,g,b]. Ranges: garment.library composer. A property the type has not is refused with the reason; the result lists the composer's decisions.",
+    schema: z.object({
+      design: z.record(z.string(), z.any()), instance: z.string().optional(), name: z.string().optional(), fabric: z.string().optional(),
+      layer: z.number().int().min(0).max(8).optional(), replace_edits: z.boolean().optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let c: any;
+      if (a.instance) {
+        c = { op: "garment_command", instance: a.instance, command: { op: "compose_garment", design: a.design, ...(a.replace_edits ? { replace_edits: true } : {}) } };
+      } else {
+        c = { op: "add_garment", style: "pattern", design: a.design };
+        for (const k of ["name", "fabric", "layer"] as const) if ((a as any)[k] !== undefined) c[k] = (a as any)[k];
+      }
+      const r = await designCmd(ctx, [c]);
+      return ok(String(r.summary), ctx, "command", { data: { instance: r.created?.instance ?? a.instance, decisions: r.created?.decisions, refit: r.refit, ...(await garmentSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.export_pattern", risk: "edit", scopes: ["Wardrobe"],
+    description: "Write a printable 1:1 sewing pattern (SVG in millimetres) of one garment (instance) or of every visible garment: cut and stitch lines with each edge's seam allowance, notches, seam numbers, grainlines, labels and a 100 mm calibration square; tiles=true also writes A4 tiles with overlap for home printing. Generator garments export their drafted pattern (approximate). Default path artifacts/patterns/<instance|outfit>.svg.",
+    schema: z.object({ instance: z.string().optional(), tiles: z.boolean().optional(), sheet_width_mm: z.number().min(300).max(5000).optional(), title: z.string().optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("garment.export_pattern", { ...a });
+      return ok(`pattern written to ${r.path} (${(r.pieces ?? []).length} pieces${a.tiles ? `, ${(r.tiles ?? []).length} A4 tiles` : ""})`, ctx, "command",
+        { data: { path: r.path, width_mm: r.width_mm, height_mm: r.height_mm, pieces: r.pieces, tiles: (r.tiles ?? []).length, approximate: r.approximate } });
+    }),
+  }),
+  defineTool({
     name: "garment.set_parameters", risk: "edit", scopes: ["Wardrobe"],
     description: "Change style parameters of a generator garment (names and ranges from garment.view), e.g. lengths, ease, sleeve, waist. One undo step; triggers a refit.",
     schema: z.object({ instance: z.string(), parameters: z.record(z.string(), valueSchema) }),
