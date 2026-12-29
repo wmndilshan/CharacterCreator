@@ -7,7 +7,15 @@
 //   Right: Object Browser (Fabric / Seams / Pieces) and Property Editor.
 // Every edit is a clo3d design command through garment19::run (the same commands the bridge and the agent use).
 // Included by CharacterCreatorUI.cpp after garment_ui.inl.
+//
+// Layouts: "Cutting table" (default) lays every piece flat at real size in rows per garment, the way a pattern is
+// cut, so the pieces fill the canvas; "On avatar" places them around the avatar's front and back silhouettes for
+// arranging. Sewing is shown the way CLO / Marvelous Designer show it: both edges of a seam carry its colour and
+// number, a selected or hovered seam is joined by a connector line, and the sewing check (GarmentSewing.hpp, CLO's
+// "Check Sewing Length" with its 5 mm tolerance) marks seams with a length problem in red and unsewn edges that are
+// not openings in amber.
 
+// GarmentSewing.hpp is included at the top of CharacterCreatorUI.cpp (this file sits inside its namespaces).
 namespace pattern20 {
 
 using garment19::st;
@@ -65,6 +73,13 @@ struct Win {
     std::string selFabric;
     uint64_t selSeam = 0;
     char rename[64] = "";
+    int layout = 0;                     // 0: cutting table, 1: on the avatar
+    bool checkSew = true;               // sewing check overlay (length problems red, missing seams amber)
+    bool sewGather = false;             // Segment Sewing: sew the next seam gathered
+    uint64_t sewRepVersion = ~0ull;
+    std::string sewRepInst;
+    nlohmann::json sewRep;              // sewing::sewingReport of the active garment
+    std::vector<std::pair<std::string, ImVec2>> rowLabels;   // cutting table: garment name above its row (world)
 };
 static Win W;
 
@@ -248,6 +263,78 @@ static void buildBoardPieces(std::vector<PieceDraw>& out, const std::string& act
     }
 }
 
+// Cutting table: every piece flat at real size, one block of rows per garment (the active garment first), fronts
+// before backs, wrapped at about 1.6 m. Display offsets only: the pattern itself is not moved.
+static void buildTablePieces(std::vector<PieceDraw>& out, const std::string& activeInstId) {
+    out.clear();
+    W.rowLabels.clear();
+    const float gap = 0.06f, rowW = 1.6f;
+    float top = 0.0f;
+    std::vector<const nlohmann::json*> order;
+    for (const auto& gv : W.multiViews) if (gv.value("instanceId", std::string()) == activeInstId) order.push_back(&gv);
+    for (const auto& gv : W.multiViews) if (gv.value("instanceId", std::string()) != activeInstId) order.push_back(&gv);
+    for (const nlohmann::json* gvp : order) {
+        const nlohmann::json& gv = *gvp;
+        const std::string gid = gv.value("instanceId", std::string());
+        std::vector<const nlohmann::json*> pcs;
+        for (int pass = 0; pass < 2; ++pass)
+            for (const auto& pc : gv["pattern"]["pieces"]) {
+                const bool back = pc.contains("placement") && jval(pc["placement"], "back", false);
+                if ((pass == 1) == back) pcs.push_back(&pc);
+            }
+        W.rowLabels.push_back({gv.value("name", gid), ImVec2(0.0f, top + 0.02f)});
+        float x = 0.0f, lineH = 0.0f, rowTop = top - 0.06f;
+        for (const nlohmann::json* pcp : pcs) {
+            const nlohmann::json& pc = *pcp;
+            float mnx = 1e9f, mny = 1e9f, mxx = -1e9f, mxy = -1e9f;
+            for (const auto& q : pc["outline"]) {
+                mnx = std::min(mnx, q[0].get<float>()); mxx = std::max(mxx, q[0].get<float>());
+                mny = std::min(mny, q[1].get<float>()); mxy = std::max(mxy, q[1].get<float>());
+            }
+            if (mnx > mxx) continue;
+            const float w = mxx - mnx, h = mxy - mny;
+            if (x > 0.0f && x + w > rowW) { rowTop -= lineH + gap; x = 0.0f; lineH = 0.0f; }
+            PieceDraw p;
+            p.instId = gid; p.kind = gv.value("garmentKind", std::string()); p.activeGarment = gid == activeInstId; p.view = &gv;
+            p.pc = &pc; p.id = pc["id"].get<uint64_t>();
+            p.dx = x - mnx; p.dy = rowTop - mxy;
+            p.bminx = mnx + p.dx; p.bmaxx = mxx + p.dx; p.bminy = mny + p.dy; p.bmaxy = mxy + p.dy;
+            for (const auto& q : pc["outline"]) p.outlineW.push_back(ImVec2(q[0].get<float>() + p.dx, q[1].get<float>() + p.dy));
+            out.push_back(std::move(p));
+            x += w + gap;
+            lineH = std::max(lineH, h);
+        }
+        top = rowTop - lineH - 0.16f;
+    }
+}
+
+// The sewing check of the active garment, recomputed when the engine changes.
+static const nlohmann::json& sewReport(GarmentEngine& e, const std::string& inst) {
+    if (W.sewRepVersion != e.version() || W.sewRepInst != inst) {
+        W.sewRepVersion = e.version();
+        W.sewRepInst = inst;
+        W.sewRep = inst.empty() ? nlohmann::json::object() : e.sewingCheck(inst);
+    }
+    return W.sewRep;
+}
+
+static void dashedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float th, float dash = 6.0f) {
+    const float len = std::hypot(b.x - a.x, b.y - a.y);
+    if (len < 1.0f) return;
+    const int n = std::max(1, int(len / dash));
+    for (int i = 0; i < n; i += 2) {
+        const float t0 = float(i) / n, t1 = std::min(1.0f, float(i + 1) / n);
+        dl->AddLine(ImVec2(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0), ImVec2(a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1), col, th);
+    }
+}
+
+static ImU32 statusColour(const std::string& st) {
+    if (st == "mismatch" || st == "too_long") return IM_COL32(235, 70, 60, 255);
+    if (st == "gathered") return IM_COL32(180, 140, 240, 255);
+    if (st == "eased") return IM_COL32(230, 180, 60, 255);
+    return IM_COL32(70, 200, 120, 255);
+}
+
 }  // namespace pattern20
 
 static Pattern20Ref pattern20W() { return Pattern20Ref{pattern20::W.open}; }
@@ -318,7 +405,8 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
     const float silWm = W.silW * W.silCell, silHm = W.silH * W.silCell;
     std::vector<PieceDraw> pieces;
     if (hasPattern) {
-        buildBoardPieces(pieces, s.sel, W.backDx, W.silY0, silHm);
+        if (W.layout == 0) buildTablePieces(pieces, s.sel);
+        else buildBoardPieces(pieces, s.sel, W.backDx, W.silY0, silHm);
         const int pCnt = int(pieces.size());
         if (pCnt != W.lastPatCount) { W.lastPatCount = pCnt; W.scale = 0.0f; }
     }
@@ -356,28 +444,18 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
             }
             ImGui::EndCombo();
         }
-        ImGui::SameLine(0.0f, 4.0f);
-        ImGui::SetNextItemWidth(102.0f);
-        if (ImGui::BeginCombo("##pwswap", "Swap Outfit")) {
-            struct SwapOpt { const char* label; std::vector<std::string> styles; };
-            static const SwapOpt opts[] = {
-                {"Tee + Jeans", {"jeans", "fitted_tee"}},
-                {"Blouse + Skirt", {"revised_skirt", "blouse"}},
-                {"School Uniform", {"school_uniform"}},
-                {"Saree (Nivi)", {"saree_nivi"}},
-                {"Saree (Kandyan)", {"saree_kandyan"}},
-                {"Flared Skirt", {"revised_skirt"}},
-                {"Set-in Tee", {"setin_tee"}}
-            };
-            for (const auto& o : opts)
-                if (ImGui::Selectable(o.label)) garment19::swapOutfit(e, ctx.body, o.styles);
-            ImGui::EndCombo();
-        }
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::TextColored(s.msgErr ? kColError : kColTextMuted, "%s", s.msg.c_str());
         uiProbeNote(std::string("pattern status: ") + s.msg);
 
-        if (ui20::iconButton(fbicon::kFocus, "Fit pattern view", "F", "Fit both silhouettes and every piece")) W.scale = 0.0f;
+        if (ui20::iconLabelButton(fbicon::kLayoutDashboard, "Table##Cutting table layout", nullptr,
+                                  "Every piece flat at real size, in rows per garment", W.layout == 0)) { W.layout = 0; W.scale = 0.0f; W.lastPatCount = -1; }
+        ImGui::SameLine(0.0f, 2.0f);
+        if (ui20::iconLabelButton(fbicon::kPersonStanding, "On Avatar##On-avatar layout", nullptr,
+                                  "Pieces around the avatar's front and back silhouettes, to arrange them (drag a piece to move it)",
+                                  W.layout == 1)) { W.layout = 1; W.scale = 0.0f; W.lastPatCount = -1; }
+        ImGui::SameLine(0.0f, 6.0f);
+        if (ui20::iconButton(fbicon::kFocus, "Fit pattern view", "F", "Fit every piece in the canvas")) W.scale = 0.0f;
         ImGui::SameLine(0.0f, 2.0f);
         if (ui20::iconButton(fbicon::kPersonStanding, "Show avatar silhouette", nullptr, nullptr, W.showSil)) W.showSil = !W.showSil;
         ImGui::SameLine(0.0f, 2.0f);
@@ -385,7 +463,11 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
         ImGui::SameLine(0.0f, 2.0f);
         if (ui20::iconButton(fbicon::kRuler, "Show lengths", nullptr, "Edge lengths in cm", W.showLen)) W.showLen = !W.showLen;
         ImGui::SameLine(0.0f, 2.0f);
-        if (ui20::iconButton(fbicon::kLink, "Show sewing lines", nullptr, "Seam colours on both sewn edges", W.showSeams)) W.showSeams = !W.showSeams;
+        if (ui20::iconButton(fbicon::kLink, "Show sewing lines", nullptr, "Seam colours and numbers on both sewn edges", W.showSeams)) W.showSeams = !W.showSeams;
+        ImGui::SameLine(0.0f, 2.0f);
+        if (ui20::iconButton(fbicon::kCircleCheck, "Check sewing", nullptr,
+                             "Seams whose two edges differ by more than 5 mm in red; unsewn edges that are not openings in amber", W.checkSew))
+            W.checkSew = !W.checkSew;
         if (ctx.body) {
             ImGui::SameLine(0.0f, 4.0f);
             if (ui20::iconLabelButton(fbicon::kPalette, "Seams##3D Seams", nullptr, "Show matching seam colours on the 3D garment mesh", ctx.body->show3DSeams))
@@ -454,20 +536,21 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
     dl->PushClipRect(c0, ImVec2(c0.x + canvasW, c0.y + area.y), true);
     dl->AddRectFilled(c0, ImVec2(c0.x + canvasW, c0.y + area.y), IM_COL32(24, 27, 33, 255));
     // fit: union of silhouettes and all placed board pieces
+    const bool useSil = W.layout == 1 && W.silTex;
     if (W.scale <= 0.0f) {
-        float x0 = W.silTex ? W.silX0 : -1.0f, y1 = W.silTex ? (W.silY0 + silHm) : 1.8f;
-        float worldW = W.silTex ? (W.backDx + silWm) : 2.0f, worldH = W.silTex ? silHm : 2.0f;
+        float x0 = useSil ? W.silX0 : -1.0f, y1 = useSil ? (W.silY0 + silHm) : 1.8f;
+        float worldW = useSil ? (W.backDx + silWm) : 2.0f, worldH = useSil ? silHm : 2.0f;
         if (!pieces.empty()) {
-            float pMinX = W.silTex ? W.silX0 : 1e9f;
-            float pMaxX = W.silTex ? (W.silX0 + W.backDx + silWm) : -1e9f;
-            float pMinY = W.silTex ? W.silY0 : 1e9f;
-            float pMaxY = W.silTex ? (W.silY0 + silHm) : -1e9f;
+            float pMinX = useSil ? W.silX0 : 1e9f;
+            float pMaxX = useSil ? (W.silX0 + W.backDx + silWm) : -1e9f;
+            float pMinY = useSil ? W.silY0 : 1e9f;
+            float pMaxY = useSil ? (W.silY0 + silHm) : (W.layout == 0 ? 0.08f : -1e9f);
             for (const auto& p : pieces) {
                 pMinX = std::min(pMinX, p.bminx); pMaxX = std::max(pMaxX, p.bmaxx);
                 pMinY = std::min(pMinY, p.bminy); pMaxY = std::max(pMaxY, p.bmaxy);
             }
             if (pMaxX > pMinX && pMaxY > pMinY) {
-                const float padM = 0.20f;
+                const float padM = useSil ? 0.20f : 0.07f;
                 x0 = pMinX - padM;
                 y1 = pMaxY + padM;
                 worldW = (pMaxX - pMinX) + 2.0f * padM;
@@ -499,7 +582,9 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
         const ImVec2 o = S(0, 0);
         dl->AddLine(ImVec2(o.x, c0.y + 18.0f), ImVec2(o.x, c0.y + area.y), IM_COL32(74, 136, 216, 130), 1.2f);
     }
-    if (W.showSil && W.silTex) {
+    if (W.layout == 0)
+        for (const auto& [name, at] : W.rowLabels) dl->AddText(ctx.fontBold, 15.0f, S(at.x, at.y), IM_COL32(170, 182, 204, 235), name.c_str());
+    if (useSil && W.showSil) {
         for (int k = 0; k < 2; ++k) {
             const float dx = k ? W.backDx : 0.0f;
             dl->AddImage((ImTextureID)(intptr_t)W.silTex, S(W.silX0 + dx, W.silY0 + silHm), S(W.silX0 + dx + silWm, W.silY0), ImVec2(0, 0), ImVec2(1, 1), IM_COL32(190, 200, 215, 165));
@@ -577,6 +662,25 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
         }
         if (!hov) { hv = 0; he = {}; hp = 0; hpInst.clear(); }
 
+        // sewing check of the active garment: seam status, suggested partners of the first Segment Sewing edge
+        const nlohmann::json& rep = sewReport(e, s.sel);
+        std::map<uint64_t, std::string> seamStatus;
+        std::set<std::pair<uint64_t, uint64_t>> suggestPartner;
+        if (rep.value("ok", false)) {
+            for (const auto& sm : rep["seams"]) seamStatus[sm["id"].get<uint64_t>()] = sm.value("status", std::string());
+            if (W.sewA.piece)
+                for (const auto& sg : rep["suggestions"]) {
+                    const std::pair<uint64_t, uint64_t> ea{sg["a"]["piece"].get<uint64_t>(), sg["a"]["edge"].get<uint64_t>()};
+                    const std::pair<uint64_t, uint64_t> eb{sg["b"]["piece"].get<uint64_t>(), sg["b"]["edge"].get<uint64_t>()};
+                    if (ea == std::make_pair(W.sewA.piece, W.sewA.edge)) suggestPartner.insert(eb);
+                    if (eb == std::make_pair(W.sewA.piece, W.sewA.edge)) suggestPartner.insert(ea);
+                }
+        }
+        std::map<std::pair<uint64_t, uint64_t>, std::pair<ImVec2, float>> edgeMid;   // active garment: screen midpoint, length (m)
+        std::map<uint64_t, std::vector<ImVec2>> seamMids;                            // active garment: seam id -> both edge midpoints
+        std::map<uint64_t, int> seamNumber;
+        uint64_t hovSeam = 0;
+
         // ---- draw all visible pieces ----
         for (const auto& p : pieces) {
             const nlohmann::json& gv = *p.view;
@@ -602,12 +706,14 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
             // grainline indicator (vertical arrow inside piece)
             {
                 const float gcx = 0.5f * (p.bminx + p.bmaxx), gcy = 0.5f * (p.bminy + p.bmaxy);
-                const float gHalf = std::min(0.06f, 0.22f * std::max(0.02f, p.bmaxy - p.bminy));
-                if (gHalf > 0.015f) {
+                const float gHalf = 0.28f * std::max(0.02f, p.bmaxy - p.bminy);   // grainline: double arrow along the warp
+                if (gHalf * W.scale > 12.0f) {
+                    const ImU32 gc = IM_COL32(225, 232, 244, p.activeGarment ? 150 : 90);
                     const ImVec2 ga = S(gcx, gcy - gHalf), gb = S(gcx, gcy + gHalf);
-                    dl->AddLine(ImVec2(ga.x + shift.x, ga.y + shift.y), ImVec2(gb.x + shift.x, gb.y + shift.y), IM_COL32(210, 218, 232, 95), 1.0f);
-                    dl->AddLine(ImVec2(gb.x + shift.x, gb.y + shift.y), ImVec2(gb.x + shift.x - 3.5f, gb.y + shift.y + 5.0f), IM_COL32(210, 218, 232, 95), 1.0f);
-                    dl->AddLine(ImVec2(gb.x + shift.x, gb.y + shift.y), ImVec2(gb.x + shift.x + 3.5f, gb.y + shift.y + 5.0f), IM_COL32(210, 218, 232, 95), 1.0f);
+                    const ImVec2 a(ga.x + shift.x, ga.y + shift.y), b(gb.x + shift.x, gb.y + shift.y);
+                    dl->AddLine(a, b, gc, 1.2f);
+                    dl->AddTriangleFilled(b, ImVec2(b.x - 4.0f, b.y + 8.0f), ImVec2(b.x + 4.0f, b.y + 8.0f), gc);
+                    dl->AddTriangleFilled(a, ImVec2(a.x - 4.0f, a.y - 8.0f), ImVec2(a.x + 4.0f, a.y - 8.0f), gc);
                 }
             }
             const std::string pk = std::to_string(p.id);
@@ -634,20 +740,44 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                     }
                 }
                 auto it = seamOf.find({p.id, eid});
-                const bool sewn = it != seamOf.end() && W.showSeams;
+                const bool sewnE = it != seamOf.end();
+                const bool sewn = sewnE && W.showSeams;
+                const uint64_t sid = sewnE ? gpat["seams"][size_t(it->second)]["id"].get<uint64_t>() : 0;
+                std::string stat;
+                if (p.activeGarment && sid) { auto ss = seamStatus.find(sid); if (ss != seamStatus.end()) stat = ss->second; }
+                const bool problem = W.checkSew && (stat == "mismatch" || stat == "too_long");
+                const bool missing = W.checkSew && p.activeGarment && !sewnE && !ed.value("band", false) && !sewing::isOpeningName(ed.value("name", std::string()));
+                const bool selSeamE = p.activeGarment && sid && sid == W.selSeam;
+                const bool suggested = p.activeGarment && W.tool == Sew && W.sewA.piece && suggestPartner.count({p.id, eid});
                 const bool isSelE = p.activeGarment && s.edgeA.piece == p.id && s.edgeA.edge == eid;
                 const bool isHov = p.activeGarment && he.piece == p.id && he.edge == eid && hv == 0 && W.tool != Select;
                 const bool isSewA = p.activeGarment && W.sewA.piece == p.id && W.sewA.edge == eid;
+                if (p.activeGarment && sid && he.piece == p.id && he.edge == eid) hovSeam = sid;
                 ImU32 col = p.activeGarment ? IM_COL32(170, 178, 192, 255) : IM_COL32(125, 134, 148, 200);
                 float th = p.activeGarment ? 1.5f : 1.1f;
                 if (sewn) { col = kSeamPal[it->second % 12]; th = p.activeGarment ? 2.6f : 1.7f; }
                 if (ed.value("band", false)) col = IM_COL32(220, 150, 40, 255);
+                if (selSeamE) { dl->AddPolyline(sp.data(), int(sp.size()), IM_COL32(255, 255, 255, 80), 0, 9.0f); th = 3.6f; }
+                if (problem) dl->AddPolyline(sp.data(), int(sp.size()), IM_COL32(235, 70, 60, 120), 0, 7.0f);
+                if (suggested) dl->AddPolyline(sp.data(), int(sp.size()), IM_COL32(70, 200, 120, 150), 0, 9.0f);
                 if (isHov || isSelE || isSewA) { col = isSewA ? IM_COL32(255, 60, 200, 255) : IM_COL32(20, 120, 230, 255); th = 3.4f; }
                 dl->AddPolyline(sp.data(), int(sp.size()), col, 0, th);
-                if (sewn && sp.size() >= 2 && p.activeGarment) {
-                    const ImVec2 a = sp[0], b = sp[1];
-                    const float l = std::max(1e-3f, std::hypot(b.x - a.x, b.y - a.y));
-                    dl->AddLine(ImVec2(a.x - (b.y - a.y) / l * 5, a.y + (b.x - a.x) / l * 5), ImVec2(a.x + (b.y - a.y) / l * 5, a.y - (b.x - a.x) / l * 5), col, 2.0f);
+                if (missing && !(isHov || isSelE || isSewA))
+                    for (size_t k = 0; k + 1 < sp.size(); ++k) dashedLine(dl, sp[k], sp[k + 1], IM_COL32(240, 170, 40, 255), 2.2f, 5.0f);
+                if (p.activeGarment && sp.size() >= 2) {
+                    const size_t hh = sp.size() / 2;
+                    const ImVec2 mid = sp.size() % 2 ? sp[hh] : ImVec2(0.5f * (sp[hh - 1].x + sp[hh].x), 0.5f * (sp[hh - 1].y + sp[hh].y));
+                    edgeMid[{p.id, eid}] = {mid, ed.value("length_m", 0.0f)};
+                    if (sid) { seamMids[sid].push_back(mid); seamNumber[sid] = it->second + 1; }
+                    if (sewn) {   // seam number on both of its edges, red ring when its lengths do not match
+                        char nb[8];
+                        std::snprintf(nb, sizeof nb, "%d", it->second + 1);
+                        const ImVec2 ts = ImGui::CalcTextSize(nb);
+                        const float r = std::max(7.0f, ts.x * 0.5f + 4.0f);
+                        dl->AddCircleFilled(mid, r, col, 16);
+                        if (problem) dl->AddCircle(mid, r + 2.5f, IM_COL32(235, 70, 60, 255), 16, 2.2f);
+                        dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), IM_COL32(14, 16, 22, 255), nb);
+                    }
                 }
                 for (const auto& nt : ed["notches"]) {
                     const float t = nt.get<float>();
@@ -684,7 +814,7 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                                             ImVec2(sp[k].x + (sp[k + 1].x - sp[k].x) * (j + 1) / 20.0f, sp[k].y + (sp[k + 1].y - sp[k].y) * (j + 1) / 20.0f), lc, 1.4f);
                     } else dl->AddPolyline(sp.data(), int(sp.size()), lc, 0, 1.6f);
                 }
-            if (p.activeGarment && (W.tool == EditPoint || W.tool == AddPoint || sel))
+            if (p.activeGarment && (W.tool == EditPoint || W.tool == AddPoint))
                 for (const auto& vx : (*p.pc)["vertices"]) {
                     const uint64_t vid = vx["id"].get<uint64_t>();
                     ImVec2 sp = S(vx["p"][0].get<float>() + p.dx, vx["p"][1].get<float>() + p.dy);
@@ -703,6 +833,12 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                               p.activeGarment ? IM_COL32(16, 19, 25, 205) : IM_COL32(20, 24, 32, 160), 4.0f);
             dl->AddText(ImVec2(c.x - ts.x * 0.5f + shift.x, c.y - ts.y * 0.5f + shift.y),
                         p.activeGarment ? IM_COL32(238, 242, 248, 255) : IM_COL32(180, 188, 202, 220), nm.c_str());
+            if (p.activeGarment && (p.bmaxy - p.bminy) * W.scale > 60.0f) {   // finished size under the name
+                char dim[40];
+                std::snprintf(dim, sizeof dim, "%.0f x %.0f cm", (p.bmaxx - p.bminx) * 100.0f, (p.bmaxy - p.bminy) * 100.0f);
+                const ImVec2 ds = ImGui::CalcTextSize(dim);
+                dl->AddText(ImVec2(c.x - ds.x * 0.5f + shift.x, c.y + ts.y * 0.5f + 3.0f + shift.y), IM_COL32(160, 170, 188, 220), dim);
+            }
             if (p.activeGarment) uiProbeRect("patpiece:" + nm, c.x - 6, c.y - 6, c.x + 6, c.y + 6);
             if (p.activeGarment && ggeo.contains(pk))
                 for (const auto& [ek, pts] : ggeo[pk].items()) {
@@ -712,6 +848,55 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                     const ImVec2 q = S(mx + p.dx, my + p.dy);
                     uiProbeRect("patedge:" + nm + ":" + ek, q.x - 4, q.y - 4, q.x + 4, q.y + 4);
                 }
+        }
+        // connector of the selected or hovered seam (CLO / MD show which two edges are sewn together)
+        for (const uint64_t sid : {W.selSeam, hovSeam}) {
+            auto it = seamMids.find(sid);
+            if (!sid || it == seamMids.end() || it->second.size() < 2) continue;
+            const ImVec2 a = it->second[0], b = it->second[1];
+            const std::string st = seamStatus.count(sid) ? seamStatus[sid] : std::string("matched");
+            const ImU32 cc = statusColour(st);
+            dashedLine(dl, a, b, cc, 2.0f, 7.0f);
+            dl->AddCircleFilled(a, 3.5f, cc);
+            dl->AddCircleFilled(b, 3.5f, cc);
+            if (rep.value("ok", false))
+                for (const auto& sm : rep["seams"])
+                    if (sm["id"].get<uint64_t>() == sid) {
+                        char lb[96];
+                        std::snprintf(lb, sizeof lb, "Seam %d  %.1f / %.1f cm  %s", seamNumber[sid], sm.value("length_a_m", 0.0f) * 100.0f,
+                                      sm.value("length_b_m", 0.0f) * 100.0f, st.c_str());
+                        const ImVec2 m(0.5f * (a.x + b.x), 0.5f * (a.y + b.y)), ls = ImGui::CalcTextSize(lb);
+                        dl->AddRectFilled(ImVec2(m.x - ls.x * 0.5f - 6, m.y - 11), ImVec2(m.x + ls.x * 0.5f + 6, m.y + 11), IM_COL32(16, 19, 25, 235), 5.0f);
+                        dl->AddRect(ImVec2(m.x - ls.x * 0.5f - 6, m.y - 11), ImVec2(m.x + ls.x * 0.5f + 6, m.y + 11), cc, 5.0f);
+                        dl->AddText(ImVec2(m.x - ls.x * 0.5f, m.y - 8), IM_COL32(232, 238, 248, 255), lb);
+                    }
+        }
+        // Segment Sewing preview: the first edge joined to the mouse or to the edge under it, with both lengths
+        if (W.tool == Sew && W.sewA.piece) {
+            auto ia = edgeMid.find({W.sewA.piece, W.sewA.edge});
+            if (ia != edgeMid.end()) {
+                auto ib = (he.piece && !(he.piece == W.sewA.piece && he.edge == W.sewA.edge)) ? edgeMid.find({he.piece, he.edge}) : edgeMid.end();
+                const ImVec2 a = ia->second.first, b = ib != edgeMid.end() ? ib->second.first : io.MousePos;
+                ImU32 cc = IM_COL32(255, 60, 200, 255);
+                char lb[96] = "";
+                if (ib != edgeMid.end()) {
+                    const float la = ia->second.second, lbm = ib->second.second, lo = std::min(la, lbm), hi = std::max(la, lbm);
+                    const float ratio = lo > 1e-6f ? hi / lo : 99.0f;
+                    cc = hi - lo <= sewing::kMatchToleranceM ? statusColour("matched")
+                       : ratio <= sewing::kEaseRatio ? statusColour("eased")
+                       : (W.sewGather && ratio <= sewing::kMaxGatherRatio) ? statusColour("gathered") : statusColour("mismatch");
+                    std::snprintf(lb, sizeof lb, "%.1f cm  to  %.1f cm   (%+.0f mm)%s", la * 100.0f, lbm * 100.0f, (lbm - la) * 1000.0f,
+                                  W.sewGather ? "  gathered" : "");
+                }
+                dashedLine(dl, a, b, cc, 2.2f, 7.0f);
+                dl->AddCircleFilled(a, 4.0f, cc);
+                if (lb[0]) {
+                    const ImVec2 ls = ImGui::CalcTextSize(lb), m(io.MousePos.x + 14.0f, io.MousePos.y + 14.0f);
+                    dl->AddRectFilled(ImVec2(m.x - 5, m.y - 3), ImVec2(m.x + ls.x + 5, m.y + ls.y + 3), IM_COL32(16, 19, 25, 235), 5.0f);
+                    dl->AddRect(ImVec2(m.x - 5, m.y - 3), ImVec2(m.x + ls.x + 5, m.y + ls.y + 3), cc, 5.0f);
+                    dl->AddText(m, IM_COL32(232, 238, 248, 255), lb);
+                }
+            }
         }
         // in-progress polygon / internal line / rectangle
         if (!W.polyPts.empty()) {
@@ -738,7 +923,10 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
         };
         switch (W.tool) {
             case Select:
-                if (click) { s.piece = hp; s.vertex = 0; s.edgeA = s.edgeB = {}; if (hp) { W.dragPiece = true; W.dragStart = io.MousePos; } }
+                if (click) {
+                    s.piece = hp; s.vertex = 0; s.edgeA = s.edgeB = {};
+                    if (hp && W.layout == 1) { W.dragPiece = true; W.dragStart = io.MousePos; }   // arranging happens on the avatar
+                }
                 if (W.dragPiece && !ImGui::IsMouseDown(0)) {
                     W.dragPiece = false;
                     const float dx = (io.MousePos.x - W.dragStart.x) / W.scale, dy = -(io.MousePos.y - W.dragStart.y) / W.scale;
@@ -751,7 +939,10 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                         s.piece = hvP; s.vertex = hv; W.dragVertex = true; W.dragStart = io.MousePos;
                         for (const auto& p : pieces) if (p.activeGarment && p.id == hvP) for (const auto& vx : (*p.pc)["vertices"])
                             if (vx["id"].get<uint64_t>() == hv) { s.dragStartP[0] = vx["p"][0]; s.dragStartP[1] = vx["p"][1]; }
-                    } else if (he.piece) { s.piece = he.piece; s.edgeA = he; s.vertex = 0; }
+                    } else if (he.piece) {
+                        s.piece = he.piece; s.edgeA = he; s.vertex = 0;
+                        W.selSeam = hovSeam;
+                    }
                     else { s.vertex = 0; s.edgeA = {}; }
                 }
                 if (W.dragVertex && !ImGui::IsMouseDown(0)) {
@@ -798,7 +989,9 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                 if (click && he.piece) {
                     if (!W.sewA.piece) W.sewA = he;
                     else if (!(W.sewA.piece == he.piece && W.sewA.edge == he.edge)) {
-                        gcmd({{"op", "add_seam"}, {"a", {{"piece", W.sewA.piece}, {"edge", W.sewA.edge}}}, {"b", {{"piece", he.piece}, {"edge", he.edge}}}});
+                        nlohmann::json add = {{"op", "add_seam"}, {"a", {{"piece", W.sewA.piece}, {"edge", W.sewA.edge}}}, {"b", {{"piece", he.piece}, {"edge", he.edge}}}};
+                        if (W.sewGather) add["gather"] = true;
+                        gcmd(add);
                         W.sewA = {};
                     }
                 } else if (click) W.sewA = {};
@@ -826,8 +1019,12 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                 if (W.dragRect && !ImGui::IsMouseDown(0)) {
                     W.dragRect = false;
                     float x0 = std::min(W.rectStartW.x, mw.x), x1 = std::max(W.rectStartW.x, mw.x), y0 = std::min(W.rectStartW.y, mw.y), y1 = std::max(W.rectStartW.y, mw.y);
-                    const bool back = x0 > W.backDx - 0.1f;
+                    const bool back = W.layout == 1 && x0 > W.backDx - 0.1f;
                     if (back) { x0 -= W.backDx; x1 -= W.backDx; }
+                    if (W.layout == 0) {   // the table is display only: a new piece starts centred at chest height
+                        const float w = x1 - x0, h = y1 - y0;
+                        x0 = -0.5f * w; x1 = 0.5f * w; y0 = 1.0f; y1 = 1.0f + h;
+                    }
                     if (x1 - x0 >= 0.02f && y1 - y0 >= 0.02f) {
                         const std::string targetInst = ensureEditableInst();
                         const nlohmann::json r = targetInst.empty() ? nlohmann::json{{"ok", false}, {"error", "No editable garment"}}
@@ -845,9 +1042,15 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
             case Poly:
                 if (click && !dbl) W.polyPts.push_back(mw);
                 if ((dbl || ImGui::IsKeyPressed(ImGuiKey_Enter)) && W.polyPts.size() >= 3) {
-                    const bool back = W.polyPts[0].x > W.backDx - 0.1f;
+                    const bool back = W.layout == 1 && W.polyPts[0].x > W.backDx - 0.1f;
+                    float ox = back ? W.backDx : 0.0f, oy = 0.0f;
+                    if (W.layout == 0) {   // centred at chest height, as for rectangles
+                        float mnx = 1e9f, mxx = -1e9f, mny = 1e9f;
+                        for (const auto& q : W.polyPts) { mnx = std::min(mnx, q.x); mxx = std::max(mxx, q.x); mny = std::min(mny, q.y); }
+                        ox = 0.5f * (mnx + mxx); oy = mny - 1.0f;
+                    }
                     nlohmann::json pts = nlohmann::json::array();
-                    for (const auto& q : W.polyPts) pts.push_back({q.x - (back ? W.backDx : 0.0f), q.y});
+                    for (const auto& q : W.polyPts) pts.push_back({q.x - ox, q.y - oy});
                     const std::string targetInst = ensureEditableInst();
                     const nlohmann::json r = targetInst.empty() ? nlohmann::json{{"ok", false}, {"error", "No editable garment"}}
                         : e.command({{"op", "garment_command"}, {"instance", targetInst},
@@ -888,7 +1091,9 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
             const bool maj = (i % 5) == 0;
             dl->AddLine(ImVec2(c0.x + (maj ? 8.0f : 13.0f), y), ImVec2(c0.x + 18.0f, y), IM_COL32(130, 140, 158, maj ? 220 : 120));
         }
-        const char* hint = W.tool == Sew && W.sewA.piece ? "Now click the edge to sew it to (Esc cancels)" : kTools[W.tool].desc;
+        const char* hint = W.tool == Sew && W.sewA.piece ? "Now click the edge to sew it to: green edges are suggested partners (Esc cancels)"
+                         : (W.tool == Select && W.layout == 0) ? "Click a piece to select it; switch to On Avatar to drag pieces into place"
+                         : kTools[W.tool].desc;
         const ImVec2 hts = ImGui::CalcTextSize(hint);
         dl->AddRectFilled(ImVec2(c0.x + 22, c0.y + area.y - 26), ImVec2(c0.x + 34 + hts.x, c0.y + area.y - 4), IM_COL32(18, 21, 28, 225), 5.0f);
         dl->AddText(ImVec2(c0.x + 28, c0.y + area.y - 22), IM_COL32(198, 208, 224, 255), hint);
@@ -928,21 +1133,93 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
                 ImGui::PopID();
             }
         } else if (W.browserTab == 1 && curHasPat) {
-            const auto& pat = s.view["pattern"];
-            auto pname = [&](uint64_t id) { for (const auto& pc : pat["pieces"]) if (pc["id"].get<uint64_t>() == id) return pc.value("name", std::string()); return std::string("?"); };
-            for (size_t i = 0; i < pat["seams"].size(); ++i) {
-                const auto& sm = pat["seams"][i];
-                const uint64_t sid = sm["id"].get<uint64_t>();
-                ImGui::PushID(int(sid));
-                const ImVec2 o = ImGui::GetCursorScreenPos();
-                if (ImGui::Selectable("##seam", W.selSeam == sid, 0, ImVec2(0, 24))) W.selSeam = sid;
-                ImDrawList* d = ImGui::GetWindowDrawList();
-                d->AddRectFilled(ImVec2(o.x + 4, o.y + 9), ImVec2(o.x + 22, o.y + 14), kSeamPal[i % 12]);
-                char b[160];
-                std::snprintf(b, sizeof(b), "%s \xe2\x86\x94 %s  %.1f cm", pname(sm["a"]["piece"].get<uint64_t>()).c_str(), pname(sm["b"]["piece"].get<uint64_t>()).c_str(),
-                              sm.value("length_a_m", 0.0f) * 100.0f);
-                d->AddText(ImVec2(o.x + 30, o.y + 4), kU32TextPrimary, b);
-                ImGui::PopID();
+            // Seams: the sewing check of this garment (numbers match the badges on the canvas), suggestions, unsewn edges
+            const nlohmann::json& rep = sewReport(e, s.sel);
+            auto sewBatch = [&](const std::vector<nlohmann::json>& inner, const char* what) {
+                const std::string inst = ensureEditableInst();
+                if (inst.empty() || inner.empty()) return;
+                nlohmann::json list = nlohmann::json::array();
+                for (const auto& c : inner) list.push_back({{"op", "garment_command"}, {"instance", inst}, {"command", c}});
+                const nlohmann::json r = e.commands(list);
+                s.msgErr = !r.value("ok", false);
+                s.msg = s.msgErr ? r.value("error", std::string()) : std::string(what);
+                W.multiViewsVersion = ~0ull;
+            };
+            auto endRef = [](const nlohmann::json& end) { return nlohmann::json{{"piece", end["piece"]}, {"edge", end["edge"]}}; };
+            if (!rep.value("ok", false)) {
+                ImGui::TextColored(kColTextMuted, "No sewing to check for this garment.");
+            } else {
+                const int problems = rep.value("problems", 0);
+                ImGui::PushStyleColor(ImGuiCol_Text, problems ? kColWarn : kColTextMuted);
+                ImGui::TextWrapped("%s", rep.value("summary", std::string()).c_str());
+                ImGui::PopStyleColor();
+                if (!editable) ImGui::TextColored(kColTextDisabled, "Drafted from a generator garment: sewing it converts it to an editable pattern.");
+                if (!rep["suggestions"].empty()) {
+                    ImGui::TextColored(ImVec4(0.45f, 0.82f, 0.55f, 1.0f), "%s Suggested seams", fbicon::kLink);
+                    std::vector<nlohmann::json> all;
+                    int k = 0;
+                    for (const auto& sg : rep["suggestions"]) {
+                        ImGui::PushID(1000 + k++);
+                        const nlohmann::json add = {{"op", "add_seam"}, {"a", endRef(sg["a"])}, {"b", endRef(sg["b"])}};
+                        all.push_back(add);
+                        if (ui20::iconButton(fbicon::kPlus, "Sew suggested seam", nullptr, sg.value("reason", std::string()).c_str(), false, ui20::kDense))
+                            sewBatch({add}, "Sewed a suggested seam");
+                        ImGui::SameLine(0.0f, 6.0f);
+                        ImGui::TextWrapped("%s %s + %s %s", sg["a"].value("piece_name", std::string()).c_str(), sg["a"].value("edge_name", std::string()).c_str(),
+                                           sg["b"].value("piece_name", std::string()).c_str(), sg["b"].value("edge_name", std::string()).c_str());
+                        ImGui::PopID();
+                    }
+                    if (ui20::iconLabelButton(fbicon::kCheck, "Sew all suggested##Sew all suggested seams", nullptr, "Sew every suggested seam (one undo step)"))
+                        sewBatch(all, "Sewed the suggested seams");
+                    ImGui::Separator();
+                }
+                for (const auto& sm : rep["seams"]) {
+                    const uint64_t sid = sm["id"].get<uint64_t>();
+                    const int num = sm.value("number", 0);
+                    const std::string st = sm.value("status", std::string());
+                    ImGui::PushID(int(sid));
+                    const ImVec2 o = ImGui::GetCursorScreenPos();
+                    const bool on = W.selSeam == sid;
+                    if (ImGui::Selectable("##seam", on, 0, ImVec2(0, 36))) W.selSeam = on ? 0 : sid;
+                    uiProbeNote("Seam " + std::to_string(num) + " " + st);
+                    ImDrawList* d = ImGui::GetWindowDrawList();
+                    char nb[8];
+                    std::snprintf(nb, sizeof nb, "%d", num);
+                    d->AddCircleFilled(ImVec2(o.x + 13, o.y + 18), 9.0f, kSeamPal[(num - 1 + 12) % 12], 16);
+                    const ImVec2 ns = ImGui::CalcTextSize(nb);
+                    d->AddText(ImVec2(o.x + 13 - ns.x * 0.5f, o.y + 18 - ns.y * 0.5f), IM_COL32(14, 16, 22, 255), nb);
+                    const std::string line1 = sm["a"].value("piece_name", std::string()) + " " + sm["a"].value("edge_name", std::string()) +
+                                              "  \xe2\x86\x94  " + sm["b"].value("piece_name", std::string()) + " " + sm["b"].value("edge_name", std::string());
+                    d->AddText(ImVec2(o.x + 28, o.y + 2), kU32TextPrimary, line1.c_str());
+                    char line2[96];
+                    std::snprintf(line2, sizeof line2, "%.1f / %.1f cm   %s", sm.value("length_a_m", 0.0f) * 100.0f, sm.value("length_b_m", 0.0f) * 100.0f, st.c_str());
+                    d->AddText(ImVec2(o.x + 28, o.y + 18), statusColour(st), line2);
+                    if (on) {
+                        if (sm.contains("advice")) { ImGui::PushStyleColor(ImGuiCol_Text, kColWarn); ImGui::TextWrapped("%s", sm.value("advice", std::string()).c_str()); ImGui::PopStyleColor(); }
+                        if (ui20::iconLabelButton(fbicon::kUnlink, "Unsew##Unsew seam", nullptr, "Remove this seam")) {
+                            sewBatch({{{"op", "remove_seam"}, {"seam", sid}}}, "Seam removed");
+                            W.selSeam = 0;
+                        }
+                        ImGui::SameLine(0.0f, 4.0f);
+                        const bool g = sm.value("gather", false);
+                        if (ui20::iconLabelButton(fbicon::kRibbon, g ? "Not gathered##Seam gather" : "Gathered##Seam gather", nullptr,
+                                                  "Gather the longer edge into the shorter one (up to 2.5 : 1)", g)) {
+                            sewBatch({{{"op", "remove_seam"}, {"seam", sid}},
+                                      {{"op", "add_seam"}, {"a", endRef(sm["a"])}, {"b", endRef(sm["b"])}, {"gather", !g}}},
+                                     g ? "Seam no longer gathered" : "Seam gathered");
+                            W.selSeam = 0;
+                        }
+                    }
+                    ImGui::PopID();
+                }
+                if (!rep["unsewn"].empty()) {
+                    char hdr[64];
+                    std::snprintf(hdr, sizeof hdr, "Unsewn edges (%zu)##pwunsewn", rep["unsewn"].size());
+                    if (ImGui::CollapsingHeader(hdr))
+                        for (const auto& u : rep["unsewn"])
+                            ImGui::TextColored(kColWarn, "%s %s  %.1f cm", u.value("piece_name", std::string()).c_str(), u.value("edge_name", std::string()).c_str(),
+                                               u.value("length_m", 0.0f) * 100.0f);
+                }
             }
         } else if (W.browserTab == 2 && curHasPat) {
             for (const auto& pc : s.view["pattern"]["pieces"]) {
@@ -965,6 +1242,13 @@ static void drawPatternWindow(CharacterCreatorContext& ctx, const ViewportMetric
         ImGui::BeginChild("##pwprops", ImVec2(sideW, 0), true);
         const nlohmann::json* selPc = nullptr;
         if (curHasPat) for (const auto& pc : s.view["pattern"]["pieces"]) if (pc["id"].get<uint64_t>() == s.piece) selPc = &pc;
+        if (W.tool == Sew) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+            ImGui::TextWrapped("Click an edge, then the edge it is sewn to. Green edges match the first one; the line turns red when the lengths differ too much.");
+            ImGui::PopStyleColor();
+            ImGui::Checkbox("Sew gathered (longer edge gathered in)", &W.sewGather);
+            ImGui::Separator();
+        }
         if (W.tool == Line) {
             static const ui20::Seg lt[] = {{nullptr, "Dart", "Dart line", nullptr}, {nullptr, "Fold", "Fold line", nullptr},
                                            {nullptr, "Pleat", "Pleat line", nullptr}, {nullptr, "Mark", "Marking line", nullptr}};

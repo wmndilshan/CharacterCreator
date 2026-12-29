@@ -9,12 +9,44 @@ by the same author (`D:\clo3d`, GitHub `wmndilshan/clo3d`). The editor consumes 
 | | |
 |---|---|
 | Upstream repository | `D:\clo3d` (branch `main`) |
-| Base commit | `8dc35d5066a9fb408c6f94e21a642b46a76b6609` ("feat: imporove performance") |
-| Vendored headers | 100 (`find app/third_party/clo3d -name '*.h'`) |
-| Local modifications | 8 headers, kept as `app/third_party/clo3d/patches/charactercreator-local-changes.patch` (32 hunks, applies cleanly to the base) |
-| Audit date | 2026-12-15 |
+| Base commit | `e251ab8` ("fix: crossing guard keeps pushed cloth out of the body ... (phase 21)"), updated 2026-12-29 from `8dc35d5` |
+| Vendored headers | 110 (`find app/third_party/clo3d -name '*.h'`) |
+| Local modifications | 11 headers, kept as `app/third_party/clo3d/patches/charactercreator-local-changes.patch` (54 hunks, applies cleanly to `e251ab8`) |
+| Update date | 2026-12-29 |
 
-## Audit result (2026-12-15)
+## Update to `e251ab8` (2026-12-29)
+
+Upstream phases 14-21 (5 commits after `8dc35d5`) changed 20 of the vendored headers and added the headers the new code
+needs: `fitting/GarmentComposer.h`, `fitting/MeasuredFabric.h`, `garment/ConstrainedTriangulation.h`,
+`physics/ClothCrossingGuard.h`, `physics/XPBDMembrane.h`, `physics/FabricCalibrationBenchmarks.h`,
+`physics/FabricMeasurementData.h`, `core/AtomicFile.h`, `core/BackgroundJob.h`, `validation/Validators.h`.
+Only committed upstream code was taken; the uncommitted phase 22 work in `D:\clo3d` was not read into the copy.
+
+Procedure used (no file in `D:\clo3d` was written):
+
+1. `git archive` of `8dc35d5` and `e251ab8` into a scratch folder (line endings normalised to LF).
+2. A three-way merge per locally changed header (`git merge-file local base upstream`). 10 of 11 merged without
+   conflict; `fitting/GarmentSimulation.h` had two adjacent-addition conflicts (upstream `seamHinges_`, local
+   `bastingBegin_`), resolved by keeping both. `copyStateFrom` now also copies `bastingBegin_` (marked `CharacterCreator:`).
+3. Every other vendored header taken from `e251ab8`; the include closure resolved relative to each header.
+4. The patch regenerated as `diff e251ab8 -> vendored` (11 headers) and checked with `git apply --check` on a fresh
+   `e251ab8` tree.
+
+What changes for CharacterCreator by default (upstream keeps every new solver feature opt-in):
+
+- Seams sewn into more than one seam (several plies) get one segment count for all their edges; garment documents with
+  a composer design are meshed with outline recovery (constrained triangulation) where the Delaunay mesh loses
+  boundary segments.
+- Measured on `garment_engine_test` (same machine, full run): fit seam gap max 0.01 -> 0.03-0.07 mm, stretch p95
+  5.18 -> 5.26 % (fit 1), particles inside the body after settling 8 -> 13, 10 -> 9, 6 -> 5; all gates unchanged and
+  passing (25/25). Fit times rose 20-35 %, measured while the GUI regression suite ran on the same CPU (not comparable).
+
+New in the editor on top of the update: the garment composer (`add_garment {style: "pattern", design: {...}}`,
+`garment_command compose_garment`), the per-garment opt-in physics of pattern garments (`pressedSeams`,
+`contactFriction`, `joinedSeams`, `movingFit`, `crossingGuard`, `threadStretch`) and printable pattern export
+(`docs/clothing/CLOTHING_SYSTEM.md`).
+
+## Earlier audit (2026-12-15, base `8dc35d5`)
 
 The first byte comparison reported 26 headers that differ between `app/third_party/clo3d` and `D:\clo3d\cpp`. A
 comparison that ignores line endings and also compares each side with the base commit shows:
@@ -26,28 +58,15 @@ comparison that ignores line endings and also compares each side with the base c
 | CharacterCreator-local changes | 8 | changed relative to the base; **upstream has not changed these files since the base** |
 | Upstream-only changes | 0 | nothing in upstream `main` (committed) needs to be brought into CharacterCreator |
 
-The 8 locally modified headers:
-
-| Header | Change (from the patch's comments) |
-|---|---|
-| `fitting/BlouseGarments.h` | Phase 19 closed blouse placket (button stand lap), an opt-in field of the blouse spec |
-| `fitting/GarmentDocument.h` | closed placket **on by default** for documents built by CharacterCreator (marked `// FaceBuilder:`; Phase 19 measurement: front gap max 28 → 0 mm, stretch p95 0.090 → 0.089; clo3d's default stays off); `sareePatternFamily` field |
-| `fitting/GarmentConversion.h` | exact or approximate (`allowApproximate`) conversion of engine patterns to editable pattern data: arbitrary curves fitted as cubic Béziers, waistband edges, closed-outline tolerance |
-| `fitting/PatternCommands.h` | `approximate` flag passed through to the conversion |
-| `fitting/GarmentSimulation.h` | `seamReprojectFriction` option (Phase 16; **off by default**, so clo3d behaviour is unchanged unless enabled) and a p98 particle-speed statistic |
-| `scene/DeformableBodyCollider.h` | parallel per-particle body projection (Phase 19), statistics merged afterwards |
-| `fitting/OutfitBuilder.h`, `fitting/SareeOutfit.h` | small adjustments (≤ 6 changed lines each) used by `GarmentEngine.cpp` |
-
-`PROVENANCE.md` names a clo3d branch `facebuilder/phase19-blouse-placket`. That branch does **not** exist in
-`D:\clo3d` (checked 2026-12-15: only `main`, `feature/accessories-subsystem` and `feature/footwear-subsystem`), so the
-patch file is the only record of these changes outside the vendored headers.
-
-`D:\clo3d` also has 44 uncommitted files in its working tree (desktop app shell, school-uniform screenshots, the Python
-agent). They are outside the vendored subset and were left untouched.
+Since then the local changes grew to 11 headers (open shirt, tucked tee, sloped shoulders, basting; see `PROVENANCE.md`).
+The current list: `fitting/AvatarGarments.h`, `fitting/BlouseGarments.h`, `fitting/GarmentConversion.h`,
+`fitting/GarmentDocument.h`, `fitting/GarmentSimulation.h`, `fitting/OutfitBuilder.h`, `fitting/PatternCommands.h`,
+`fitting/SareeOutfit.h`, `garment/SewnGarmentBuilder.h`, `pattern/BlousePatternGenerator.h`,
+`scene/DeformableBodyCollider.h`.
 
 ## Rules for updating the vendored copy
 
-1. Never copy upstream headers over `app/third_party/clo3d` wholesale: that silently drops the 8 local changes.
+1. Never copy upstream headers over `app/third_party/clo3d` wholesale: that silently drops the 11 local changes.
 2. To move to a newer clo3d commit `<new>`:
    ```powershell
    # in a scratch folder: start from the new upstream files, then re-apply the local changes
@@ -56,7 +75,7 @@ agent). They are outside the vendored subset and were left untouched.
    ```
    Resolve any rejected hunks, copy only the headers CharacterCreator includes, regenerate the patch against `<new>`,
    update the table above and `PROVENANCE.md`, and run `garment_engine_test` plus `tests/test_garment.py`.
-3. Better long-term: upstream the 8 changes into clo3d on a feature branch (they need clo3d's own validation: its
+3. Better long-term: upstream the 11 changes into clo3d on a feature branch (they need clo3d's own validation: its
    AGENTS.md requires opt-in behaviour and measured evidence for solver changes, and its CTest suite takes ~1 h), then
    consume clo3d unmodified.
 

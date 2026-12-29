@@ -113,6 +113,8 @@ add_executable(character_creator
     src/TimelineChannels.cpp
     src/GltfExporter.cpp
     src/GarmentEngine.cpp
+    src/PatternSvg.cpp
+    src/GarmentSewing.cpp
     src/WearablesEngine.cpp
     src/MeshEditor.cpp
     src/PreviewService.cpp
@@ -186,7 +188,7 @@ endif()
 if(CC_BUILD_TESTS)
     enable_testing()
     # garment engine: clo3d document -> commands -> fit -> per-garment metrics (no OpenGL)
-    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp)
+    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp src/PatternSvg.cpp src/GarmentSewing.cpp)
     target_include_directories(garment_engine_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/body"
         "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/clo3d")
@@ -259,6 +261,28 @@ if(CC_BUILD_TESTS)
     add_test(NAME ipc_shutdown COMMAND ipc_shutdown_test)
     set_tests_properties(ipc_shutdown PROPERTIES LABELS "unit" TIMEOUT 60)
 
+    # printable sewing patterns: cut lines against analytic offsets, notches, labels, layout, A4 tiles (no assets)
+    add_executable(pattern_svg_test "${CC_ROOT}/tests/native/pattern_svg_test.cpp" src/PatternSvg.cpp)
+    target_include_directories(pattern_svg_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(pattern_svg_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(pattern_svg_test)
+    if(MINGW)
+        target_link_options(pattern_svg_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME pattern_svg COMMAND pattern_svg_test)
+    set_tests_properties(pattern_svg PROPERTIES LABELS "unit")
+
+    # sewing check: seam status (matched / eased / gathered / mismatch), openings, suggested seams, edges by name (no assets)
+    add_executable(sewing_report_test "${CC_ROOT}/tests/native/sewing_report_test.cpp" src/GarmentSewing.cpp)
+    target_include_directories(sewing_report_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CC_THIRD_PARTY}")
+    target_compile_options(sewing_report_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(sewing_report_test)
+    if(MINGW)
+        target_link_options(sewing_report_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME sewing_report COMMAND sewing_report_test)
+    set_tests_properties(sewing_report PROPERTIES LABELS "unit")
+
     # clo3d body collider: the parallel exterior hull equals its serial definition and is deterministic
     add_executable(body_collider_test "${CC_ROOT}/tests/native/body_collider_test.cpp")
     target_include_directories(body_collider_test PRIVATE "${CC_THIRD_PARTY}/clo3d" "${CC_THIRD_PARTY}")
@@ -325,7 +349,7 @@ if(CC_BUILD_TESTS)
 
     # finger / toe joints, hand and foot shape, nails on the body model (skips without the licensed asset)
     add_executable(hand_foot_test "${CC_ROOT}/tests/native/hand_foot_test.cpp" src/HandFoot.cpp src/body/smpl_body.cpp)
-    target_include_directories(hand_foot_test PRIVATE include src "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
+    target_include_directories(hand_foot_test PRIVATE include include/body src "${CC_CORE_INCLUDE}" "${CC_THIRD_PARTY}")
     target_link_libraries(hand_foot_test PRIVATE cc::glm)
     target_compile_options(hand_foot_test PRIVATE ${CC_OPT_FLAGS})
     cc_target_platform_defs(hand_foot_test)
@@ -373,6 +397,9 @@ if(CC_BUILD_TESTS)
     target_link_libraries(photo_expression_test PRIVATE cc_perf cc::glew cc::glm OpenGL::GL Threads::Threads)
     cc_link_openmp(photo_expression_test)
     cc_target_platform_defs(photo_expression_test)
+    if(MINGW)   # like every other test: a libstdc++ DLL on PATH from another toolchain fails with 0xc0000139
+        target_link_options(photo_expression_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
     add_test(NAME photo_expression COMMAND photo_expression_test)
     set_tests_properties(photo_expression PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()

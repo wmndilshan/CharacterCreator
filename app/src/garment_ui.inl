@@ -30,6 +30,10 @@ struct StudioState {
     float zoom = 1.0f;
     char newFabricName[64] = "New fabric";
     int newFabricPreset = 0;
+    // garment composer: only the keys the user set are sent (the composer chooses the rest, e.g. ease for movement)
+    nlohmann::json design = {{"type", "dress"}};
+    std::vector<std::string> decisions;  // the composer's choices for the last drafted garment, in plain words
+    nlohmann::json simOpts;              // outfit cloth-physics switches (refreshed with the document version)
 };
 
 static StudioState& st() { static StudioState s; return s; }
@@ -41,6 +45,110 @@ static void run(GarmentEngine& e, const nlohmann::json& cmd) {
     if (s.msgErr) s.msg = r.value("error_code", std::string()) + ": " + r.value("error", std::string());
     else s.msg = r["summary"].is_string() ? r["summary"].get<std::string>() : r["summary"].dump();
     if (r.contains("created") && r["created"].is_object() && r["created"].contains("instance")) s.sel = r["created"]["instance"];
+    if (r.value("ok", false) && r.contains("created") && r["created"].is_object() && r["created"].contains("decisions")) {
+        s.decisions.clear();
+        for (const auto& d : r["created"]["decisions"]) if (d.is_string()) s.decisions.push_back(d.get<std::string>());
+    }
+}
+
+// ---- garment composer form (clo3d GarmentComposer): a design for add_garment / compose_garment ----
+// Shows only the properties the chosen type has (the composer refuses the others) and records a key only once the user
+// sets it. The caller sends st().design.
+static void drawDesignForm(CharacterCreatorContext& ctx) {
+    StudioState& s = st();
+    const nlohmann::json& comp = s.lib.contains("composer") ? s.lib["composer"] : nlohmann::json();
+    if (!comp.is_object()) { ImGui::TextColored(kColTextMuted, "The garment composer is not available"); return; }
+    nlohmann::json& d = s.design;
+    const std::string type = d.value("type", std::string("dress"));
+    const bool bodice = type == "top" || type == "dress" || type == "jumpsuit";
+    const bool skirt = type == "skirt" || type == "dress";
+    const bool legs = type == "trousers" || type == "jumpsuit";
+    const bool bottomOnly = type == "skirt" || type == "trousers";
+    const float w = ImGui::GetContentRegionAvail().x * 0.55f;
+    auto choice = [&](const char* key, const char* label, const std::string& fallback) {
+        const auto& opts = comp["choices"].contains(key) ? comp["choices"][key] : nlohmann::json::array();
+        const std::string cur = d.value(key, fallback);
+        ImGui::SetNextItemWidth(w);
+        if (ImGui::BeginCombo(label, cur.c_str())) {
+            for (const auto& o : opts) {
+                const std::string v = o.get<std::string>();
+                if (ImGui::Selectable(v.c_str(), v == cur)) {
+                    if (std::string(key) == "type") d = nlohmann::json{{"type", v}};   // another type: start from its defaults
+                    else d[key] = v;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    };
+    auto number = [&](const char* key, const char* label, float shown, const char* fmt) {
+        if (!comp["ranges"].contains(key)) return;
+        const float lo = comp["ranges"][key][0].get<float>(), hi = comp["ranges"][key][1].get<float>();
+        float v = d.contains(key) ? d[key].get<float>() : std::clamp(shown, lo, hi);
+        if (studioSlider(label, &v, lo, hi, std::clamp(shown, lo, hi), fmt, nullptr, ctx.fontMono)) d[key] = v;
+        if (!d.contains(key) && ImGui::IsItemHovered()) ImGui::SetTooltip("Not set: the composer chooses (sized from the body)");
+    };
+    choice("type", "Design", "dress");
+    if (bodice) {
+        choice("neckline", "Neckline", "scoop");
+        choice("shoulders", "Shoulders", "both");
+        // one control for both sleeves; asymmetric sleeves stay available through the command language
+        {
+            const std::string cur = d.value("sleeve_left", std::string("none"));
+            const std::string sh = d.value("shoulders", std::string("both"));
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::BeginCombo("Sleeves", cur.c_str())) {
+                for (const auto& o : comp["choices"]["sleeve_left"]) {
+                    const std::string v = o.get<std::string>();
+                    if (ImGui::Selectable(v.c_str(), v == cur)) {
+                        d["sleeve_left"] = (sh == "right" || sh == "none") ? std::string("none") : v;
+                        d["sleeve_right"] = (sh == "left" || sh == "none") ? std::string("none") : v;
+                        if (v == "none") d.erase("cuffs");
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+        number("neck_depth", "Neck depth (m)", 0.10f, "%.3f");
+        number("chest_ease", "Chest ease", 0.08f, "%.2f");
+        choice("bust_dart", "Bust dart", "auto");
+        if (d.value("sleeve_left", std::string("none")) != "none" || d.value("sleeve_right", std::string("none")) != "none") choice("cuffs", "Cuffs", "none");
+        if (d.value("neckline", std::string("scoop")) == "crew" && d.value("shoulders", std::string("both")) == "both") choice("collar", "Collar", "none");
+        else d.erase("collar");
+    }
+    if (skirt || type == "top") number("length", type == "top" ? "Length below waist (m)" : "Skirt length (m)", type == "top" ? 0.20f : 0.55f, "%.2f");
+    if (skirt) {
+        number("flare", "Flare (m)", 0.30f, "%.2f");
+        number("waist_ease", "Waist ease", 0.08f, "%.2f");
+        number("hip_ease", "Hip ease", 0.08f, "%.2f");
+        if (d.value("gather", 1.0f) <= 1.0001f) choice("darts", "Waist darts", "none");
+        const bool canGather = type == "dress" || d.value("waist_finish", std::string("elastic")) == "band";
+        if (canGather && d.value("darts", std::string("none")) == "none") number("gather", "Gathers (waist edge x)", 1.0f, "%.2f");
+        else d.erase("gather");
+    }
+    if (bottomOnly) {
+        choice("waist_height", "Waist height", "mid");
+        choice("waist_finish", "Waist finish", "elastic");
+    }
+    if (legs) {
+        number("inseam", "Inseam (m)", 0.10f, "%.2f");
+        if (d.value("inseam", 0.10f) >= 0.70f) choice("leg_shape", "Leg shape", "straight");
+        else d.erase("leg_shape");
+        number("leg_ease", "Leg ease", 0.30f, "%.2f");
+        number("seat_rise", "Seat rise (m)", 0.04f, "%.3f");
+    }
+    choice("closure", "Closure", "none");
+    if (ImGui::SmallButton("Composer defaults")) d = nlohmann::json{{"type", type}};
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Forget every value set here; the composer sizes the garment from the body");
+}
+
+// The composer's decisions for the last drafted garment (sizes, ease, darts...), as a collapsible list.
+static void drawDecisions() {
+    StudioState& s = st();
+    if (s.decisions.empty()) return;
+    if (ImGui::TreeNode("Drafting decisions")) {
+        for (const auto& d : s.decisions) ImGui::TextWrapped("- %s", d.c_str());
+        ImGui::TreePop();
+    }
 }
 
 static void refresh(GarmentEngine& e) {
@@ -49,6 +157,7 @@ static void refresh(GarmentEngine& e) {
     if (s.seenVersion == e.version() && s.viewFor == s.sel) return;
     s.seenVersion = e.version();
     s.outfit = e.outfitView();
+    s.simOpts = e.simulationOptions();
     const auto& gs = s.outfit["garments"];
     if (gs.size() > s.lastOutfitCount && !gs.empty() && gs.back().value("garmentKind", std::string()) == "pattern") {
         s.sel = gs.back().value("instanceId", std::string());
@@ -246,17 +355,23 @@ static void drawAdd(GarmentEngine& e, CharacterCreatorContext& ctx) {
         ImGui::EndCombo();
     }
     if (style == "pattern") {
-        static const char* kT[2] = {"Blank (draft pieces yourself)", "A-line skirt (sized from the body)"};
+        static const char* kT[3] = {"Blank (draft pieces yourself)", "A-line skirt (sized from the body)",
+                                    "Designed (composer: darts, gathers, cuffs, collar, zip)"};
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-        ImGui::Combo("Template", &s.addTemplate, kT, 2);
+        ImGui::Combo("Template", &s.addTemplate, kT, 3);
+        if (s.addTemplate == 2) drawDesignForm(ctx);
     }
     if (ImGui::Button("Add garment")) {
         nlohmann::json c = {{"op", "add_garment"}, {"style", style}};
         if (!fabIds[size_t(s.addFabric)].empty()) c["fabric"] = fabIds[size_t(s.addFabric)];
-        if (style == "pattern") c["template"] = s.addTemplate == 1 ? "aline_skirt" : "blank";
+        if (style == "pattern") {
+            if (s.addTemplate == 2) c["design"] = s.design;
+            else c["template"] = s.addTemplate == 1 ? "aline_skirt" : "blank";
+        }
         run(e, c);
         pattern20NotifyGarmentChanged();
     }
+    if (style == "pattern" && s.addTemplate == 2) drawDecisions();
     ImGui::SameLine();
     if (ImGui::Button("Swap outfit") && !style.empty() && style != "pattern") {
         swapOutfit(e, ctx.body, {style}, fabIds[size_t(s.addFabric)]);
@@ -333,6 +448,77 @@ static void drawSelected(GarmentEngine& e, CharacterCreatorContext& ctx) {
     }
     ImGui::SameLine();
     if (ImGui::Button("Duplicate")) run(e, {{"op", "duplicate_garment"}, {"instance", id}});
+    // printable 1:1 pattern: stitch + cut lines (seam allowance), notches, seam marks, grain, 100 mm calibration square
+    {
+        static bool tiles = false;
+        if (ImGui::Button("Export pattern (SVG 1:1)")) {
+            std::string fname = v.value("name", id);
+            for (char& c : fname) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) c = '_';
+            const std::string path = "artifacts/patterns/" + fname + ".svg";
+            const nlohmann::json r = e.exportPattern(id, path, {{"tiles", tiles}, {"title", v.value("name", id) + " - sewing pattern"}});
+            s.msgErr = !r.value("ok", false);
+            if (s.msgErr) s.msg = r.value("error_code", std::string()) + ": " + r.value("error", std::string());
+            else {
+                s.msg = "Pattern written to " + path + " (" + std::to_string(r["pieces"].size()) + " pieces";
+                if (tiles) s.msg += ", " + std::to_string(r["tiles"].size()) + " A4 tiles";
+                if (r.value("approximate", false)) s.msg += ", drafted from the generator";
+                s.msg += ")";
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Writes a printable pattern at real size: cut and stitch lines, notches, seam numbers, grainlines and a 100 mm square to check the print scale");
+        ImGui::SameLine();
+        ImGui::Checkbox("A4 tiles", &tiles);
+    }
+    // a garment drafted by the composer can be drafted again from a changed design
+    if (v.contains("design") && v["design"].is_object() && ImGui::TreeNode("Design (garment composer)")) {
+        static std::string loadedFor;
+        static bool replaceEdits = false;
+        if (loadedFor != id) {
+            s.design = v["design"];
+            s.design.erase("edited");
+            loadedFor = id;
+            replaceEdits = false;
+        }
+        drawDesignForm(ctx);
+        const bool edited = v["design"].value("edited", false);
+        if (edited) {
+            ImGui::Checkbox("Replace hand edits", &replaceEdits);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pieces were changed by hand; drafting again replaces them");
+        }
+        ImGui::BeginDisabled(edited && !replaceEdits);
+        if (ImGui::Button("Draft again")) {
+            nlohmann::json inner = {{"op", "compose_garment"}, {"design", s.design}};
+            if (edited) inner["replace_edits"] = true;
+            run(e, {{"op", "garment_command"}, {"instance", id}, {"command", inner}});
+            loadedFor.clear();   // reload the stored design (it may have gained the composer's normalised keys)
+            pattern20NotifyGarmentChanged();
+        }
+        ImGui::EndDisabled();
+        drawDecisions();
+        ImGui::TreePop();
+    }
+}
+
+// ---- outfit cloth physics (clo3d opt-in features; every garment of the outfit is simulated with them) ----
+static void drawPhysics(GarmentEngine& e) {
+    StudioState& s = st();
+    ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+    ImGui::TextWrapped("Off by default. They apply to pattern garments (designed, drafted or converted); a change refits the outfit.");
+    ImGui::PopStyleColor();
+    if (!s.simOpts.is_array()) return;
+    for (const auto& o : s.simOpts) {
+        const std::string name = o.value("name", std::string());
+        bool on = o.contains("value") && o["value"].is_boolean() && o["value"].get<bool>();
+        if (ImGui::Checkbox(o.value("label", name).c_str(), &on)) run(e, {{"op", "set_outfit_simulation"}, {"parameter", name}, {"value", on}});
+    }
+    if (ImGui::Button("Export outfit pattern (SVG 1:1, A4 tiles)")) {
+        const nlohmann::json r = e.exportPattern("", "artifacts/patterns/outfit.svg", {{"tiles", true}, {"title", "Outfit - sewing pattern"}});
+        s.msgErr = !r.value("ok", false);
+        s.msg = s.msgErr ? r.value("error_code", std::string()) + ": " + r.value("error", std::string())
+                         : "Pattern written to artifacts/patterns/outfit.svg (" + std::to_string(r["pieces"].size()) + " pieces, " +
+                               std::to_string(r["tiles"].size()) + " A4 tiles in artifacts/patterns/outfit_tiles)";
+    }
 }
 
 // ---- 2D pattern editor (editable pattern garments) ----
@@ -628,6 +814,8 @@ static void drawGarmentStudio(CharacterCreatorContext& ctx, CharacterCreatorUISt
     }
     studioSectionHeader("Fabrics", ctx.fontBold);
     drawFabrics(e, ctx);
+    studioSectionHeader("Cloth Physics", ctx.fontBold);
+    drawPhysics(e);
     studioSectionHeader("Fit Report", ctx.fontBold);
     drawReport(e, ctx);
     (void)ui;

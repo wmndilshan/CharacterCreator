@@ -71,6 +71,8 @@ struct BodyLandmarks {
     // fields only; nothing else reads them.
     float midTopY = 0.0f, midStep = 0.005f;
     std::vector<float> midFrontZ, midBackZ;
+    // Fullest point of the chest on the wearer's left (x > 0), the point bust darts turn round (phase 19). Added field only.
+    Vec3 bustPoint{0.0f};
     float midlineFrontZ(float y) const { return sampleMid(midFrontZ, y); }
     float midlineBackZ(float y) const { return sampleMid(midBackZ, y); }
     float sampleMid(const std::vector<float>& v, float y) const {
@@ -218,6 +220,15 @@ struct BodyLandmarks {
         for (float y = L.waistBandY; y <= L.waistBandY + 0.25f; y += 0.01f) {
             const float g = L.trunk.girthAt(y);
             if (g > 0.0f && g < L.naturalWaistGirth) { L.naturalWaistGirth = g; L.naturalWaistY = y; }
+        }
+        {   // between a third and four fifths of the way from the waist to the shoulder: a belly can stand out further than the chest
+            const float up = J[kLeftShoulder].y - L.naturalWaistY;
+            L.bustPoint = Vec3(0.0f, L.naturalWaistY + 0.5f * up, -1e9f);
+            for (size_t i = 0; i < bind.vertices.size(); ++i) {
+                const int s = rig.vertexSegment[i];
+                const Vec3& p = bind.vertices[i];
+                if ((s == kSpine2 || s == kSpine3) && p.x > 0.04f && p.y > L.naturalWaistY + up / 3.0f && p.y < L.naturalWaistY + 0.8f * up && p.z > L.bustPoint.z) L.bustPoint = p;
+            }
         }
         L.armCenterZ = 0.5f * (J[kLeftShoulder].z + J[kLeftElbow].z);
         L.valid = L.chestHalfWidth > 0.0f && L.hipHalfWidth > 0.0f && L.torsoFrontZ > L.torsoBackZ;

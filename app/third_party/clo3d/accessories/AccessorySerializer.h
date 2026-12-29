@@ -10,6 +10,7 @@
 //   - an item with an unknown kind, a wrong type or out-of-range values is SKIPPED with a warning; the other items still load;
 //   - a newer major version is refused as a whole (never misread), which leaves the outfit's garments and footwear untouched.
 #include "AccessoryDefinition.h"
+#include "../core/AtomicFile.h"
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -55,10 +56,7 @@ public:
     }
 
     static bool save(const std::vector<AccessoryDefinition>& items, const std::string& path, std::string& error) {
-        std::ofstream f(path);
-        if (!f) { error = "cannot write " + path; return false; }
-        f << toJson(items).dump(2) << "\n";
-        return true;
+        return atomicWriteFile(path, toJson(items).dump(2) + "\n", error);
     }
     static AccessoryLoadResult load(const std::string& path) {
         AccessoryLoadResult r;
@@ -79,10 +77,7 @@ public:
         }
         if (!j.is_object()) { error = "outfit file is not a JSON object"; return false; }
         j["accessories"] = toJson(items);
-        std::ofstream f(outfitPath);
-        if (!f) { error = "cannot write " + outfitPath; return false; }
-        f << j.dump(2) << "\n";
-        return true;
+        return atomicWriteFile(outfitPath, j.dump(2) + "\n", error);
     }
     // An outfit without the key is not an error: ok, no items.
     static AccessoryLoadResult loadFromOutfit(const std::string& outfitPath) {

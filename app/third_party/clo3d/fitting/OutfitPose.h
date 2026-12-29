@@ -43,7 +43,8 @@ struct FitPose {
 };
 
 inline std::string registeredPoseName(int clip) {
-    return clip == MotionController::kAPoseClip ? "a_pose" : clip == MotionController::kTrouserFitClip ? "trouser_fit" : "bind";
+    return clip == MotionController::kAPoseClip ? "a_pose" : clip == MotionController::kTrouserFitClip ? "trouser_fit"
+         : clip == MotionController::kAPoseTrouserFitClip ? "a_pose+trouser_fit" : "bind";
 }
 
 inline bool isIdentity(const glm::quat& q) { return q.w == 1.0f && q.x == 0.0f && q.y == 0.0f && q.z == 0.0f; }
@@ -54,6 +55,7 @@ inline FitPose registeredFitPose(int clip) {
     p.name = registeredPoseName(clip);
     if (clip == MotionController::kAPoseClip) p.pose = ProceduralClipLibrary::aPose();
     else if (clip == MotionController::kTrouserFitClip) p.pose = ProceduralClipLibrary::trouserFitPose();
+    else if (clip == MotionController::kAPoseTrouserFitClip) p.pose = ProceduralClipLibrary::aPoseTrouserFit();
     else return p;
     p.clip = clip;
     p.sources = {clip};
@@ -77,6 +79,14 @@ inline PoseComposition composeFitPoses(const std::vector<FitPose>& poses, const 
         bool seen = false;
         for (size_t d : distinct) seen = seen || poses[d].name == poses[i].name;
         if (!seen) distinct.push_back(i);
+    }
+    // A garment that needs both registered poses itself already covers the garments that need one of them.
+    const auto both = std::find_if(distinct.begin(), distinct.end(), [&](size_t i) { return poses[i].clip == MotionController::kAPoseTrouserFitClip; });
+    if (both != distinct.end()) {
+        const size_t keep = *both;
+        distinct.erase(std::remove_if(distinct.begin(), distinct.end(), [&](size_t i) {
+            return poses[i].clip == MotionController::kAPoseClip || poses[i].clip == MotionController::kTrouserFitClip; }), distinct.end());
+        if (distinct.size() == 1) { c.pose = poses[keep]; c.ok = true; return c; }
     }
     std::sort(distinct.begin(), distinct.end(), [&](size_t a, size_t b) { return poses[a].name < poses[b].name; });
     if (distinct.empty()) { c.ok = true; return c; }

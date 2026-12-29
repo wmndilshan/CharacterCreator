@@ -340,7 +340,7 @@
                                  "studio.redo", "studio.save_project", "studio.load_project", "studio.get_errors", "studio.get_performance",
                                  "studio.cancel", "cmd.list_channels", "cmd.catalog", "cmd.apply", "cmd.set_channel", "cmd.timeline", "cmd.camera", "cmd.export_glb",
                                  "assistant.attach", "assistant.poll", "assistant.post", "garment.library", "garment.state", "garment.view",
-                                 "garment.command", "garment.fit", "garment.cancel", "garment.undo", "garment.redo",
+                                 "garment.command", "garment.fit", "garment.cancel", "garment.undo", "garment.redo", "garment.export_pattern",
                                  "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state",
                                  "photo.build", "photo.status"}}}, "read");
             } else if (m == "session.open") {
@@ -569,6 +569,20 @@
                 } else if (m == "garment.cancel") { ge.cancelFit(); ok({{"status", ge.status()}}, "command"); }
                 else if (m == "garment.undo") { const bool d = ge.undo(); ok({{"undone", d}, {"status", ge.status()}}, "command"); }
                 else if (m == "garment.redo") { const bool d = ge.redo(); ok({{"redone", d}, {"status", ge.status()}}, "command"); }
+                else if (m == "garment.export_pattern") {
+                    // printable 1:1 sewing pattern (SVG, optional A4 tiles) of one garment or of every visible garment
+                    const std::string inst = a.value("instance", std::string());
+                    fs::path out = a.contains("path") ? fs::path(a.value("path", std::string()))
+                                                      : finalRoot / "artifacts" / "patterns" / ((inst.empty() ? std::string("outfit") : inst) + ".svg");
+                    if (!pathAllowed(out)) { fail("PATH_NOT_ALLOWED", "'" + out.string() + "' is outside the approved roots"); return; }
+                    nlohmann::json o = nlohmann::json::object();
+                    for (const char* k : {"tiles", "sheet_width_mm", "title"}) if (a.contains(k)) o[k] = a[k];
+                    nlohmann::json res = ge.exportPattern(inst, out.string(), o);
+                    if (!res.value("ok", false)) { fail(res.value("error_code", std::string("EXPORT_FAILED")), res.value("error", std::string())); return; }
+                    // the reply envelope owns "path" (the dispatch route), so the written file travels as "file"
+                    if (res.contains("path")) { res["file"] = res["path"]; res.erase("path"); }
+                    ok(res, "command");
+                }
                 else fail("UNKNOWN_METHOD", "unknown garment method '" + m + "'");
             // ------------------------------------------------------------ clo3d Footwear & Wearables
             } else if (m == "footwear.state" || m == "wearable.state") {

@@ -20,6 +20,7 @@
 #include "BoxerBriefsGarments.h"
 #include "BriefsGarments.h"
 #include "FabricPresets.h"
+#include "MeasuredFabric.h"
 #include "PatternModel.h"
 #include "SareeBlouseGarments.h"
 #include "SchoolUniformGarments.h"
@@ -220,6 +221,27 @@ struct DocumentSimulationSettings {
     int iterations = 6;
     float collisionOffsetM = 0.008f; // Production 8 mm body-cloth offset
     float meshSpacingM = 0.025f;
+    // Pattern documents only. Besides keeping cloth particles outside the body, resolve body features that pass between
+    // them (BodyClothTriangleContact.h). Opt-in: false reproduces every earlier result, and is not written to files.
+    bool surfaceContact = false;
+    // Pattern documents only: cloth does not pass through itself (ClothTriangleCollision.h). Opt-in in the same way.
+    bool selfCollision = false;
+    // Pattern documents only (phase 18): seams bend like pressed cloth instead of hinging freely (ClothSimSettings::seamBending),
+    // and the body holds the cloth by friction in proportion to the contact pressure (ClothSimSettings::coulombFriction) with
+    // the fabric preset's coefficient. Opt-in in the same way.
+    bool pressedSeams = false;
+    bool contactFriction = false;
+    // Pattern documents only (phase 19): the points sewn into one stitch meet the body as one point
+    // (ClothSimSettings::weldSeamContact, in place of the post-collision seam pass), and the garment moves on the body:
+    // cloth slips where its tension exceeds what friction can hold (ClothSimSettings::frictionAgainstTension, measured against
+    // the skin's motion in every substep) and a closed waist can slide down and tilt (bandRide). Opt-in in the same way.
+    bool joinedSeams = false;
+    bool movingFit = false;
+    // Pattern documents only (phase 20): cloth cannot pass through cloth while the garment moves (ClothSimSettings::crossingGuard,
+    // with selfCollision or in an outfit), and stretch and shear are measured along the threads of every triangle instead of
+    // along the mesh edges (ClothSimSettings::triangleMembrane). Opt-in in the same way.
+    bool crossingGuard = false;
+    bool threadStretch = false;
     bool postCollisionSeamPassesOverride = false;
     int postCollisionSeamPasses = 1;
 };
@@ -291,6 +313,9 @@ struct FabricPhysical {
     MaterialProvenanceStatus provenanceStatus = MaterialProvenanceStatus::Estimated;
     std::string verifiedDatasetPath;
     std::string provenanceNote = "Estimated simulation preset - NOT laboratory calibrated";
+    // A laboratory record (FabricMeasurementData.h, its JSON form) that replaces the preset's values where it has them
+    // (MeasuredFabric.h); null: the preset alone. Read by pattern documents and by the pattern garments of an outfit.
+    nlohmann::json measurement;
 };
 struct FabricEntry {
     std::string id, name, category = "woven";
@@ -652,6 +677,18 @@ inline std::vector<ParameterSpec> listParameters(const GarmentDocument& doc) {
     // Shared simulation & resolution fields
     addF("meshSpacingM", "Cloth mesh spacing", "m", 0.015, 0.045, doc.simulation.meshSpacingM);
     addF("collisionOffsetM", "Body collision offset (protected 8mm baseline)", "m", 0.008, 0.008, doc.simulation.collisionOffsetM, true);
+    if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit")
+        addB("surfaceContact", "Surface contact (skin between cloth points, slower fit)", doc.simulation.surfaceContact);
+    if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit")
+        addB("selfCollision", "Self-collision (folds do not pass through each other, slower fit)", doc.simulation.selfCollision);
+    if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit") {
+        addB("pressedSeams", "Seams bend like pressed cloth (off: free hinges)", doc.simulation.pressedSeams);
+        addB("contactFriction", "Friction in proportion to contact pressure (off: slip damping)", doc.simulation.contactFriction);
+        addB("joinedSeams", "Sewn edges meet the body as one (off: each edge separately)", doc.simulation.joinedSeams);
+        addB("movingFit", "Moves on the body: cloth and waist slide when they are pulled (off: the waist is held in place)", doc.simulation.movingFit);
+        addB("crossingGuard", "Garments and folds cannot pass through each other while they move (off: they are only pushed apart)", doc.simulation.crossingGuard);
+        addB("threadStretch", "Stretch and shear along the threads of the cloth (off: along the edges of the mesh)", doc.simulation.threadStretch);
+    }
     return out;
 }
 
@@ -745,6 +782,15 @@ inline ValidationResult validate(const GarmentDocument& doc) {
                 (f.physical.verifiedDatasetPath.empty() || !std::filesystem::is_regular_file(f.physical.verifiedDatasetPath)))
                 return ValidationResult::fail("UNVERIFIED_MATERIAL", "fabrics." + f.id + ".physical.provenanceStatus",
                                               "Cannot mark a fabric PHYSICAL_DATA_VERIFIED without an existing verified laboratory dataset file");
+            if (!f.physical.measurement.is_null()) {
+                FabricSpecimenRecord record;
+                clo3d::ValidationResult issues;
+                if (!FabricMeasurementParser::parseJSON(f.physical.measurement.dump(), record, issues))
+                    return ValidationResult::fail("INVALID_MEASUREMENT", "fabrics." + f.id + ".physical.measurement", issues.issues.empty() ? "unreadable record" : issues.issues.front().message);
+                if (f.physical.provenanceStatus == MaterialProvenanceStatus::Estimated ||
+                    (!record.isRealPhysicalMeasurement() && record.provenance.dataOrigin != "PUBLISHED_LITERATURE_SUMMARY" && f.physical.provenanceStatus != MaterialProvenanceStatus::Synthetic))
+                    return ValidationResult::fail("INVALID_MEASUREMENT", "fabrics." + f.id + ".physical.provenanceStatus", "The status does not match the origin of the fabric's record");
+            }
             const Vec3 c = f.visual.color;
             if (!(c.x >= 0.0f && c.x <= 1.0f && c.y >= 0.0f && c.y <= 1.0f && c.z >= 0.0f && c.z <= 1.0f))
                 return ValidationResult::fail("OUT_OF_RANGE", "fabrics." + f.id + ".visual.color", "colour components must be in [0, 1]");
@@ -940,6 +986,22 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
 
     if (param == "meshSpacingM") {
         doc.simulation.meshSpacingM = nextVal.get<float>();
+    } else if (param == "surfaceContact") {
+        doc.simulation.surfaceContact = nextVal.get<bool>();
+    } else if (param == "selfCollision") {
+        doc.simulation.selfCollision = nextVal.get<bool>();
+    } else if (param == "pressedSeams") {
+        doc.simulation.pressedSeams = nextVal.get<bool>();
+    } else if (param == "contactFriction") {
+        doc.simulation.contactFriction = nextVal.get<bool>();
+    } else if (param == "joinedSeams") {
+        doc.simulation.joinedSeams = nextVal.get<bool>();
+    } else if (param == "movingFit") {
+        doc.simulation.movingFit = nextVal.get<bool>();
+    } else if (param == "crossingGuard") {
+        doc.simulation.crossingGuard = nextVal.get<bool>();
+    } else if (param == "threadStretch") {
+        doc.simulation.threadStretch = nextVal.get<bool>();
     } else if (doc.garmentKind == "jeans" || doc.garmentKind == "shorts" || doc.garmentKind == "boxer_shorts") {
         TrouserStyle& s = doc.trouserStyle;
         if (param == "waistDrop") s.waistDrop = nextVal.get<float>();
@@ -1063,6 +1125,76 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
 
 // Builds the garment cleanly through existing registered generators + SewnGarmentBuilder,
 // refreshing doc.construction deterministically without modifying simulation physics defaults.
+// Pressed seams (simulation.pressedSeams): the stitch line bends like two loose layers of the fabric, its two allowances
+// lying behind it. An estimate from the construction, not a measured seam; bonded or topstitched seams are stiffer.
+constexpr float kPressedSeamBending = 2.0f;
+
+// Stitching, hems and fasteners of a designed pattern as render-only details (GarmentDetails.h), read from its seams and
+// edges: nothing here is simulated, and nothing is drawn that the pattern does not have.
+inline void addConstructionDetails(const pat::PatternData& d, AvatarGarment& g) {
+    if (!d.design.is_object()) return;
+    GarmentDetails& D = g.details;
+    std::set<std::pair<uint64_t, uint64_t>> sewn;
+    auto name = [&](const pat::SeamEnd& e) {
+        const pat::Piece* p = pat::findPiece(d, e.piece);
+        const int k = p ? pat::edgeIndex(*p, e.edge) : -1;
+        return k < 0 ? std::string() : pat::engineEdgeName(*p, p->edges[static_cast<size_t>(k)]);
+    };
+    D.addSeamLines(g.sewn, g.pattern);
+    D.hardwareColor = Vec3(0.62f, 0.62f, 0.64f);
+    D.keepInOutfit = true;
+    for (const pat::SeamData& s : d.seams) {
+        sewn.insert({s.a.piece, s.a.edge});
+        sewn.insert({s.b.piece, s.b.edge});
+        if (s.closure != "zip") continue;
+        for (const pat::SeamEnd& e : {s.a, s.b}) {   // teeth on the seam, the tape's stitching beside it
+            const size_t before = D.strokes.size();
+            D.addEdgeOffset(g.sewn, name(e), 0.0015f, [](size_t) { return true; }, 0.002f, 2, 0.003f);   // material 2: metal
+            for (size_t k = before; k < D.strokes.size(); ++k) { D.strokes[k].dash = 0.0016f; D.strokes[k].gap = 0.0010f; }
+            D.addEdgeOffset(g.sewn, name(e), 0.007f, [](size_t) { return true; }, 0.003f);
+        }
+    }
+    for (const pat::Piece& p : d.pieces)
+        for (const pat::EdgeData& e : p.edges) {
+            const bool hem = e.name.find("Hem") != std::string::npos;
+            if (p.layers > 1) D.addEdgeOffset(g.sewn, pat::engineEdgeName(p, e), 0.003f);          // a double piece is edge-stitched all round
+            else if (!sewn.count({p.id, e.id})) D.addEdgeOffset(g.sewn, pat::engineEdgeName(p, e), hem ? 0.02f : 0.006f);
+        }
+}
+
+// 1 for every triangle whose centre lies within pat::kFacingWidth of a faced edge of its piece; empty without facings.
+inline std::vector<uint8_t> facedTriangles(const pat::PatternData& d, const SewnGarment& s) {
+    std::vector<uint8_t> out;
+    const auto& I = s.flatMesh.indices;
+    const auto& V = s.flatMesh.vertices;
+    for (size_t panel = 0; panel < d.pieces.size(); ++panel) {
+        std::vector<std::pair<Vec2, Vec2>> lines;
+        for (const pat::EdgeData& e : d.pieces[panel].edges) {
+            if (!e.faced) continue;
+            const std::string name = pat::engineEdgeName(d.pieces[panel], e);
+            for (const auto& [key, nm] : s.edgeNames) {
+                const auto it = s.edgeVertices.find(key);
+                if (nm != name || it == s.edgeVertices.end()) continue;
+                for (size_t k = 1; k < it->second.size(); ++k)
+                    lines.push_back({Vec2(V[it->second[k - 1]].x, V[it->second[k - 1]].y), Vec2(V[it->second[k]].x, V[it->second[k]].y)});
+            }
+        }
+        if (lines.empty()) continue;
+        out.resize(I.size() / 3, 0);
+        for (size_t t = 0; t < out.size(); ++t) {
+            if (s.vertexPanel[I[3 * t]] != panel) continue;
+            const Vec3 m = (V[I[3 * t]] + V[I[3 * t + 1]] + V[I[3 * t + 2]]) / 3.0f;
+            const Vec2 q(m.x, m.y);
+            for (const auto& [a, b] : lines) {
+                const Vec2 ab = b - a;
+                const float u = std::clamp(glm::dot(q - a, ab) / std::max(1e-12f, glm::dot(ab, ab)), 0.0f, 1.0f);
+                if (glm::length(q - (a + ab * u)) < pat::kFacingWidth) { out[t] = 1; break; }
+            }
+        }
+    }
+    return out;
+}
+
 inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& L,
                                        const std::array<Vec3, kSmplJointCount>& aPoseJoints,
                                        AvatarGarment& outGarment) {
@@ -1176,13 +1308,22 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
         static const float kAngles[] = {0.0f, 0.37f, 1.13f, 2.71f, 4.19f, 7.3f, 11.9f, 17.0f};
         const size_t np = doc.pattern.pieces.size();
         std::vector<float> angles(np, 0.0f);
+        // Designed garments (GarmentComposer.h) use the constrained outline at once: the search meshes the garment up to seven
+        // times per piece, close to a minute for a long-sleeved dress at 18 mm.
+        bool recoverOutline = !doc.pattern.design.empty();
+        std::vector<float> built;
+        bool builtRecover = false;
         auto attempt = [&](const std::vector<float>& ang) {
-            outGarment.pattern = pat::toGarment(doc.pattern, doc.name, L, arrangements, ang);
-            outGarment.sewn = SewnGarmentBuilder::build(outGarment.pattern, arrangements, sp);
+            outGarment.pattern = pat::toGarment(doc.pattern, doc.name, L, arrangements, ang, &aPoseJoints);
+            outGarment.sewn = SewnGarmentBuilder::build(outGarment.pattern, arrangements, sp, recoverOutline);
+            built = ang;
+            builtRecover = recoverOutline;
             return outGarment.sewn.missingBoundarySegments + 1000 * outGarment.sewn.warnings.size();
         };
         size_t best = attempt(angles);
+        const std::vector<size_t> missing = outGarment.sewn.panelMissing;
         for (size_t pi = 0; pi < np && best > 0; ++pi) {
+            if (pi < missing.size() && missing[pi] == 0) continue;   // meshed completely: no rotation of it can help
             float bestAngle = 0.0f;
             for (size_t k = 1; k < sizeof(kAngles) / sizeof(kAngles[0]) && best > 0; ++k) {
                 std::vector<float> trial = angles;
@@ -1192,14 +1333,20 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
             }
             angles[pi] = bestAngle;
         }
-        attempt(angles);   // the chosen configuration (deterministic)
+        if (best > 0) {   // no rotation reproduces every outline: mesh those pieces with the outline as constraints
+            recoverOutline = true;
+            std::fill(angles.begin(), angles.end(), 0.0f);
+        }
+        if (built != angles || builtRecover != recoverOutline) attempt(angles);   // the chosen configuration (deterministic)
         pat::unrotateFlat(doc.pattern, angles, outGarment.sewn);
-        { std::vector<PanelArrangement> unused; outGarment.pattern = pat::toGarment(doc.pattern, doc.name, L, unused); }   // engine pattern in the pieces' own frame
+        { std::vector<PanelArrangement> unused; outGarment.pattern = pat::toGarment(doc.pattern, doc.name, L, unused, {}, &aPoseJoints); }   // engine pattern in the pieces' own frame
         std::string rotText;
         for (float a : angles) { char buf[16]; std::snprintf(buf, sizeof(buf), "%s%.2f", rotText.empty() ? "" : ",", a); rotText += buf; }
         const std::string usedRotation = rotText;
         doc.construction.patternExtensionNote = "Editable pattern pieces, seams and placements (PatternModel.h) + SewnGarmentBuilder; meshing rotation per piece (deg) " +
                                                 usedRotation;
+        if (outGarment.sewn.recoveredPanels > 0)
+            doc.construction.patternExtensionNote += "; " + std::to_string(outGarment.sewn.recoveredPanels) + " piece(s) meshed with constrained outlines";
         // Physical material per piece (the fabric library's ESTIMATED presets): one fabric -> the garment's material;
         // several -> ClothSimSettings::materials with a material index per triangle (the multi-material path the
         // saree outfit uses). Visual appearance is not read here.
@@ -1209,21 +1356,59 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
             return nullptr;
         };
         std::vector<std::string> pieceFabric;
-        for (const pat::Piece& p : doc.pattern.pieces) { const FabricEntry* f = fabricFor(p); pieceFabric.push_back(f ? f->physical.presetId : doc.material.presetId); }
+        std::map<std::string, measured::Fabric> records;   // fabrics with a laboratory record, by "measured:<id>"
+        for (const pat::Piece& p : doc.pattern.pieces) {
+            const FabricEntry* f = fabricFor(p);
+            pieceFabric.push_back(f ? f->physical.presetId : doc.material.presetId);
+            if (!f || f->physical.measurement.is_null()) continue;
+            FabricSpecimenRecord record;
+            clo3d::ValidationResult issues;
+            FabricPresetId pid{};
+            if (!FabricMeasurementParser::parseJSON(f->physical.measurement.dump(), record, issues) || !parseFabricPresetId(f->physical.presetId, pid))
+                return ValidationResult::fail("INVALID_MEASUREMENT", "fabrics." + f->id + ".physical.measurement", "unreadable record");
+            pieceFabric.back() = "measured:" + f->id;
+            records[pieceFabric.back()] = measured::resolve(record, FabricPresets::get(pid));
+        }
         FabricPresetId first{};
-        parseFabricPresetId(pieceFabric.front(), first);
+        const FabricEntry* firstFabric = fabricFor(doc.pattern.pieces.front());
+        parseFabricPresetId(firstFabric ? firstFabric->physical.presetId : doc.material.presetId, first);
         FabricPresets::apply(FabricPresets::get(first), outGarment.sim);
-        bool mixed = false;
+        bool mixed = !records.empty();
+        if (mixed)   // warp and weft differ: along and across each piece's own grain
+            for (const pat::Piece& p : doc.pattern.pieces) outGarment.sim.panelGrainDirUV.push_back(p.grainEnd - p.grainStart);
         for (const std::string& f : pieceFabric) mixed = mixed || f != pieceFabric.front();
+        // A piece of several layers is a material of its own: the mass and stiffness of that many loose layers.
+        std::vector<std::pair<std::string, int>> pieceCloth;
+        for (size_t i = 0; i < pieceFabric.size(); ++i) { pieceCloth.push_back({pieceFabric[i], doc.pattern.pieces[i].layers}); mixed = mixed || doc.pattern.pieces[i].layers != 1; }
+        // A facing is one more layer on the triangles within its width of the edge.
+        const std::vector<uint8_t> faced = facedTriangles(doc.pattern, outGarment.sewn);
+        if (!faced.empty()) {
+            mixed = true;
+            for (size_t i = 0, n = pieceFabric.size(); i < n; ++i) {
+                bool any = false;
+                for (const pat::EdgeData& e : doc.pattern.pieces[i].edges) any = any || e.faced;
+                if (any) pieceCloth.push_back({pieceFabric[i], doc.pattern.pieces[i].layers + 1});
+            }
+        }
         if (mixed) {
-            std::vector<std::string> unique;
-            for (const std::string& f : pieceFabric) if (std::find(unique.begin(), unique.end(), f) == unique.end()) unique.push_back(f);
-            for (const std::string& f : unique) { FabricPresetId id{}; parseFabricPresetId(f, id); outGarment.sim.materials.push_back(FabricPresets::physical(FabricPresets::get(id))); }
+            std::vector<std::pair<std::string, int>> unique;
+            for (const auto& f : pieceCloth) if (std::find(unique.begin(), unique.end(), f) == unique.end()) unique.push_back(f);
+            for (const auto& f : unique) {
+                FabricPresetId id{};
+                parseFabricPresetId(f.first, id);
+                const auto record = records.find(f.first);
+                ClothSimSettings::PhysicalMaterial m = record != records.end() ? record->second.material : FabricPresets::physical(FabricPresets::get(id));
+                const float n = static_cast<float>(f.second);
+                if (f.second != 1) { m.density *= n; m.stretchStiffness *= n; m.bendingStiffness *= n; m.stretchWale *= n; m.stretchCourse *= n; m.shearStiffness *= n; m.bendingWale *= n; m.bendingCourse *= n; }
+                outGarment.sim.materials.push_back(m);
+            }
             const auto& I = outGarment.sewn.flatMesh.indices;
             outGarment.sewn.triangleMaterial.assign(I.size() / 3, 0);
             for (size_t t = 0; t < I.size() / 3; ++t) {
                 const uint32_t panel = outGarment.sewn.vertexPanel[I[3 * t]];
-                const auto it = std::find(unique.begin(), unique.end(), pieceFabric[panel]);
+                std::pair<std::string, int> cloth = pieceCloth[panel];
+                if (!faced.empty() && faced[t]) ++cloth.second;
+                const auto it = std::find(unique.begin(), unique.end(), cloth);
                 outGarment.sewn.triangleMaterial[t] = static_cast<uint8_t>(it - unique.begin());
             }
         }
@@ -1231,11 +1416,87 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
         outGarment.sim.substeps = doc.simulation.substeps;
         outGarment.sim.iterations = doc.simulation.iterations;
         outGarment.sim.bodyFrictionSubstepReference = false;          // the legacy default of every garment not measured otherwise
+        if (doc.simulation.surfaceContact) {
+            ClothSimSettings::BodyTriangleContactGroup skin;
+            skin.enabled = true;
+            for (int r = 0; r < kSmplJointCount; ++r) skin.regions.push_back(static_cast<int8_t>(r));
+            skin.cloth.assign(outGarment.sewn.flatMesh.vertices.size(), 1);
+            skin.maxStep = 0.002f;   // as the school uniform's hand contacts
+            outGarment.sim.bodyTriangleGroups.push_back(skin);
+        }
+        if (doc.simulation.selfCollision) {
+            outGarment.sewn.vertexLayer.assign(outGarment.sewn.flatMesh.vertices.size(), 0);
+            outGarment.sim.collision.selfLayers = {0};
+            outGarment.sim.collision.weldSeams = true;
+        }
+        if (doc.simulation.pressedSeams) {
+            outGarment.sim.seamBending = kPressedSeamBending;
+            outGarment.fit.bandSewnTogether = outGarment.fit.bandEvenTension = true;
+            outGarment.fit.bindBandAtStart = true;   // held at its height while the rest is sewn up to it; it slipped by up to 6 cm before
+            outGarment.sim.postCollisionSeamPasses = 1;
+        }
+        if (doc.simulation.contactFriction) {
+            outGarment.sim.coulombFriction = true;
+            const auto record = records.find(pieceFabric.front());
+            outGarment.sim.friction = record != records.end() ? record->second.skinFriction : FabricPresets::get(first).skinFriction;
+        }
+        // Gathered seams: along the stitch line the longer edge is drawn up to the other one (SewnGarment::gathered).
+        for (size_t k = 0, seam = 0; k < outGarment.sewn.sewing.size(); ++k) {
+            const SewingPair& p = outGarment.sewn.sewing[k];
+            seam = p.seam;
+            if (seam >= doc.pattern.seams.size() || !doc.pattern.seams[seam].gather || k + 1 >= outGarment.sewn.sewing.size() || outGarment.sewn.sewing[k + 1].seam != p.seam) continue;
+            const SewingPair& q = outGarment.sewn.sewing[k + 1];
+            const auto& F = outGarment.sewn.flatMesh.vertices;
+            const float la = glm::length(F[p.a] - F[q.a]), lb = glm::length(F[p.b] - F[q.b]);
+            if (la > lb) outGarment.sewn.gathered.push_back({p.a, q.a, lb});
+            else if (lb > la) outGarment.sewn.gathered.push_back({p.b, q.b, la});
+        }
+        addConstructionDetails(doc.pattern, outGarment);
+        bool legPieces = false, sleevePieces = false;
+        for (const pat::Piece& p : doc.pattern.pieces) { legPieces = legPieces || p.placement.mode == "leg"; sleevePieces = sleevePieces || p.placement.mode == "sleeve"; }
+        // As the registered tees and trousers: one post-collision seam pass closes the seams at the underarm and the inseam.
+        if (legPieces || sleevePieces) outGarment.sim.postCollisionSeamPasses = 1;
+        if (doc.simulation.joinedSeams) { outGarment.sim.weldSeamContact = true; outGarment.sim.postCollisionSeamPasses = 0; }
+        outGarment.sim.crossingGuard = doc.simulation.crossingGuard;
+        outGarment.sim.triangleMembrane = doc.simulation.threadStretch;
+        if (doc.simulation.movingFit) outGarment.sim.squeezedHalfway = outGarment.sim.collision.layerInnerPoints = true;   // acts between the garments of an outfit
+        if (doc.simulation.movingFit) outGarment.sim.bodyFrictionSubstepReference = outGarment.sim.frictionAgainstTension = true;
+        if (doc.simulation.movingFit) outGarment.sim.bandRide.enabled = outGarment.fit.bandSewnTogether = outGarment.fit.bandEvenTension = outGarment.fit.bindBandAtStart = true;
+        if (legPieces && doc.simulation.movingFit) {
+            const SewnGarment& w = outGarment.sewn;
+            std::vector<float> middle(doc.pattern.pieces.size(), 0.0f);
+            for (size_t i = 0; i < w.placedMesh.vertices.size(); ++i) middle[w.vertexPanel[i]] += w.placedMesh.vertices[i].x;
+            auto& side = outGarment.fit.legSide;
+            side.assign(w.placedMesh.vertices.size(), 0);
+            for (size_t i = 0; i < side.size(); ++i)
+                if (doc.pattern.pieces[w.vertexPanel[i]].placement.mode == "leg") side[i] = middle[w.vertexPanel[i]] > 0.0f ? int8_t{1} : int8_t{-1};
+            for (int pass = 0; pass < 4; ++pass)   // where the left and the right are sewn together, the crotch seam, the stitch belongs to neither
+                for (const SewingPair& s : w.sewing) if (side[s.a] != side[s.b]) side[s.a] = side[s.b] = 0;
+            outGarment.fit.legSideBelowY = L.crotchY + 0.02f;
+        }
+        if (legPieces) {
+            outGarment.fit.bindBandAtStart = true;
+            // Under the crotch the way out of the body is down, not across to the other thigh (TrouserGarments::build).
+            SewnGarment& w = outGarment.sewn;
+            for (size_t i = 0; i < w.placedMesh.vertices.size() && i < w.placedMesh.normals.size(); ++i) {
+                const Vec3& p = w.placedMesh.vertices[i];
+                if (doc.pattern.pieces[w.vertexPanel[i]].placement.mode == "leg" && std::abs(p.x) < 0.02f && p.y < L.crotchY)
+                    w.placedMesh.normals[i] = Vec3(0.0f, -1.0f, 0.0f);
+            }
+        }
         for (const pat::Piece& p : doc.pattern.pieces)
-            for (const pat::EdgeData& e : p.edges)
-                if (e.band) outGarment.fit.bandEdges.push_back(pat::engineEdgeName(p, e));
+            for (size_t k = 0; k < p.edges.size(); ++k) {
+                if (!p.edges[k].band) continue;
+                outGarment.fit.bandEdges.push_back(pat::engineEdgeName(p, p.edges[k]));
+                if (p.edges[k].name == "Top Edge") outGarment.sim.bandRide.heldEdges.push_back(outGarment.fit.bandEdges.back());
+                if (p.layers > 1 || p.edges[k].faced) outGarment.sim.bandRide.firmEdges.push_back(outGarment.fit.bandEdges.back());
+                // A trouser waist cut higher at the centre back is bound there at one point, or its seam would stay open.
+                const float rise = p.vertices[(k + 1) % p.vertices.size()].p.y - p.vertices[k].p.y;
+                if (p.placement.mode == "leg" && std::abs(rise) > 0.001f) outGarment.fit.bandSewnTogether = true;
+            }
         outGarment.fitPoseClip = doc.pattern.fitPose == "a_pose" ? MotionController::kAPoseClip
-                               : doc.pattern.fitPose == "trouser_fit" ? MotionController::kTrouserFitClip : -1;
+                               : doc.pattern.fitPose == "trouser_fit" ? MotionController::kTrouserFitClip
+                               : doc.pattern.fitPose == "a_pose+trouser_fit" ? MotionController::kAPoseTrouserFitClip : -1;
     } else {
         return ValidationResult::fail("UNKNOWN_GARMENT", "garmentKind", "Unsupported garmentKind: " + doc.garmentKind);
     }
@@ -1267,7 +1528,7 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
 inline nlohmann::json styleToJson(const GarmentDocument& doc) {
     nlohmann::json j = nlohmann::json::object();
     for (const auto& p : listParameters(doc)) {
-        if (p.name == "meshSpacingM" || p.name == "collisionOffsetM") continue;
+        if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
         j[p.name] = p.currentValue;
     }
     return j;
@@ -1318,6 +1579,14 @@ inline nlohmann::json toJson(const GarmentDocument& doc) {
         {"collisionOffsetM", doc.simulation.collisionOffsetM},
         {"meshSpacingM", doc.simulation.meshSpacingM},
     };
+    if (doc.simulation.surfaceContact) j["simulation"]["surfaceContact"] = true;
+    if (doc.simulation.selfCollision) j["simulation"]["selfCollision"] = true;
+    if (doc.simulation.pressedSeams) j["simulation"]["pressedSeams"] = true;
+    if (doc.simulation.contactFriction) j["simulation"]["contactFriction"] = true;
+    if (doc.simulation.joinedSeams) j["simulation"]["joinedSeams"] = true;
+    if (doc.simulation.movingFit) j["simulation"]["movingFit"] = true;
+    if (doc.simulation.crossingGuard) j["simulation"]["crossingGuard"] = true;
+    if (doc.simulation.threadStretch) j["simulation"]["threadStretch"] = true;
     j["avatar"] = {
         {"avatarId", doc.avatar.avatarId},
         {"assetRelativePath", doc.avatar.assetRelativePath},
@@ -1373,6 +1642,7 @@ inline nlohmann::json toJson(const GarmentDocument& doc) {
                           {"estimatedProperties", {{"density_kg_m2", p.density}, {"stretch_N_m", p.stretchStiffness},
                                                    {"bending_Nm", p.bendingStiffness}, {"friction", p.friction}}}}},
         });
+        if (!f.physical.measurement.is_null()) fabrics.back()["physical"]["measurement"] = f.physical.measurement;
     }
     j["fabrics"] = fabrics;
     j["scene"] = {{"background", {doc.scene.background.x, doc.scene.background.y, doc.scene.background.z}}, {"camera", doc.scene.camera},
@@ -1525,6 +1795,21 @@ inline ValidationResult fromJson(const nlohmann::json& root, GarmentDocument& ou
             if (!sm["meshSpacingM"].is_number()) return ValidationResult::fail("INVALID_TYPE", "simulation.meshSpacingM", "Expected number");
             doc.simulation.meshSpacingM = sm["meshSpacingM"].get<float>();
         }
+        if (sm.contains("surfaceContact")) {
+            if (!sm["surfaceContact"].is_boolean()) return ValidationResult::fail("INVALID_TYPE", "simulation.surfaceContact", "Expected boolean");
+            doc.simulation.surfaceContact = sm["surfaceContact"].get<bool>();
+        }
+        if (sm.contains("selfCollision")) {
+            if (!sm["selfCollision"].is_boolean()) return ValidationResult::fail("INVALID_TYPE", "simulation.selfCollision", "Expected boolean");
+            doc.simulation.selfCollision = sm["selfCollision"].get<bool>();
+        }
+        for (const auto& [key, target] : {std::pair<const char*, bool*>{"pressedSeams", &doc.simulation.pressedSeams}, {"contactFriction", &doc.simulation.contactFriction},
+                                          {"joinedSeams", &doc.simulation.joinedSeams}, {"movingFit", &doc.simulation.movingFit},
+                                          {"crossingGuard", &doc.simulation.crossingGuard}, {"threadStretch", &doc.simulation.threadStretch}}) {
+            if (!sm.contains(key)) continue;
+            if (!sm[key].is_boolean()) return ValidationResult::fail("INVALID_TYPE", std::string("simulation.") + key, "Expected boolean");
+            *target = sm[key].get<bool>();
+        }
     }
 
     if (root.contains("avatar") && root["avatar"].is_object()) {
@@ -1618,6 +1903,7 @@ inline ValidationResult fromJson(const nlohmann::json& root, GarmentDocument& ou
                 }
                 f.physical.verifiedDatasetPath = p.value("verifiedDatasetPath", std::string());
                 f.physical.provenanceNote = p.value("provenanceNote", f.physical.provenanceNote);
+                if (p.contains("measurement") && !p["measurement"].is_null()) f.physical.measurement = p["measurement"];
             }
             doc.fabrics.push_back(std::move(f));
         }

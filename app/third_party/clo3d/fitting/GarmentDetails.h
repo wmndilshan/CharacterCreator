@@ -41,6 +41,17 @@ public:
     // Appearance of the hardware (material 2): brass rivets/buttons for denim, pearl buttons for the blouse.
     Vec3 hardwareColor{0.72f, 0.55f, 0.30f};
     float hardwareRoughness = 0.35f;
+    bool keepInOutfit = false;   // carried into an outfit's combined mesh (details drawn from a designed pattern)
+
+    // Adds another garment's details, whose vertices start at `base` in the combined mesh.
+    void append(const GarmentDetails& o, uint32_t base) {
+        auto moved = [base](DetailAnchor a) { for (uint32_t& v : a.v) v += base; return a; };
+        for (DetailStroke s : o.strokes) { for (DetailAnchor& a : s.points) a = moved(a); strokes.push_back(std::move(s)); }
+        for (DetailDisc x : o.discs) { x.at = moved(x.at); discs.push_back(x); }
+        for (DetailStrip x : o.strips) { x.a = moved(x.a); x.b = moved(x.b); strips.push_back(x); }
+        hardwareColor = o.hardwareColor;
+        hardwareRoughness = o.hardwareRoughness;
+    }
 
     bool empty() const { return strokes.empty() && discs.empty() && strips.empty(); }
 
@@ -198,7 +209,7 @@ public:
                 while (s < len) {
                     const float phase = st.gap > 0.0f ? std::fmod(along + s, period) : 0.0f;
                     float segEnd;
-                    if (st.gap > 0.0f && phase >= st.dash) { s += period - phase; continue; }   // in a gap
+                    if (st.gap > 0.0f && phase >= st.dash) { s += std::max(period - phase, 1e-6f); continue; }   // in a gap; always onward: the rest of a period can be less than a float step
                     segEnd = st.gap > 0.0f ? std::min(len, s + (st.dash - phase)) : len;
                     const float t0 = s / len, t1 = segEnd / len;
                     const Vec3 a = p0 + dir * s, b = p0 + dir * segEnd;

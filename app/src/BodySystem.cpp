@@ -2153,9 +2153,38 @@ void BodySystem::updateGarments() {
                         comp[i] = findP(uint32_t(i));
                         if (isBnd[i]) bndVerts.push_back(uint32_t(i));
                     }
+                    // Seams sewn within one piece (darts) join two boundary runs of the same island, so the
+                    // cross-island search below never sees them and a dart opened as a slit once the cloth moved.
+                    // The engine's seam edges mark the sewn boundary (their seam ids differ between a dart's two
+                    // legs, so they cannot pair them); a same-island pair counts when both ends are on that
+                    // boundary, are not mesh neighbours and coincide in the fitted shape (the fit sews them shut).
+                    std::vector<uint8_t> onSeam(nv, 0);
+                    for (const auto& se : g.seamEdges) {
+                        if (se.a < nv) onSeam[se.a] = 1;
+                        if (se.b < nv) onSeam[se.b] = 1;
+                    }
+                    auto meshEdge = [&](uint32_t a, uint32_t b) {
+                        const uint64_t key = (uint64_t(std::min(a, b)) << 32) | uint64_t(std::max(a, b));
+                        return std::binary_search(edgeKeys.begin(), edgeKeys.end(), key);
+                    };
+                    constexpr float kDartD2 = 0.0015f * 0.0015f;
                     std::vector<uint64_t> seamPairs;
                     for (uint32_t u : bndVerts) {
                         const glm::vec3 pu = g.target[u];
+                        if (onSeam[u]) {
+                            float dBest = kDartD2;
+                            int dV = -1;
+                            for (uint32_t v : bndVerts) {
+                                if (v == u || comp[v] != comp[u]) continue;
+                                const glm::vec3 d = g.target[v] - pu;
+                                const float d2 = glm::dot(d, d);
+                                if (d2 < dBest && onSeam[v] && !meshEdge(u, v)) { dBest = d2; dV = int(v); }
+                            }
+                            if (dV >= 0) {
+                                const uint32_t lo = std::min(u, uint32_t(dV)), hi = std::max(u, uint32_t(dV));
+                                seamPairs.push_back((uint64_t(lo) << 32) | uint64_t(hi));
+                            }
+                        }
                         float bestD2 = 0.018f * 0.018f;
                         uint32_t bestC = comp[u];
                         int bestV = -1;

@@ -52,11 +52,16 @@ function failFrom(e: unknown, ctx: ToolContext, recovery?: string): ToolResult {
   if (e instanceof BridgeError) return { ok: false, summary: e.message, error: { code: e.code, message: e.message, recovery: recovery ?? hint(e.code), candidates: (e.detail as any)?.candidates }, evidence: { path: "mixed", calls } };
   return { ok: false, summary: String(e), error: { code: "TOOL_ERROR", message: String(e), recovery }, evidence: { path: "mixed", calls } };
 }
+function fail(code: string, message: string, ctx?: ToolContext): ToolResult {
+  return { ok: false, summary: message, error: { code, message, recovery: hint(code) }, evidence: { path: "mixed", calls: ctx ? ctx.studio.resetEvidence() : [] } };
+}
 function hint(code: string): string {
   switch (code) {
     case "UNKNOWN_FIELD": case "UNKNOWN_STYLE": case "UNKNOWN_EXPRESSION": case "UNKNOWN_PRESET": case "UNKNOWN_POSE": case "UNKNOWN_MOTION":
     case "UNKNOWN_ACCESSORY": return "read studio.catalog for the valid names and ranges, then retry with one of them";
     case "UNKNOWN_INSTANCE": case "UNKNOWN_PARAMETER": return "read garment.state / garment.view for the instance ids and parameter names";
+    case "UNKNOWN_EDGE": return "use the piece and edge names the error lists (or garment.sew action check)";
+    case "NOT_EDITABLE": return "convert the garment first with garment.convert_to_pattern, then sew";
     case "OUT_OF_RANGE": return "use a value inside the documented range (studio.catalog, garment.view)";
     case "TIMEOUT": return "the editor is busy (hair generation?); wait (studio.wait_idle) and retry once";
     default: return "inspect the editor state and choose another way";
@@ -849,6 +854,95 @@ const garmentTools: ToolDef[] = [
       for (const k of ["name", "fabric", "layer", "parameters", "template"] as const) if ((a as any)[k] !== undefined) c[k] = (a as any)[k];
       const r = await designCmd(ctx, [c]);
       return ok(String(r.summary), ctx, "command", { data: { instance: r.created?.instance, refit: r.refit, ...(await garmentSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.design", risk: "edit", scopes: ["Wardrobe"],
+    description: "Draft a sewn, editable 2D pattern garment from a short design, sized from the character's body (clo3d garment composer). Without instance: adds a new garment; with instance: drafts that composed garment again (replace_edits=true if its pieces were edited by hand). design keys (snake_case; only 'type' is required, leave the rest out to let the composer choose, e.g. ease cut for sitting): type top|dress|skirt|trousers|jumpsuit; neckline crew|scoop|v|boat|square; shoulders both|left|right|none; sleeve_left/sleeve_right none|cap|short|elbow|long; leg_shape straight|slim (full-length legs); waist_height mid|high and waist_finish elastic|band (skirt, trousers); darts none|waist (skirt, dress); bust_dart auto|none|side; gather 1-1.5 (dress, or skirt with band); cuffs none|band (needs sleeves); collar none|stand (crew neckline, both shoulders); closure none|zip_back|zip_front; numbers in metres or fractions: neck_depth, strap_width, chest_ease, waist_ease, hip_ease, leg_ease, torso_ease, length, inseam, flare, seat_rise; fabric/bottom_fabric (presets), color/bottom_color [r,g,b]. Ranges: garment.library composer. A property the type has not is refused with the reason; the result lists the composer's decisions.",
+    schema: z.object({
+      design: z.record(z.string(), z.any()), instance: z.string().optional(), name: z.string().optional(), fabric: z.string().optional(),
+      layer: z.number().int().min(0).max(8).optional(), replace_edits: z.boolean().optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      let c: any;
+      if (a.instance) {
+        c = { op: "garment_command", instance: a.instance, command: { op: "compose_garment", design: a.design, ...(a.replace_edits ? { replace_edits: true } : {}) } };
+      } else {
+        c = { op: "add_garment", style: "pattern", design: a.design };
+        for (const k of ["name", "fabric", "layer"] as const) if ((a as any)[k] !== undefined) c[k] = (a as any)[k];
+      }
+      const r = await designCmd(ctx, [c]);
+      return ok(String(r.summary), ctx, "command", { data: { instance: r.created?.instance ?? a.instance, decisions: r.created?.decisions, refit: r.refit, ...(await garmentSummary(ctx)) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.physics", risk: "edit", scopes: ["Wardrobe"],
+    description: "Outfit cloth-physics switches (clo3d, all off by default; every garment of the outfit is simulated with them, they act on pattern garments): selfCollision (folds do not pass through each other), surfaceContact (skin between cloth points), pressedSeams (seams bend like pressed cloth), contactFriction (friction in proportion to contact pressure), joinedSeams (a stitch meets the body as one point), movingFit (cloth and a closed waist slide when pulled), crossingGuard (garments and folds cannot pass through each other while they move), threadStretch (stretch measured along the threads). Each costs fit time; switch one on for a visible problem, then refit. Current values: garment.state status.simulation.",
+    schema: z.object({
+      parameter: z.enum(["selfCollision", "surfaceContact", "pressedSeams", "contactFriction", "joinedSeams", "movingFit", "crossingGuard", "threadStretch"]),
+      value: z.boolean()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await designCmd(ctx, [{ op: "set_outfit_simulation", parameter: a.parameter, value: a.value }]);
+      return ok(String(r.summary), ctx, "command", { data: { refit: r.refit } });
+    }),
+  }),
+  defineTool({
+    name: "garment.sew", risk: "edit", scopes: ["Wardrobe"],
+    description: "Sewing of an editable-pattern garment, by piece and edge NAMES (or ids from garment.view). action check: every seam with both lengths and a status (matched within 5 mm / eased up to 12 % / gathered / mismatch / too_long), the openings (hem, neckline, cuff, armhole, waist, band edges), other unsewn edges and suggested seams (same edge name on two pieces, or a dart's two legs, lengths within 6 %). action sew: sew a={piece,edge} to b={piece,edge} (gather=true when the longer edge should be gathered in). action unsew: remove seam (id from check). action sew_suggested: sew the check's suggestions (count = how many, default all). Each change is one undo step and refits when auto refit is on. Run check after editing a pattern and fix mismatches before a final fit.",
+    schema: z.object({
+      instance: z.string(),
+      action: z.enum(["check", "sew", "unsew", "sew_suggested"]).default("check"),
+      a: z.object({ piece: z.union([z.string(), z.number()]), edge: z.union([z.string(), z.number()]) }).optional(),
+      b: z.object({ piece: z.union([z.string(), z.number()]), edge: z.union([z.string(), z.number()]) }).optional(),
+      gather: z.boolean().optional(),
+      seam: z.number().optional(),
+      count: z.number().int().min(1).max(12).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const check = async () => designCmd(ctx, [{ op: "sewing_check", instance: a.instance }]);
+      const brief = (r: any) => ({
+        summary: r.summary,
+        seams: (r.seams ?? []).map((s: any) => ({ id: s.id, number: s.number, a: `${s.a.piece_name}/${s.a.edge_name}`, b: `${s.b.piece_name}/${s.b.edge_name}`,
+          cm: [+(s.length_a_m * 100).toFixed(1), +(s.length_b_m * 100).toFixed(1)], status: s.status, advice: s.advice })),
+        openings: (r.openings ?? []).map((e: any) => `${e.piece_name}/${e.edge_name}`),
+        unsewn: (r.unsewn ?? []).map((e: any) => ({ edge: `${e.piece_name}/${e.edge_name}`, cm: +(e.length_m * 100).toFixed(1) })),
+        suggestions: (r.suggestions ?? []).map((s: any) => ({ a: { piece: s.a.piece_name, edge: s.a.edge_name }, b: { piece: s.b.piece_name, edge: s.b.edge_name },
+          difference_mm: +s.difference_mm.toFixed(1), reason: s.reason })),
+        editable: r.editable, note: r.note
+      });
+      if (a.action === "check") {
+        const r = await check();
+        return ok(String(r.summary), ctx, "read", { data: brief(r) });
+      }
+      if (a.action === "unsew") {
+        if (a.seam === undefined) return fail("INVALID_ARGUMENTS", "unsew needs seam (id from action check)", ctx);
+        const r = await designCmd(ctx, [{ op: "garment_command", instance: a.instance, command: { op: "remove_seam", seam: a.seam } }]);
+        return ok(String(r.summary), ctx, "command", { data: { refit: r.refit, check: brief(await check()) } });
+      }
+      let cmds: any[];
+      if (a.action === "sew") {
+        if (!a.a || !a.b) return fail("INVALID_ARGUMENTS", "sew needs a={piece,edge} and b={piece,edge}", ctx);
+        cmds = [{ op: "sew_edges", instance: a.instance, a: a.a, b: a.b, ...(a.gather !== undefined ? { gather: a.gather } : {}) }];
+      } else {
+        const sug = ((await check()).suggestions ?? []).slice(0, a.count ?? 12);
+        if (!sug.length) return ok("nothing to sew: the check suggests no seams", ctx, "read", { data: brief(await check()) });
+        cmds = sug.map((s: any) => ({ op: "sew_edges", instance: a.instance, a: { piece: s.a.piece, edge: s.a.edge }, b: { piece: s.b.piece, edge: s.b.edge } }));
+      }
+      const r = await designCmd(ctx, cmds);
+      const after = await check();
+      return ok(`${Array.isArray(r.summary) ? r.summary.join("; ") : r.summary}. Now: ${after.summary}`, ctx, "command",
+        { data: { refit: r.refit, check: brief(after) } });
+    }),
+  }),
+  defineTool({
+    name: "garment.export_pattern", risk: "edit", scopes: ["Wardrobe"],
+    description: "Write a printable 1:1 sewing pattern (SVG in millimetres) of one garment (instance) or of every visible garment: cut and stitch lines with each edge's seam allowance, notches, seam numbers, grainlines, labels and a 100 mm calibration square; tiles=true also writes A4 tiles with overlap for home printing. Generator garments export their drafted pattern (approximate). Default path artifacts/patterns/<instance|outfit>.svg.",
+    schema: z.object({ instance: z.string().optional(), tiles: z.boolean().optional(), sheet_width_mm: z.number().min(300).max(5000).optional(), title: z.string().optional() }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const r = await ctx.studio.call("garment.export_pattern", { ...a });
+      return ok(`pattern written to ${r.file} (${(r.pieces ?? []).length} pieces${a.tiles ? `, ${(r.tiles ?? []).length} A4 tiles` : ""})`, ctx, "command",
+        { data: { file: r.file, width_mm: r.width_mm, height_mm: r.height_mm, pieces: r.pieces, tiles: (r.tiles ?? []).length, approximate: r.approximate }, artifacts: [r.file] });
     }),
   }),
   defineTool({

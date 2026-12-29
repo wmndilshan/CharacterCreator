@@ -1,3 +1,4 @@
+#include "GarmentSewing.hpp"
 #include "CharacterCreatorUI.hpp"
 #include "fbhair/Melanin.hpp"
 #include "WearablesEngine.hpp"
@@ -2231,6 +2232,7 @@ namespace anim18 { static bool addFromLibrary(CharacterCreatorContext& ctx, Char
 #include "navigation_ui.inl"
 #include "garment_ui.inl"
 #include "pattern_ui.inl"
+#include "wardrobe_gallery.inl"
 #include "studio_ui.inl"
 #include "animation_ui.inl"
 #include "assistant_ui.inl"
@@ -3927,6 +3929,7 @@ static void drawStudioModals(CharacterCreatorContext& ctx, CharacterCreatorActio
 
     drawPhotoWorkspace(ctx, act, ui);   // multi-view photo alignment / segmentation
     drawPatternWindow(ctx, computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui)); // CLO-style 2D Pattern Window
+    wardrobe::drawDropTarget(ctx, computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui));   // drag a Wardrobe card onto the character
 
     // --- Floating Refine Face Window (Headshot 2/3 Style 68-Point Landmark Refiner) ---
     if (ui.showRefineFace) {

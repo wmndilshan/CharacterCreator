@@ -163,8 +163,17 @@ public:
         return p;
     }
 
+    // Both: arms lowered and legs apart, for one garment with set-in sleeves and legs (a jumpsuit).
+    static SkeletonPose aPoseTrouserFit() {
+        SkeletonPose p = trouserFitPose();
+        const SkeletonPose arms = aPose();
+        p.local[kLeftShoulder] = arms.local[kLeftShoulder];
+        p.local[kRightShoulder] = arms.local[kRightShoulder];
+        return p;
+    }
+
     // Built-in clips in MotionController::Clip order (index 4 is the static A-pose fitting pose, index 5 the trouser
-    // fitting pose).
+    // fitting pose, index 6 both).
     static std::vector<NamedClip> buildDefault(const std::array<Vec3, kSmplJointCount>& restJoints) {
         constexpr float fps = 30.0f;
         constexpr float walkPeriod = 1.1f, squatDuration = 3.0f, armsDuration = 3.0f, idleDuration = 8.0f;
@@ -175,6 +184,7 @@ public:
         clips.push_back({"Arms Up", bake(restJoints, armsDuration, fps, [](float t) { return armsUpPose(t, armsDuration); }, true), true});
         clips.push_back({"A-Pose (fit)", bake(restJoints, 1.0f, 2.0f, [](float) { return aPose(); }, false), true});
         clips.push_back({"Legs apart (trouser fit)", bake(restJoints, 1.0f, 2.0f, [](float) { return trouserFitPose(); }, false), true});
+        clips.push_back({"Arms lowered, legs apart (fit)", bake(restJoints, 1.0f, 2.0f, [](float) { return aPoseTrouserFit(); }, false), true});
         return clips;
     }
 };

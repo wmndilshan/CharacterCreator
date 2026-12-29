@@ -13,6 +13,7 @@
 //
 // The existing GarmentMeshBuilder (boundary-only ear clipping, rigid panel offsets) is unchanged; this builder is the
 // path used for simulation because boundary-only triangles are slivers that cannot drape.
+#include "ConstrainedTriangulation.h"
 #include "Garment.h"
 #include <algorithm>
 #include <array>
@@ -67,8 +68,13 @@ struct SewnGarment {
     std::map<std::pair<size_t, uint64_t>, std::vector<uint32_t>> edgeVertices;
     std::map<std::pair<size_t, uint64_t>, std::string> edgeNames;
     size_t missingBoundarySegments = 0;
+    std::vector<size_t> panelMissing;     // missing boundary segments per panel
+    size_t recoveredPanels = 0;           // panels meshed with the outline as constraints (build's recoverOutline)
     size_t seamsBuilt = 0;
     std::vector<std::string> warnings;
+    // Edges of the outline that a gathered seam draws up, with the length they are drawn up to (empty: no gathered seam).
+    struct GatheredEdge { uint32_t a = 0, b = 0; float length = 0.0f; };
+    std::vector<GatheredEdge> gathered;
     // Optional: vertices whose placed position is already a fitted state (e.g. the blouse inside a saree outfit);
     // GarmentSimulation does not march them out of the body at setup. Empty = none (default).
     std::vector<uint8_t> settled;
@@ -177,7 +183,9 @@ inline std::vector<std::array<int, 3>> delaunay(std::vector<Vec2> P) {
 class SewnGarmentBuilder {
 public:
     // arrangements[i] places garment.panels[i]. spacing is the target edge length in metres.
-    static SewnGarment build(const Garment& garment, const std::vector<PanelArrangement>& arrangements, float spacing) {
+    // recoverOutline (off by default): a panel whose outline the Delaunay mesh does not reproduce is meshed again with the
+    // outline as constraints (ConstrainedTriangulation.h). Panels that mesh completely are the same with and without it.
+    static SewnGarment build(const Garment& garment, const std::vector<PanelArrangement>& arrangements, float spacing, bool recoverOutline = false) {
         SewnGarment out;
         out.name = garment.name;
         if (arrangements.size() != garment.panels.size() || !(spacing > 0.0f)) {
@@ -197,15 +205,22 @@ public:
         for (size_t p = 0; p < garment.panels.size(); ++p)
             for (const auto& e : garment.panels[p].semanticEdges)
                 segments[{p, e.id.value}] = std::max(1, static_cast<int>(std::ceil(e.getLength() / (0.85f * spacing))));
-        for (const auto& s : garment.seams) {
-            const int pa = panelIndex(s.panelA), pb = panelIndex(s.panelB);
-            if (pa < 0 || pb < 0 || !findEdge(pa, s.edgeA.value) || !findEdge(pb, s.edgeB.value)) continue;
-            const int n = std::max(segments[{(size_t)pa, s.edgeA.value}], segments[{(size_t)pb, s.edgeB.value}]);
-            segments[{(size_t)pa, s.edgeA.value}] = n;
-            segments[{(size_t)pb, s.edgeB.value}] = n;
+        // Repeated until nothing changes: an edge may be sewn into more than one seam (several plies on one seam line),
+        // and then all the edges connected through it need the same count. One round settles edges that are sewn once.
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& s : garment.seams) {
+                const int pa = panelIndex(s.panelA), pb = panelIndex(s.panelB);
+                if (pa < 0 || pb < 0 || !findEdge(pa, s.edgeA.value) || !findEdge(pb, s.edgeB.value)) continue;
+                int& na = segments[{(size_t)pa, s.edgeA.value}];
+                int& nb = segments[{(size_t)pb, s.edgeB.value}];
+                if (na == nb) continue;
+                na = nb = std::max(na, nb);
+                changed = true;
+            }
         }
 
-        for (size_t p = 0; p < garment.panels.size(); ++p) meshPanel(garment.panels[p], p, arrangements[p], segments, spacing, out);
+        for (size_t p = 0; p < garment.panels.size(); ++p) meshPanel(garment.panels[p], p, arrangements[p], segments, spacing, recoverOutline, out);
 
         uint32_t seamIndex = 0;
         std::set<std::pair<uint32_t, uint32_t>> seen;
@@ -262,7 +277,7 @@ private:
     }
 
     static void meshPanel(const Panel& panel, size_t panelIndex, const PanelArrangement& arrangement,
-                          const std::map<std::pair<size_t, uint64_t>, int>& segments, float spacing, SewnGarment& out) {
+                          const std::map<std::pair<size_t, uint64_t>, int>& segments, float spacing, bool recoverOutline, SewnGarment& out) {
         std::vector<Vec2> points;                    // boundary first, then interior
         std::vector<Vec2> outline;
         std::vector<std::pair<int, int>> boundarySegments;
@@ -308,10 +323,27 @@ private:
             const Vec2 c = (points[t[0]] + points[t[1]] + points[t[2]]) / 3.0f;
             if (sewn_detail::pointInPolygon(c, outline)) kept.push_back(t);
         }
-        std::set<std::pair<int, int>> present;
-        for (auto& t : kept) for (int k = 0; k < 3; ++k) present.insert({std::min(t[k], t[(k + 1) % 3]), std::max(t[k], t[(k + 1) % 3])});
-        for (auto& s : boundarySegments)
-            if (!present.count({std::min(s.first, s.second), std::max(s.first, s.second)})) out.missingBoundarySegments++;
+        auto missingSegments = [&]() {
+            std::set<std::pair<int, int>> present;
+            for (auto& t : kept) for (int k = 0; k < 3; ++k) present.insert({std::min(t[k], t[(k + 1) % 3]), std::max(t[k], t[(k + 1) % 3])});
+            size_t n = 0;
+            for (auto& s : boundarySegments)
+                if (!present.count({std::min(s.first, s.second), std::max(s.first, s.second)})) ++n;
+            return n;
+        };
+        size_t missing = missingSegments();
+        if (missing > 0 && recoverOutline) {
+            std::vector<int> ring;
+            for (const auto& s : boundarySegments) ring.push_back(s.first);
+            cdt::Triangulation constrained;
+            if (constrained.build(points, ring)) {
+                kept = constrained.triangles();
+                missing = missingSegments();
+                ++out.recoveredPanels;
+            }
+        }
+        out.missingBoundarySegments += missing;
+        out.panelMissing.push_back(missing);
 
         const uint32_t base = static_cast<uint32_t>(out.flatMesh.vertices.size());
         for (const Vec2& q : points) {

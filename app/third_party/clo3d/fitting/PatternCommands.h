@@ -15,8 +15,9 @@
 // Errors block the commit. Warnings (e.g. an open edge, a 5-25% seam length difference) are reported, not blocking.
 // Undo is by document snapshot (the desktop session and the Python DocumentStore keep them), so every command is
 // undoable without per-command inverse code.
-#include "GarmentDocument.h"
+#include "GarmentComposer.h"
 #include "GarmentConversion.h"
+#include "GarmentDocument.h"
 #include <cmath>
 #include <set>
 #include <string>
@@ -38,13 +39,15 @@ inline const std::vector<std::string>& designCommandOps() {
         "add_piece", "delete_piece", "rename_piece", "duplicate_piece", "mirror_piece", "translate_piece", "rotate_piece",
         "move_vertex", "insert_vertex", "remove_vertex", "set_edge_curve", "rename_edge",
         // construction details
-        "set_seam_allowance", "add_notch", "remove_notch", "add_internal_line", "remove_internal_line", "set_grainline", "set_band_edge",
+        "set_seam_allowance", "add_notch", "remove_notch", "add_internal_line", "remove_internal_line", "set_grainline", "set_band_edge", "set_edge_facing", "set_piece_layers",
         // sewing
         "add_seam", "remove_seam",
         // arrangement / fitting
         "set_placement", "set_fit_pose",
+        // drafting from a design description and the avatar's measurements (GarmentComposer.h)
+        "compose_garment",
         // fabric library and assignment
-        "create_fabric", "update_fabric_visual", "update_fabric_physical", "rename_fabric", "delete_fabric", "assign_fabric",
+        "create_fabric", "update_fabric_visual", "update_fabric_physical", "set_fabric_measurement", "rename_fabric", "delete_fabric", "assign_fabric",
         // scene / presentation
         "set_scene",
         // outfits (garmentKind "outfit", schema v4)
@@ -155,6 +158,65 @@ inline void reverseOrientation(pat::Piece& p) {
     p.edges = e;
 }
 
+// Drafts `design` (GarmentComposer.h) into `target`, with its fabrics in `library`'s library. Keys given in `design` are
+// laid over the design the pattern was drafted from, so an adjustment only names what changes.
+inline compose::Draft composeInto(GarmentDocument& library, pat::PatternData& target, const nlohmann::json& design, const DesignContext* ctx) {
+    if (!ctx || !ctx->landmarks) throw Fail{"BODY_REQUIRED", "a garment is drafted from the avatar's measurements; no body context was given"};
+    if (!design.is_object()) throw Fail{"INVALID_TYPE", "'design' must be an object"};
+    nlohmann::json merged = design;
+    if (target.design.is_object() && (!design.contains("type") || design["type"] == target.design.value("type", std::string()))) {
+        merged = target.design;
+        for (const auto& [k, v] : design.items()) merged[k] = v;
+    }
+    merged.erase("edited");
+    compose::Design d;
+    std::string err;
+    if (!compose::parse(merged, d, err)) throw Fail{"INVALID_DESIGN", err};
+    compose::Draft draft = compose::draft(d, *ctx->landmarks, target.nextId);
+    if (!draft.ok) throw Fail{"INVALID_DESIGN", draft.error};
+    draft.pattern.design = merged;
+    // Fabrics the design asks for become library entries of their own (kept when the design is drafted again).
+    auto entry = [&](const std::string& preset, bool hasColor, const Vec3& color, const char* name, bool bottom) -> std::string {
+        std::string id;
+        for (const pat::Piece& p : target.pieces) {
+            const bool low = p.name.find("Leg") != std::string::npos || p.name.rfind("Skirt", 0) == 0;
+            if (p.fabricId.rfind("design_", 0) == 0 && (low == bottom || d.type == "skirt" || d.type == "trousers")) id = p.fabricId;
+        }
+        if (id == "" ) { int k = 1; do { id = "design_" + std::to_string(k++); } while (std::any_of(library.fabrics.begin(), library.fabrics.end(), [&](const FabricEntry& f) { return f.id == id; })); }
+        auto it = std::find_if(library.fabrics.begin(), library.fabrics.end(), [&](const FabricEntry& f) { return f.id == id; });
+        if (it == library.fabrics.end()) {
+            FabricEntry f = library.fabrics.empty() ? FabricEntry{} : library.fabrics.front();
+            f.id = id;
+            f.name = name;
+            f.visual = FabricVisual{};
+            library.fabrics.push_back(f);
+            it = library.fabrics.end() - 1;
+        }
+        if (!preset.empty() || it->visual.color == FabricVisual{}.color) {
+            if (!preset.empty()) it->physical.presetId = preset;
+            FabricPresetId pid{};
+            parseFabricPresetId(it->physical.presetId, pid);
+            const FabricPreset& p = FabricPresets::get(pid);
+            it->visual.color = p.baseColor;
+            it->visual.roughness = p.roughness;
+            it->visual.sheen = p.sheen;
+        }
+        if (hasColor) it->visual.color = color;
+        return id;
+    };
+    if (!d.fabric.empty() || d.hasColor) {
+        const std::string id = entry(d.fabric, d.hasColor, d.color, "Garment fabric", false);
+        for (auto& p : draft.pattern.pieces) p.fabricId = id;
+    }
+    if (!d.bottomFabric.empty() || d.hasBottomColor) {
+        const std::string id = entry(d.bottomFabric.empty() ? d.fabric : d.bottomFabric, d.hasBottomColor || d.hasColor, d.hasBottomColor ? d.bottomColor : d.color, "Lower fabric", true);
+        for (auto& p : draft.pattern.pieces)
+            if (std::find(draft.bottomPieces.begin(), draft.bottomPieces.end(), p.id) != draft.bottomPieces.end()) p.fabricId = id;
+    }
+    target = draft.pattern;
+    return draft;
+}
+
 } // namespace cmd_detail
 
 inline nlohmann::json issuesToJson(const std::vector<pat::Issue>& is) {
@@ -208,7 +270,9 @@ inline nlohmann::json patternView(const GarmentDocument& d) {
         const int ea = pa ? pat::edgeIndex(*pa, s.a.edge) : -1, eb = pb ? pat::edgeIndex(*pb, s.b.edge) : -1;
         seams.push_back({{"id", s.id}, {"a", {{"piece", s.a.piece}, {"edge", s.a.edge}}}, {"b", {{"piece", s.b.piece}, {"edge", s.b.edge}}},
                          {"length_a_m", ea >= 0 ? pat::edgeLength(*pa, ea) : 0.0f}, {"length_b_m", eb >= 0 ? pat::edgeLength(*pb, eb) : 0.0f},
-                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"}});
+                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"},
+                         // CharacterCreator: the seam's kind, so editors and agents can tell an eased or gathered seam from a mismatch
+                         {"gather", s.gather}, {"ply", s.ply}, {"closure", s.closure}});
     }
     const nlohmann::json full = toJson(d);
     return {{"garmentKind", d.garmentKind}, {"editable", d.garmentKind == "pattern"}, {"pieces", pieces}, {"seams", seams},
@@ -233,7 +297,7 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
         const std::string op = strArg(c, "op");
         if (std::find(designCommandOps().begin(), designCommandOps().end(), op) == designCommandOps().end())
             throw Fail{"UNKNOWN_COMMAND", "unknown design command '" + op + "'"};
-        const bool sceneOrFabric = op == "set_scene" || op == "create_fabric" || op == "update_fabric_visual" || op == "update_fabric_physical" ||
+        const bool sceneOrFabric = op == "set_scene" || op == "create_fabric" || op == "update_fabric_visual" || op == "update_fabric_physical" || op == "set_fabric_measurement" ||
                                    op == "rename_fabric" || op == "delete_fabric";
         if (isOutfitOp(op)) {
             if (next.garmentKind != "outfit") throw Fail{"NOT_AN_OUTFIT", "'" + op + "' applies to outfit documents (garmentKind 'outfit')"};
@@ -446,6 +510,17 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             const int k = edge(p, c);
             p.edges[k].band = boolArg(c, "band");
             r.summary = std::string(p.edges[k].band ? "Marked" : "Unmarked") + " edge '" + p.edges[k].name + "' of '" + p.name + "' as a body band";
+        } else if (op == "set_edge_facing") {
+            pat::Piece& p = piece(d, c);
+            const int k = edge(p, c);
+            p.edges[k].faced = boolArg(c, "faced");
+            r.summary = "edge '" + p.edges[k].name + "' of '" + p.name + "' " + (p.edges[k].faced ? "has a facing" : "has no facing");
+        } else if (op == "set_piece_layers") {
+            pat::Piece& p = piece(d, c);
+            const float n = numArg(c, "layers");
+            if (n != std::floor(n) || n < 1.0f || n > 4.0f) throw Fail{"OUT_OF_RANGE", "'layers' must be 1, 2, 3 or 4"};
+            p.layers = static_cast<int>(n);
+            r.summary = "'" + p.name + "' is made of " + std::to_string(p.layers) + (p.layers == 1 ? " layer" : " layers") + " of cloth";
         } else if (op == "add_seam") {
             const auto& a = arg(c, "a");
             const auto& b = arg(c, "b");
@@ -453,7 +528,7 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             const int ea = edge(pa, a, "edge");
             pat::Piece& pb = piece(d, b, "piece");
             const int eb = edge(pb, b, "edge");
-            pat::SeamData s{d.allocId(), {pa.id, pa.edges[ea].id}, {pb.id, pb.edges[eb].id}};
+            pat::SeamData s{d.allocId(), {pa.id, pa.edges[ea].id}, {pb.id, pb.edges[eb].id}, c.contains("ply") && boolArg(c, "ply"), c.contains("gather") && boolArg(c, "gather"), c.contains("closure") ? strArg(c, "closure") : std::string()};
             r.created = {{"seam", s.id}};
             r.summary = "Sewed '" + pa.name + "/" + pa.edges[ea].name + "' to '" + pb.name + "/" + pb.edges[eb].name + "'";
             d.seams.push_back(s);
@@ -467,18 +542,29 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             pat::Piece& p = piece(d, c);
             pat::Placement& pl = p.placement;
             if (c.contains("mode")) pl.mode = strArg(c, "mode");
-            for (const char* k : {"radius", "flare", "angleDeg", "centerX", "centerZ", "yOffset", "zCenter", "curvature", "curveLimitX"})
+            for (const char* k : {"radius", "flare", "angleDeg", "centerX", "centerZ", "yOffset", "zCenter", "curvature", "curveLimitX", "capHeight", "rise", "legShare", "clearance"})
                 if (c.contains(k)) {
                     const float v = numArg(c, k);
                     std::string key = k;
                     if (key == "radius") pl.radius = v; else if (key == "flare") pl.flare = v; else if (key == "angleDeg") pl.angleDeg = v;
                     else if (key == "centerX") pl.centerX = v; else if (key == "centerZ") pl.centerZ = v; else if (key == "yOffset") pl.yOffset = v;
-                    else if (key == "zCenter") pl.zCenter = v; else if (key == "curvature") pl.curvature = v; else pl.curveLimitX = v;
+                    else if (key == "zCenter") pl.zCenter = v; else if (key == "curvature") pl.curvature = v; else if (key == "curveLimitX") pl.curveLimitX = v;
+                    else if (key == "capHeight") pl.capHeight = v; else if (key == "rise") pl.rise = v; else if (key == "legShare") pl.legShare = v; else pl.clearance = v;
                 }
             if (c.contains("autoCenter")) pl.autoCenter = boolArg(c, "autoCenter");
             if (c.contains("back")) pl.back = boolArg(c, "back");
+            if (c.contains("side")) pl.side = numArg(c, "side") < 0.0f ? -1 : 1;
             if (c.contains("yReference")) pl.yReference = strArg(c, "yReference");
             r.summary = "Changed the placement of '" + p.name + "' (" + pl.mode + ")";
+        } else if (op == "compose_garment") {
+            // Drafting again replaces every piece: work done by hand is only given up when that is asked for.
+            const bool byHand = !d.pieces.empty() && (!d.design.is_object() || d.design.value("edited", false));
+            if (byHand && !(c.contains("replace_edits") && boolArg(c, "replace_edits")))
+                throw Fail{"HAND_EDITS", "the pattern has pieces drawn or changed by hand; drafting the design again would replace them (replace_edits: true does)"};
+            const compose::Draft draft = composeInto(next, d, arg(c, "design"), ctx);
+            r.created = {{"pieces", nlohmann::json::array()}, {"decisions", draft.decisions}, {"design", d.design}};
+            for (const auto& p : d.pieces) r.created["pieces"].push_back({{"id", p.id}, {"name", p.name}});
+            r.summary = "Drafted a " + d.design.value("type", std::string()) + " from its design (" + std::to_string(d.pieces.size()) + " pieces, " + std::to_string(d.seams.size()) + " seams)";
         } else if (op == "set_fit_pose") {
             d.fitPose = strArg(c, "pose");
             r.summary = "Fit pose set to " + d.fitPose;
@@ -520,7 +606,43 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             f.physical.provenanceStatus = MaterialProvenanceStatus::Estimated;
             f.physical.provenanceNote = "Estimated simulation preset - NOT laboratory calibrated";
             f.physical.verifiedDatasetPath.clear();
+            f.physical.measurement = nullptr;
             r.summary = "Fabric '" + f.name + "' now simulates as ESTIMATED preset " + preset;
+        } else if (op == "set_fabric_measurement") {
+            // A laboratory record for a fabric (null: back to the preset alone). What the record does not have stays the
+            // preset's estimate; its origin is kept and never raised to "verified" here.
+            FabricEntry& f = fabric(next, strArg(c, "fabric"));
+            nlohmann::json given = arg(c, "record");
+            if (given.is_string()) {   // the id of a record of the library
+                std::string error;
+                given = measured::libraryRecord(given.get<std::string>(), error);
+                if (!error.empty()) throw Fail{"INVALID_MEASUREMENT", error};
+            }
+            if (given.is_null()) {
+                f.physical.measurement = nullptr;
+                f.physical.provenanceStatus = MaterialProvenanceStatus::Estimated;
+                f.physical.provenanceNote = "Estimated simulation preset - NOT laboratory calibrated";
+                r.summary = "Fabric '" + f.name + "' simulates as ESTIMATED preset " + f.physical.presetId + " again";
+            } else {
+                FabricSpecimenRecord record;
+                clo3d::ValidationResult issues;
+                if (!given.is_object() || !FabricMeasurementParser::parseJSON(given.dump(), record, issues))
+                    throw Fail{"INVALID_MEASUREMENT", issues.issues.empty() ? "'record' must be a fabric measurement record" : issues.issues.front().message};
+                const bool real = record.isRealPhysicalMeasurement(), published = record.provenance.dataOrigin == "PUBLISHED_LITERATURE_SUMMARY";
+                f.physical.measurement = FabricMeasurementParser::serializeToJSON(record);
+                f.physical.provenanceStatus = real || published ? MaterialProvenanceStatus::MeasuredUnverified : MaterialProvenanceStatus::Synthetic;
+                f.physical.verifiedDatasetPath.clear();
+                f.physical.provenanceNote = "Record " + record.specimenId + ", " + (record.provenance.laboratoryOrSource.empty() ? std::string("source not given") : record.provenance.laboratoryOrSource) +
+                                            (record.provenance.auditReason.empty() ? std::string() : ": " + record.provenance.auditReason);
+                FabricPresetId pid{};
+                parseFabricPresetId(f.physical.presetId, pid);
+                const measured::Fabric m = measured::resolve(record, FabricPresets::get(pid));
+                size_t known = 0;
+                for (const auto& p : m.properties) known += p.source != "estimated";
+                r.created = {{"fabric", f.id}, {"properties", measured::propertiesJson(m)}, {"warnings", m.warnings}, {"provenanceStatus", provenanceToString(f.physical.provenanceStatus)}};
+                r.summary = "Fabric '" + f.name + "' uses record " + record.specimenId + ": " + std::to_string(known) + " of " + std::to_string(m.properties.size()) + " values from it, the rest estimated (" +
+                            provenanceToString(f.physical.provenanceStatus) + ")";
+            }
         } else if (op == "rename_fabric") {
             FabricEntry& f = fabric(next, strArg(c, "fabric"));
             const std::string name = strArg(c, "name");
@@ -554,6 +676,7 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             if (c.contains("showAvatar")) s.showAvatar = boolArg(c, "showAvatar");
             r.summary = "Updated the scene (camera " + s.camera + ")";
         }
+        if (d.design.is_object() && !sceneOrFabric && op != "compose_garment" && op != "assign_fabric" && next.garmentKind == "pattern") d.design["edited"] = true;
     } catch (const Fail& f) {
         r.ok = false;
         r.errorCode = f.code;
@@ -600,7 +723,7 @@ inline std::string allocInstanceId(GarmentDocument& d) { return "g" + std::to_st
 
 // Style parameters of a garment (the shared simulation / resolution parameters are the outfit's, not a garment's).
 inline bool isStyleParameter(const GarmentDocument& g, const std::string& name) {
-    if (name == "meshSpacingM" || name == "collisionOffsetM") return false;
+    if (name == "meshSpacingM" || name == "collisionOffsetM" || name == "surfaceContact" || name == "selfCollision" || name == "pressedSeams" || name == "contactFriction" || name == "joinedSeams" || name == "movingFit" || name == "crossingGuard" || name == "threadStretch") return false;
     for (const auto& p : listParameters(g)) if (p.name == name) return true;
     return false;
 }
@@ -616,7 +739,12 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
         inst.garment = createDefault(style, c.contains("name") ? strArg(c, "name") : "", actor, source);
         inst.origin = "style:" + style;
         if (style == "pattern") {
-            if (c.contains("pattern")) {
+            if (c.contains("design")) {
+                const compose::Draft draft = composeInto(next, inst.garment.pattern, c.at("design"), ctx);
+                r.created["decisions"] = draft.decisions;
+                if (!c.contains("name")) inst.garment.name = "Designed " + inst.garment.pattern.design.value("type", std::string());
+                inst.origin = "design";
+            } else if (c.contains("pattern")) {
                 std::string perr;
                 if (!pat::fromJson(c.at("pattern"), inst.garment.pattern, perr)) throw Fail{"INVALID_PATTERN", perr};
                 inst.origin = "pattern_data";
@@ -631,8 +759,8 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
                 }
                 inst.origin = "template:" + tmpl;
             }
-        } else if (c.contains("template") || c.contains("pattern")) {
-            throw Fail{"INVALID_ARGUMENTS", "'template' and 'pattern' apply to style 'pattern' only"};
+        } else if (c.contains("template") || c.contains("pattern") || c.contains("design")) {
+            throw Fail{"INVALID_ARGUMENTS", "'template', 'pattern' and 'design' apply to style 'pattern' only"};
         }
         if (c.contains("parameters")) {
             const auto& ps = c.at("parameters");
@@ -650,7 +778,7 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
         inst.garment.fabrics.clear();
         inst.garment.revisionHistory.clear();
         inst.instanceId = allocInstanceId(next);
-        r.created = {{"instance", inst.instanceId}};
+        r.created["instance"] = inst.instanceId;
         r.summary = "Added garment " + inst.instanceId + " '" + inst.garment.name + "' (" + style + ", layer " + std::to_string(inst.layer) + ")";
         next.instances.push_back(std::move(inst));
     } else if (op == "remove_garment") {
@@ -735,7 +863,7 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
         const auto& inner = arg(c, "command");
         if (!inner.is_object() || !inner.contains("op") || !inner["op"].is_string()) throw Fail{"INVALID_COMMAND", "'command' must be a design command object"};
         const std::string iop = inner["op"].get<std::string>();
-        if (isOutfitOp(iop) || iop == "set_scene" || iop == "create_fabric" || iop == "update_fabric_visual" || iop == "update_fabric_physical" ||
+        if (isOutfitOp(iop) || iop == "set_scene" || iop == "create_fabric" || iop == "update_fabric_visual" || iop == "update_fabric_physical" || op == "set_fabric_measurement" ||
             iop == "rename_fabric" || iop == "delete_fabric")
             throw Fail{"INVALID_COMMAND", "'" + iop + "' is an outfit-level command; send it directly, not inside garment_command"};
         if (i.garment.garmentKind != "pattern")
@@ -746,6 +874,7 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
         const CommandResult ir = applyDesignCommand(component, inner, false, actor, source, ctx);
         if (!ir.ok) throw Fail{ir.errorCode, "garment " + i.instanceId + ": " + ir.errorMessage};
         i.garment.pattern = component.pattern;
+        if (iop == "compose_garment") next.fabrics = component.fabrics;   // the design's own fabrics join the outfit's library
         r.created = ir.created;
         r.summary = i.instanceId + ": " + ir.summary;
     } else if (op == "convert_garment_to_pattern") {
@@ -809,7 +938,7 @@ inline nlohmann::json outfitView(const GarmentDocument& d) {
         const GarmentDocument comp = componentDocument(d, i);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(i.garment)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"value", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(i.garment.garmentKind);
@@ -846,7 +975,7 @@ inline nlohmann::json garmentLibrary() {
         const GarmentDocument g = createDefault(k);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(g)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"default", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(k);

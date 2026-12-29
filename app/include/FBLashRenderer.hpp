@@ -3,6 +3,7 @@
 // lower ones from the edge of the lower lid, found where the eyeball stops being the front-most surface. Every hair starts
 // away from the centre of its eye, so lashes turn down by themselves when the lid closes.
 #include "FBBrowRenderer.hpp"
+#include <array>   // std::array (not pulled in transitively by MinGW libstdc++)
 
 namespace fb {
 

@@ -1,6 +1,7 @@
 // in-app clo3d garment engine (see GarmentEngine.hpp).
 #include "GarmentEngine.hpp"
 #include "BodySystem.hpp"
+#include "PatternSvg.hpp"
 
 #include "avatar/ProceduralClips.h"
 #include "avatar/SmplAsset.h"
@@ -9,6 +10,7 @@
 #include "fitting/GarmentDetails.h"
 #include "fitting/OutfitBuilder.h"
 #include "fitting/PatternCommands.h"
+#include "GarmentSewing.hpp"
 #include "fitting/SareeOutfit.h"
 #include "fitting/SchoolUniformGarments.h"
 
@@ -18,6 +20,8 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <unordered_map>
 #ifdef _OPENMP
 #include <omp.h>
@@ -230,7 +234,8 @@ struct BinR {
     }
 };
 constexpr uint32_t kFitCacheMagic = 0x43464746;   // 'FGFC'
-constexpr uint32_t kFitCacheVersion = 8;      // raise it when a garment is cut or fitted differently: the key holds only its parameters
+constexpr uint32_t kFitCacheVersion = 9;      // raise it when a garment is cut or fitted differently: the key holds only its parameters
+                                              // (9: clo3d e251ab8 meshes, sews and fits differently from 8dc35d5)
 
 std::string cacheKey(const std::string& buildKey, const float* betas, const float* regionMm, const std::string& quality) {
     std::string k = buildKey + "|" + quality + "|";
@@ -406,6 +411,27 @@ void GarmentEngine::resetDocument() {
     ++version_;
 }
 
+// The outfit-level cloth-physics switches clo3d lists for pattern and outfit documents (all off by default).
+static const char* const kOutfitSimulationOptions[] = {"selfCollision", "surfaceContact", "pressedSeams", "contactFriction",
+                                                       "joinedSeams", "movingFit", "crossingGuard", "threadStretch"};
+static bool isOutfitSimulationOption(const std::string& p) {
+    for (const char* o : kOutfitSimulationOptions) if (p == o) return true;
+    return false;
+}
+static std::string outfitSimulationOptionList() {
+    std::string s;
+    for (const char* o : kOutfitSimulationOptions) { if (!s.empty()) s += ", "; s += o; }
+    return s;
+}
+
+json GarmentEngine::simulationOptions() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    json out = json::array();
+    for (const auto& p : doc::listParameters(d_->doc))
+        if (isOutfitSimulationOption(p.name)) out.push_back({{"name", p.name}, {"label", p.label}, {"value", p.currentValue}});
+    return out;
+}
+
 uint64_t GarmentEngine::revision() const { std::lock_guard<std::mutex> lk(mu_); return d_->doc.revision; }
 bool GarmentEngine::canUndo() const { std::lock_guard<std::mutex> lk(mu_); return !d_->undo.empty(); }
 bool GarmentEngine::canRedo() const { std::lock_guard<std::mutex> lk(mu_); return !d_->redo.empty(); }
@@ -428,13 +454,45 @@ json GarmentEngine::command(const json& cmd, bool dryRun) {
 
 json GarmentEngine::commands(const json& list) {
     if (!list.is_array() || list.empty()) return {{"ok", false}, {"error_code", "INVALID_ARGUMENTS"}, {"error", "commands must be a non-empty array"}};
+    // CharacterCreator: sewing by name. "sewing_check" is read-only (one command alone); "sew_edges" names its two
+    // edges by id or by name and becomes the clo3d add_seam on that garment.
+    if (list.size() == 1 && list[0].is_object() && list[0].value("op", std::string()) == "sewing_check")
+        return sewingCheck(list[0].value("instance", std::string()));
+    bool rewrite = false;
+    for (const auto& c : list) rewrite |= c.is_object() && c.value("op", std::string()) == "sew_edges";
+    if (rewrite) {
+        json out = json::array();
+        for (size_t i = 0; i < list.size(); ++i) {
+            const json& c = list[i];
+            if (!c.is_object() || c.value("op", std::string()) != "sew_edges") { out.push_back(c); continue; }
+            auto bad = [&](const std::string& code, const std::string& msg) {
+                return json{{"ok", false}, {"failed_index", i}, {"error_code", code}, {"error", msg}, {"issues", json::array()}, {"applied", 0}};
+            };
+            const std::string inst = c.value("instance", std::string());
+            const json v = garmentView(inst);
+            if (!v.value("ok", false)) return bad("UNKNOWN_INSTANCE", "no garment '" + inst + "'");
+            if (v.value("control", std::string()) != "editable_pattern" || !v.contains("pattern"))
+                return bad("NOT_EDITABLE", "'" + inst + "' is not an editable pattern: convert it first (convert_garment_to_pattern)");
+            uint64_t pa = 0, ea = 0, pb = 0, eb = 0;
+            std::string err;
+            if (!sewing::resolveEdge(v["pattern"], c.value("a", json()), pa, ea, err)) return bad("UNKNOWN_EDGE", "a: " + err);
+            if (!sewing::resolveEdge(v["pattern"], c.value("b", json()), pb, eb, err)) return bad("UNKNOWN_EDGE", "b: " + err);
+            if (pa == pb && ea == eb) return bad("INVALID_ARGUMENTS", "an edge cannot be sewn to itself");
+            json add = {{"op", "add_seam"}, {"a", {{"piece", pa}, {"edge", ea}}}, {"b", {{"piece", pb}, {"edge", eb}}}};
+            if (c.contains("gather")) add["gather"] = c.value("gather", false);
+            out.push_back({{"op", "garment_command"}, {"instance", inst}, {"command", add}});
+        }
+        return commands(out);
+    }
     // Commands that size geometry on the avatar need the body context (templates, conversion): build it on demand.
     bool needsBody = false;
     for (const auto& c : list)
         if (c.is_object()) {
             const std::string op = c.value("op", std::string());
-            needsBody |= op == "convert_garment_to_pattern" || c.contains("template") ||
-                         (op == "garment_command" && c.contains("command") && c["command"].is_object() && c["command"].contains("template"));
+            const bool inner = op == "garment_command" && c.contains("command") && c["command"].is_object();
+            // templates, conversion and the garment composer (add_garment design, compose_garment) size from the body
+            needsBody |= op == "convert_garment_to_pattern" || c.contains("template") || c.contains("design") ||
+                         (inner && (c["command"].contains("template") || c["command"].value("op", std::string()) == "compose_garment"));
         }
     std::string berr;
     float b[10];
@@ -466,6 +524,24 @@ json GarmentEngine::commands(const json& list) {
             c["layer"] = (st == "briefs" || st == "boxer_briefs") ? 0
                        : (st == "blouse" || st == "setin_tee" || st == "fitted_tee" ||
                           st == "school_uniform" || st == "saree_blouse" || st == "saree_nivi" || st == "saree_kandyan") ? 2 : 1;
+        }
+        // CharacterCreator: the outfit's own cloth-physics switches (clo3d phases 13-21). In an outfit every garment is
+        // simulated with the outfit's simulation settings (componentDocument), so they are set on the outfit, not on a
+        // garment; clo3d applies them to pattern garments (designed or drafted), generator garments keep their settings.
+        if (c.is_object() && c.value("op", std::string()) == "set_outfit_simulation") {
+            const std::string p = c.value("parameter", std::string());
+            if (!isOutfitSimulationOption(p))
+                return {{"ok", false}, {"failed_index", i}, {"error_code", "UNKNOWN_PARAMETER"},
+                        {"error", "'" + p + "' is not an outfit simulation option (" + outfitSimulationOptionList() + ")"}, {"issues", json::array()}, {"applied", 0}};
+            if (!c.contains("value") || !c["value"].is_boolean())
+                return {{"ok", false}, {"failed_index", i}, {"error_code", "INVALID_TYPE"}, {"error", "'value' must be true or false"},
+                        {"issues", json::array()}, {"applied", 0}};
+            const doc::ValidationResult v = doc::setParameter(next, p, c["value"], false, "user", "facebuilder");
+            if (!v.valid)
+                return {{"ok", false}, {"failed_index", i}, {"error_code", v.errorCode}, {"error", v.errorMessage}, {"issues", json::array()}, {"applied", 0}};
+            summaries.push_back(std::string(c["value"].get<bool>() ? "Switched on " : "Switched off ") + p + " for the outfit");
+            created.push_back(json::object());
+            continue;
         }
         const doc::CommandResult r = doc::applyDesignCommand(next, c, false, "user", "facebuilder", body ? &ctx : nullptr);
         if (!r.ok)
@@ -538,10 +614,33 @@ json GarmentEngine::library() const {
                            {"color", {p.baseColor.x, p.baseColor.y, p.baseColor.z}}, {"provenance", p.provenance}});
     lib["fabric_presets"] = presets;
     lib["design_commands"] = doc::designCommandOps();
+    // Garment composer (clo3d phases 17-19): add_garment {style: "pattern", design: {...}} drafts an editable, sewn
+    // pattern from a short design, sized from the character's body. Every key is optional except `type`; a key the
+    // design leaves out gets the composer's own choice (e.g. ease cut for sitting and squatting), so callers send only
+    // what was asked for. Unknown keys, choices and out-of-range numbers are refused with the reason.
+    json composer = {{"choices", json::object()}, {"ranges", json::object()}};
+    for (const auto& [k, v] : clo3d::compose::choices()) composer["choices"][k] = v;
+    for (const auto& [k, r] : clo3d::compose::numericRanges()) composer["ranges"][k] = {r.lo, r.hi};
+    composer["colors"] = {"color", "bottom_color"};
+    composer["fabrics"] = {"fabric", "bottom_fabric"};
+    lib["composer"] = composer;
     return lib;
 }
 
 json GarmentEngine::outfitView() const { std::lock_guard<std::mutex> lk(mu_); return doc::outfitView(d_->doc); }
+
+json GarmentEngine::sewingCheck(const std::string& instanceId) const {
+    const json v = garmentView(instanceId);
+    if (!v.value("ok", false)) return {{"ok", false}, {"error_code", "UNKNOWN_INSTANCE"}, {"error", "no garment '" + instanceId + "'"}};
+    if (!v.contains("pattern") || !v["pattern"].is_object())
+        return {{"ok", false}, {"error_code", "NO_PATTERN"}, {"error", "'" + instanceId + "' has no 2D pattern"}};
+    json r = sewing::sewingReport(v["pattern"]);
+    r["instance"] = instanceId;
+    r["name"] = v.value("name", std::string());
+    r["editable"] = v.value("control", std::string()) == "editable_pattern";
+    if (!r["editable"].get<bool>()) r["note"] = "drafted from a generator garment: convert it to an editable pattern to change its seams";
+    return r;
+}
 
 json GarmentEngine::garmentView(const std::string& id) const {
     auto appendPatternViewFields = [](json& out, const doc::GarmentDocument& outfitDoc, const doc::GarmentInstance& inst,
@@ -552,6 +651,8 @@ json GarmentEngine::garmentView(const std::string& id) const {
             comp.pattern = patData;
         }
         out["pattern"] = doc::patternView(comp);
+        // drafted by the garment composer: its design (with "edited": true once pieces were changed by hand)
+        if (patData.design.is_object()) out["design"] = patData.design;
         json geo = json::object();
         for (const auto& pc : patData.pieces) {
             json edges = json::object();
@@ -609,6 +710,7 @@ json GarmentEngine::garmentView(const std::string& id) const {
     json params = json::array();
     for (const auto& p : doc::listParameters(i->garment)) {
         if (p.name == "meshSpacingM" || p.name == "collisionOffsetM") continue;
+        if (isOutfitSimulationOption(p.name)) continue;   // outfit-level (simulationOptions / set_outfit_simulation)
         params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal},
                           {"value", p.currentValue}, {"read_only", p.readOnly}});
     }
@@ -641,6 +743,117 @@ json GarmentEngine::garmentView(const std::string& id) const {
                 out["pattern_preview"] = true;
             }
         }
+    }
+    return out;
+}
+
+json GarmentEngine::exportPattern(const std::string& instanceId, const std::string& svgPath, const json& optionsIn) {
+    const json options = optionsIn.is_object() ? optionsIn : json::object();   // {} from C++ is null
+    auto failWith = [](const std::string& code, const std::string& msg) { return json{{"ok", false}, {"error_code", code}, {"error", msg}}; };
+    if (svgPath.empty()) return failWith("INVALID_PARAMS", "an output path is needed");
+    std::vector<std::string> ids, generators;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& i : d_->doc.instances)
+            if (instanceId.empty() ? i.visible : i.instanceId == instanceId) {
+                ids.push_back(i.instanceId);
+                if (i.garment.garmentKind != "pattern") generators.push_back(i.instanceId);
+            }
+    }
+    if (ids.empty()) return failWith(instanceId.empty() ? "EMPTY_OUTFIT" : "UNKNOWN_INSTANCE",
+                                     instanceId.empty() ? "the outfit has no visible garment" : "no garment '" + instanceId + "'");
+    // generator garments: garmentView drafts (and caches) their pattern on the current body (it takes the lock itself)
+    for (const auto& id : generators) (void)garmentView(id);
+    std::vector<PatternSvgPiece> pieces;
+    bool approximate = false;
+    std::vector<std::string> skipped;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& id : ids) {
+            const doc::GarmentInstance* i = doc::findInstance(d_->doc, id);
+            if (!i) continue;
+            const clo3d::pat::PatternData* pd = nullptr;
+            if (i->garment.garmentKind == "pattern") pd = &i->garment.pattern;
+            else {
+                auto it = d_->draftPatternCache.find(id);
+                if (it != d_->draftPatternCache.end() && it->second.valid && !it->second.pattern.pieces.empty()) { pd = &it->second.pattern; approximate = true; }
+            }
+            if (!pd || pd->pieces.empty()) { skipped.push_back(i->garment.name); continue; }
+            // light tint of the garment's fabric (or a paper colour)
+            std::string fill = "#f4efe6";
+            for (const auto& f : d_->doc.fabrics)
+                if (f.id == i->fabricId) {
+                    char b[16];
+                    auto tint = [](float c) { return int(std::lround(255.0f * (0.8f + 0.2f * std::clamp(c, 0.0f, 1.0f)))); };
+                    std::snprintf(b, sizeof b, "#%02x%02x%02x", tint(f.visual.color.x), tint(f.visual.color.y), tint(f.visual.color.z));
+                    fill = b;
+                }
+            std::map<std::pair<uint64_t, uint64_t>, int> sewnBy;
+            for (const auto& s : pd->seams) { sewnBy[{s.a.piece, s.a.edge}] = int(s.id); sewnBy[{s.b.piece, s.b.edge}] = int(s.id); }
+            for (const auto& pc : pd->pieces) {
+                PatternSvgPiece out;
+                out.name = pc.name;
+                out.garment = i->garment.name;
+                out.fill = fill;
+                out.hasGrain = true;
+                out.grain[0] = pc.grainStart.x; out.grain[1] = pc.grainStart.y; out.grain[2] = pc.grainEnd.x; out.grain[3] = pc.grainEnd.y;
+                for (size_t k = 0; k < pc.edges.size() && k < pc.vertices.size(); ++k) {
+                    PatternSvgEdge e;
+                    const auto& pe = pc.edges[k];
+                    e.name = pe.name;
+                    e.allowanceMm = pe.seamAllowanceMm;
+                    e.notches = pe.notches;
+                    const auto it = sewnBy.find({pc.id, pe.id});
+                    e.seam = it == sewnBy.end() ? 0 : it->second;
+                    const int n = pe.curved ? 24 : 1;
+                    for (int t = 0; t <= n; ++t) {
+                        const clo3d::Vec2 q = clo3d::pat::edgePoint(pc, k, float(t) / float(n));
+                        e.pts.push_back(q.x); e.pts.push_back(q.y);
+                    }
+                    out.edges.push_back(std::move(e));
+                }
+                pieces.push_back(std::move(out));
+            }
+        }
+    }
+    if (pieces.empty()) return failWith("NO_PATTERN", "no pattern pieces could be drafted for the garment(s)");
+    PatternSvgOptions opt;
+    opt.sheetWidthMm = std::clamp(options.value("sheet_width_mm", 1500.0f), 300.0f, 5000.0f);
+    opt.tiles = options.value("tiles", false);
+    opt.title = options.value("title", std::string());
+    const PatternSvgResult res = buildPatternSvg(pieces, opt);
+    if (!res.ok) return failWith("EXPORT_FAILED", res.error);
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p(svgPath);
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+    auto writeFile = [](const fs::path& f, const std::string& s) {
+        const fs::path tmp = f.string() + ".tmp";
+        { std::ofstream o(tmp, std::ios::binary); if (!o) return false; o << s; if (!o) return false; }
+        std::error_code e2;
+        fs::remove(f, e2);   // MinGW: rename over an existing file fails
+        fs::rename(tmp, f, e2);
+        return !e2;
+    };
+    if (!writeFile(p, res.svg)) return failWith("WRITE_FAILED", "could not write " + svgPath);
+    json out = {{"ok", true}, {"path", svgPath}, {"width_mm", res.widthMm}, {"height_mm", res.heightMm}, {"approximate", approximate},
+                {"pieces", json::array()}, {"tiles", json::array()}, {"skipped", skipped}};
+    for (const auto& pi : res.pieces)
+        out["pieces"].push_back({{"name", pi.name}, {"width_mm", pi.w}, {"height_mm", pi.h}, {"stitch_area_m2", pi.stitchAreaM2},
+                                 {"cut_area_m2", pi.cutAreaM2}, {"stitch_perimeter_m", pi.stitchPerimeterM}});
+    if (opt.tiles) {
+        const fs::path dir = p.parent_path() / (p.stem().string() + "_tiles");
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        for (int r = 0; r < res.tileRows; ++r)
+            for (int c = 0; c < res.tileCols; ++c) {
+                char nm[48];
+                std::snprintf(nm, sizeof nm, "tile_r%02d_c%02d.svg", r + 1, c + 1);
+                if (!writeFile(dir / nm, res.tiles[size_t(r * res.tileCols + c)])) return failWith("WRITE_FAILED", "could not write tile " + std::string(nm));
+                out["tiles"].push_back((dir / nm).string());
+            }
+        out["tile_rows"] = res.tileRows;
+        out["tile_cols"] = res.tileCols;
     }
     return out;
 }
@@ -692,7 +905,10 @@ json GarmentEngine::status() const {
     std::lock_guard<std::mutex> lk(mu_);
     int visible = 0;
     for (const auto& i : d_->doc.instances) visible += i.visible ? 1 : 0;
-    return {{"state", st == 1 ? "fitting" : st == 2 ? "ready" : "idle"}, {"phase", d_->phase}, {"progress", progress_.load()},
+    json sim = json::object();   // outfit cloth-physics switches (set_outfit_simulation)
+    for (const auto& p : doc::listParameters(d_->doc))
+        if (isOutfitSimulationOption(p.name)) sim[p.name] = p.currentValue;
+    return {{"simulation", sim}, {"state", st == 1 ? "fitting" : st == 2 ? "ready" : "idle"}, {"phase", d_->phase}, {"progress", progress_.load()},
             {"error", d_->error}, {"revision", d_->doc.revision}, {"garments", d_->doc.instances.size()}, {"visible", visible},
             {"stale", d_->fittedKey != d_->currentKey(version_.load()) || d_->fittedBetasVersion != d_->betasVersion},
             {"auto_fit", autoFit}, {"pending_auto_fit", d_->pendingSince >= 0.0}, {"can_undo", !d_->undo.empty()}, {"can_redo", !d_->redo.empty()},

@@ -5,13 +5,12 @@
 //
 // Fitting always happens in the bind pose, on the worker's own collider, so a footwear build does not depend on, or disturb, the
 // pose or collider of the garment simulation. FootwearSession transfers the fitted sock to the current pose.
+#include "../core/BackgroundJob.h"
 #include "FootwearFactory.h"
 #include "SockGarments.h"
-#include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
-#include <mutex>
-#include <thread>
 
 namespace clo3d {
 
@@ -68,77 +67,19 @@ public:
     }
 };
 
-class FootwearBuildJob {
+// The lifecycle is BackgroundJob's (phase 16).
+class FootwearBuildJob : public BackgroundJob<FootwearBuild, uint64_t> {
 public:
-    enum class State { Idle = 0, Building = 1, Ready = 2, Failed = 3, Cancelled = 4 };
-
-    FootwearBuildJob() = default;
-    FootwearBuildJob(const FootwearBuildJob&) = delete;
-    FootwearBuildJob& operator=(const FootwearBuildJob&) = delete;
-    ~FootwearBuildJob() { cancel(); }
-
     // Starts a build, cancelling any running one. `body` must outlive the job and stay unchanged (the session's bind pose).
     void start(const FootwearDefinition& def, const CharacterAsset& body) {
-        cancel();
-        cancel_ = false;
-        progress_ = 0.0f;
-        state_ = State::Building;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            phase_ = "starting";
-            result_ = FootwearBuild{};
-            error_.clear();
-        }
-        const CharacterAsset* bodyPtr = &body;
-        worker_ = std::thread([this, def, bodyPtr]() {
-            FootwearBuild out = FootwearBuilder::build(def, *bodyPtr, [this](const char* phase, float f) {
-                { std::lock_guard<std::mutex> lock(mutex_); phase_ = phase; }
-                progress_ = f;
-                return !cancel_.load();
-            });
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (cancel_) { state_ = State::Cancelled; error_ = "cancelled"; return; }
-            if (!out.ok()) { error_ = out.error; state_ = State::Failed; return; }
-            result_ = std::move(out);
-            state_ = State::Ready;
+        BackgroundJob::start(++started_, [def, body = &body](Run& run, FootwearBuild& out, std::string& error) {
+            out = FootwearBuilder::build(def, *body, [&run](const char* phase, float f) { return run.report(phase, f); });
+            error = out.error;
+            return out.ok();
         });
     }
-    void cancel() {
-        if (worker_.joinable()) {
-            cancel_ = true;
-            worker_.join();
-        }
-    }
-    void requestCancel() { cancel_ = true; }
-    State state() const { return state_.load(); }
-    bool busy() const { return state_ == State::Building; }
-    float progress() const { return progress_.load(); }
-    std::string phase() const { std::lock_guard<std::mutex> lock(mutex_); return phase_; }
-
-    bool take(FootwearBuild& out) {
-        if (state_ != State::Ready) return false;
-        if (worker_.joinable()) worker_.join();
-        std::lock_guard<std::mutex> lock(mutex_);
-        out = std::move(result_);
-        result_ = FootwearBuild{};
-        state_ = State::Idle;
-        return true;
-    }
-    std::string acknowledge() {
-        if (worker_.joinable() && state_ != State::Building) worker_.join();
-        std::lock_guard<std::mutex> lock(mutex_);
-        state_ = State::Idle;
-        return error_;
-    }
-
 private:
-    std::thread worker_;
-    std::atomic<State> state_{State::Idle};
-    std::atomic<float> progress_{0.0f};
-    std::atomic<bool> cancel_{false};
-    mutable std::mutex mutex_;
-    std::string phase_, error_;
-    FootwearBuild result_;
+    uint64_t started_ = 0;
 };
 
 } // namespace clo3d

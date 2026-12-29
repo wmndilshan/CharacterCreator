@@ -132,11 +132,27 @@ public:
     nlohmann::json garmentView(const std::string& instanceId) const;   // parameters + pattern pieces/seams of one instance
     nlohmann::json fabrics() const;
     nlohmann::json lastReport() const;                     // metrics of the last finished fit
+    // The outfit's cloth-physics switches [{name, label, value}] (self collision, surface contact, pressed seams, contact
+    // friction, joined seams, moving fit, crossing guard, thread stretch; all off by default). Every garment of the
+    // outfit is simulated with them; clo3d applies them to pattern garments. Set with the engine command
+    // {"op": "set_outfit_simulation", "parameter": <name>, "value": true|false} (undoable, refits).
+    nlohmann::json simulationOptions() const;
+    // Sewing check of one editable-pattern garment (GarmentSewing.hpp): every seam with both lengths and a status
+    // (matched / eased / gathered / mismatch / too_long), the openings, other unsewn edges and suggested seams.
+    // Also reachable as the engine command {"op": "sewing_check", "instance"}; {"op": "sew_edges", "instance",
+    // "a": {piece, edge}, "b": {piece, edge}, "gather"?} sews two edges named by id or by name (one undo step).
+    nlohmann::json sewingCheck(const std::string& instanceId) const;
     std::vector<std::string> instanceIds() const;
     // Front orthographic silhouette of the engine's SMPL avatar (bind pose, pattern frame: x right, y up, metres) as a
     // coverage mask with `cell` metres per texel; (x0, y0) is the world position of texel (0, h-1)'s lower-left corner.
     // The 2D Pattern Window draws it behind the pieces (the pieces' coordinates are in this frame).
     bool avatarSilhouette(float cell, std::vector<uint8_t>& mask, int& w, int& h, float& x0, float& y0);
+    // Printable 1:1 sewing pattern (PatternSvg.hpp) of one garment, or of every visible garment when instanceId is empty:
+    // stitch and cut lines (per-edge seam allowance), notches, seam marks, grainlines, labels and a 100 mm calibration
+    // square, written to `svgPath`. options: sheet_width_mm (marker width, default 1500), tiles (bool: A4 tiles in
+    // <svgPath stem>_tiles/), title. Generator garments export their drafted pattern ("approximate": true).
+    // Returns {ok, path, width_mm, height_mm, pieces[...], tiles[...], approximate} or {ok:false, error_code, error}.
+    nlohmann::json exportPattern(const std::string& instanceId, const std::string& svgPath, const nlohmann::json& options = {});
 
     // ---- fitting ----
     void setBetas(const float* b10);                       // the character's shape (a change marks the fit stale)

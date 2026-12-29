@@ -3,6 +3,7 @@
 #include "../geometry/Mesh.h"
 #include "../scene/BodySurfaceQuery.h"
 #include "XPBDConstraints.h"
+#include "XPBDMembrane.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -57,6 +58,11 @@ public:
       attachmentConstraints; // cloth-to-cloth attachments (empty by default)
   std::vector<XPBDTetherData>
       tethers; // long-range attachments (empty by default)
+  // Stretch and shear per triangle instead of along the edges (XPBDMembrane.h;
+  // empty by default). With membranes, only the distance constraints flagged in
+  // springActive are solved; the others stay in the list as measured lengths.
+  std::vector<XPBDMembraneData> membranes;
+  std::vector<uint8_t> springActive; // per distance constraint; used with membranes only
 
   Vec3 gravity{0.0f, -9.81f, 0.0f};
   int substeps = 4;
@@ -935,6 +941,8 @@ public:
       } else {
         warmStartPrevH_ = 0.0f;
       }
+      for (auto &m : membranes)
+        m.lambda = {};
       if (contactDetectHook)
         contactDetectHook(s, substeps);
       lap(profile.predict);
@@ -951,10 +959,20 @@ public:
           contactSolveHook();
         float maxDualRes = 0.0f;
         float *resPtr = adaptive ? &maxDualRes : nullptr;
-        for (auto &c : distanceConstraints)
-          XPBDConstraintSolver::solveDistance(c, positions, invMass, h,
-                                              &warpTensileCurve,
-                                              &weftTensileCurve, resPtr);
+        if (membranes.empty()) {
+          for (auto &c : distanceConstraints)
+            XPBDConstraintSolver::solveDistance(c, positions, invMass, h,
+                                                &warpTensileCurve,
+                                                &weftTensileCurve, resPtr);
+        } else {
+          for (auto &m : membranes)
+            membrane::solve(m, positions, invMass, h);
+          for (size_t k = 0; k < springActive.size(); ++k)
+            if (springActive[k])
+              XPBDConstraintSolver::solveDistance(
+                  distanceConstraints[k], positions, invMass, h,
+                  &warpTensileCurve, &weftTensileCurve, resPtr);
+        }
         lap(profile.distance);
         if (analyticBendingGradient) {
           for (auto &c : bendingConstraints)
