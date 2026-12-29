@@ -768,7 +768,7 @@ bool MotionPlayer::loadMocapWithRoot(const std::string& binPath, const std::stri
             rf.read(reinterpret_cast<char*>(rraw.data()), std::streamsize(rraw.size() * sizeof(float)));
             rootOffs.resize(size_t(frameCount));
             for (int fr = 0; fr < frameCount; ++fr)
-                rootOffs[size_t(fr)] = glm::vec3(rraw[size_t(fr) * 3], rraw[size_t(fr) * 3 + 1], rraw[size_t(fr) * 3 + 2]);
+                rootOffs[size_t(fr)] = fix * glm::vec3(rraw[size_t(fr) * 3], rraw[size_t(fr) * 3 + 1], rraw[size_t(fr) * 3 + 2]);   // travel turns with the body
         }
     }
     return addOrReplaceMocapClip(name, std::move(frames), std::move(rootOffs), fps) >= 0;

@@ -283,6 +283,7 @@ struct CharacterCreatorUIState {
     float mgZoom = 1.0f;
     int mgInspectorTab = 0;    // 0=Node/Edge, 1=Params&Layers, 2=LiveAdjust
     char mgVideoPath[256] = "";
+    bool openVideoTab = false;        // a video was dropped on the window: show the animation library's Video tab
     char mgGraphPath[256] = "artifacts/saved_character/motion_graph.fbmg.json";
 };
 

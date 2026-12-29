@@ -3,33 +3,6 @@
 // posts back; it never holds model credentials and never calls a model itself.
 
 namespace {
-struct PreviewTex { GLuint tex = 0; int w = 0, h = 0; bool failed = false; };
-std::unordered_map<std::string, PreviewTex>& previewCache() { static std::unordered_map<std::string, PreviewTex> c; return c; }
-// screenshot previews: PNGs written by the bridge (downsampled to <= 480 px wide on load)
-const PreviewTex& previewTexture(const std::string& path) {
-    auto& c = previewCache();
-    auto it = c.find(path);
-    if (it != c.end()) return it->second;
-    PreviewTex t;
-    int w = 0, h = 0, n = 0;
-    unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
-    if (!px) { t.failed = true; return c[path] = t; }
-    int step = 1;
-    while (w / step > 480) ++step;
-    const int ow = w / step, oh = h / step;
-    std::vector<unsigned char> d(size_t(ow) * oh * 4);
-    for (int y = 0; y < oh; ++y)
-        for (int x = 0; x < ow; ++x) std::memcpy(&d[(size_t(y) * ow + x) * 4], &px[(size_t(y * step) * w + x * step) * 4], 4);
-    stbi_image_free(px);
-    glGenTextures(1, &t.tex);
-    glBindTexture(GL_TEXTURE_2D, t.tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, d.data());
-    t.w = ow; t.h = oh;
-    return c[path] = t;
-}
-
 // small vector status dot
 void statusDot(ImU32 col) {
     const ImVec2 p = ImGui::GetCursorScreenPos();

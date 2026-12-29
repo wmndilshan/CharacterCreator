@@ -4770,6 +4770,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     ViewportMetrics vm = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui);
 
     if (ui.pendingWorkspace >= 0) { applyWorkspace(ctx, act, ui, ui.pendingWorkspace); ui.pendingWorkspace = -1; vm = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui); }
+    if (ui.openVideoTab && ui.animEditor != 0 && ui.animEditor != 3) ui.animEditor = 0;   // the library (Video tab) is shown there
     drawDirectFaceHandles(ctx, act, ui, vm);
     drawViewportHudOverlays(ctx, act, ui, vm);
     drawBodyHudPill(ctx, act, ui, vm);
@@ -4786,6 +4787,7 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
     detail21::drawRuler(ctx, ui, vm);
     drawPanelSplitters(ctx, ui, vm);
     drawWorkspaceStrip(ctx, act, ui, vm);
+    anim18::pumpVideoJob(ctx, ui);   // a finished video tracking job loads here, whichever workspace is open
     drawAnimationDock(ctx, act, ui, vm);
     drawTopBar(ctx, act, ui, vm);
     drawLeftAssetBrowser(ctx, act, ui, vm);

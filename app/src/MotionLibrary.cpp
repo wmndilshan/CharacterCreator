@@ -2,12 +2,19 @@
 
 #include "BodySystem.hpp"
 #include "StudioPresets.hpp"
+#include "cc/app/PipelineRunner.hpp"
+#include "cc/platform/Platform.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 
 namespace fb {
 
@@ -20,6 +27,7 @@ std::string lower(std::string s) {
 const char* motionCategory(const std::string& name) {
     const std::string n = lower(name);
     auto has = [&](std::initializer_list<const char*> ws) { for (const char* w : ws) if (n.find(w) != std::string::npos) return true; return false; };
+    if (n.rfind("video: ", 0) == 0) return "Captured";
     if (has({"dance", "moonwalk", "pop hits"})) return "Dance";
     if (has({"squat", "jumping", "stretch"})) return "Exercise";
     if (has({"wave", "talk", "look"})) return "Gesture";
@@ -151,6 +159,260 @@ std::vector<MotionItem> motionLibrary(const BodySystem* body) {
     std::stable_sort(out.begin(), out.end(), [&](const MotionItem& a, const MotionItem& b) { return rank(a.category) < rank(b.category); });
     for (const auto& e : kExprStyleLibrary) out.push_back({e.label, kExprStyleCategories[size_t(e.category)], 2.0f, true});
     return out;
+}
+
+bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err) {
+    namespace fs = std::filesystem;
+    std::ifstream f{cc::platform::fromUtf8(takeJson)};
+    if (!f) { err = "cannot open " + takeJson; return false; }
+    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    if (!j.is_object() || !j.value("ok", false) || !j.contains("bin")) { err = takeJson + " is not a finished take"; return false; }
+    const fs::path dir = cc::platform::fromUtf8(takeJson).parent_path();
+    out = VideoTake{};
+    out.name = j.value("name", cc::platform::toUtf8(dir.filename()));
+    out.dir = cc::platform::toUtf8(dir);
+    out.video = j.value("video", std::string());
+    out.solver = j.value("solver", std::string("v1"));
+    out.bin = cc::platform::toUtf8(dir / cc::platform::fromUtf8(j.value("bin", std::string())));
+    out.rootBin = cc::platform::toUtf8(dir / cc::platform::fromUtf8(j.value("root_bin", std::string())));
+    out.fps = j.value("fps", 30.0f);
+    out.frames = j.value("frames", 0);
+    out.duration = j.value("duration", 0.0f);
+    out.trackedRatio = j.value("tracked_ratio", 0.0f);
+    out.trackS = j.value("track_s", 0.0f);
+    std::error_code ec;
+    out.hasLandmarks = fs::exists(dir / "landmarks.npz", ec);
+    if (j.contains("preview") && j["preview"].is_object()) {
+        out.previewFps = j["preview"].value("fps", 15.0f);
+        out.previewCount = j["preview"].value("count", 0);
+    }
+    if (j.contains("quality") && j["quality"].is_object()) {
+        const auto& q = j["quality"];
+        out.reprojPx = q.value("reproj_px", -1.0f);
+        out.skateCmS = q.value("skate_cm_s", -1.0f);
+        out.cameraTiltDeg = q.value("camera_tilt_deg", 0.0f);
+        out.solveS = q.value("solve_s", 0.0f);
+        out.srcHeightM = q.value("body_height_m", 0.0f);
+    }
+    if (j.contains("settings") && j["settings"].is_object()) {
+        out.smooth = j["settings"].value("smooth", 1.0f);
+        out.lock = j["settings"].value("lock", 1.0f);
+    }
+    if (j.contains("correct") && j["correct"].is_object()) {
+        const auto& c = j["correct"];
+        out.tiltDeg = std::clamp(c.value("tilt_deg", 0.0f), -45.0f, 45.0f);
+        out.rollDeg = std::clamp(c.value("roll_deg", 0.0f), -45.0f, 45.0f);
+        out.travel = std::clamp(c.value("travel", 1.0f), 0.0f, 3.0f);
+        out.inPlace = c.value("in_place", false);
+    }
+    if (out.fps <= 0.0f || out.frames < 4) { err = takeJson + ": no frames"; return false; }
+    return true;
+}
+
+std::vector<VideoTake> listVideoTakes(const std::string& takesDir) {
+    namespace fs = std::filesystem;
+    std::vector<std::pair<fs::file_time_type, VideoTake>> found;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(cc::platform::fromUtf8(takesDir), ec)) {
+        const fs::path tj = e.path() / "take.json";
+        VideoTake t;
+        std::string err;
+        if (e.is_directory(ec) && fs::exists(tj, ec) && readVideoTake(cc::platform::toUtf8(tj), t, err)) found.push_back({fs::last_write_time(tj, ec), t});
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<VideoTake> out;
+    for (auto& f : found) out.push_back(std::move(f.second));
+    return out;
+}
+
+std::string videoTakeMotion(const std::string& takeName) { return "Video: " + takeName; }
+
+namespace {
+std::vector<float> readFloats(const std::string& path) {
+    std::ifstream f(cc::platform::fromUtf8(path), std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    std::vector<float> v(size_t(f.tellg()) / sizeof(float));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(float)));
+    return v;
+}
+}  // namespace
+
+bool loadVideoTake(BodySystem& body, const VideoTake& t, std::string& err) {
+    const std::vector<float> raw = readFloats(t.bin), rr = readFloats(t.rootBin);
+    if (raw.empty() || raw.size() % 72) { err = t.bin + ": not a pose file"; return false; }
+    const size_t n = raw.size() / 72;
+    std::vector<glm::mat3> frames(n * kBodyJoints);
+    glm::vec2 heading(0.0f);
+    for (size_t fr = 0; fr < n; ++fr)
+        for (int j = 0; j < kBodyJoints; ++j) {
+            const float* a = &raw[fr * 72 + size_t(j) * 3];
+            frames[fr * kBodyJoints + size_t(j)] = axisAngleToMat(glm::vec3(a[0], a[1], a[2]));
+        }
+    for (size_t fr = 0; fr < n; ++fr) { const glm::vec3 fw = frames[fr * kBodyJoints] * glm::vec3(0, 0, 1); heading += glm::vec2(fw.x, fw.z); }
+    // facing +Z on average; then the corrections, about the character's own axes (tilt: + leans forward)
+    const glm::mat3 fix = rotY(-glm::degrees(std::atan2(heading.x, heading.y)));
+    const glm::mat3 pre = rotX(t.tiltDeg) * rotZ(t.rollDeg) * fix;
+    for (size_t fr = 0; fr < n; ++fr) frames[fr * kBodyJoints] = pre * frames[fr * kBodyJoints];
+    std::vector<glm::vec3> roots;
+    if (rr.size() == n * 3) {
+        // travel follows the character's size: a shorter character covers less ground with the same steps
+        const float h = body.bodyHeightM();
+        const float s = t.srcHeightM > 0.5f && h > 0.5f ? std::clamp(h / t.srcHeightM, 0.5f, 2.0f) : 1.0f;
+        const float ts = t.inPlace ? 0.0f : t.travel * s;
+        roots.resize(n);
+        for (size_t fr = 0; fr < n; ++fr) {
+            const glm::vec3 r = fix * glm::vec3(rr[fr * 3], 0.0f, rr[fr * 3 + 2]);
+            roots[fr] = glm::vec3(r.x * ts, rr[fr * 3 + 1] * s, r.z * ts);
+        }
+    }
+    if (body.motion.addOrReplaceMocapClip(videoTakeMotion(t.name), std::move(frames), std::move(roots), t.fps) < 0) { err = "no frames in " + t.bin; return false; }
+    return true;
+}
+
+bool saveVideoTakeCorrection(const VideoTake& t, std::string& err) {
+    const auto path = cc::platform::fromUtf8(t.dir) / "take.json";
+    nlohmann::json j;
+    {
+        std::ifstream f(path);
+        j = nlohmann::json::parse(f, nullptr, false);
+    }
+    if (!j.is_object()) { err = "cannot read " + cc::platform::toUtf8(path); return false; }
+    j["correct"] = {{"tilt_deg", t.tiltDeg}, {"roll_deg", t.rollDeg}, {"travel", t.travel}, {"in_place", t.inPlace}};
+    const auto tmp = path.parent_path() / "take.json.tmp";
+    {
+        std::ofstream o(tmp);
+        o << j.dump(1);
+        if (!o) { err = "cannot write " + cc::platform::toUtf8(tmp); return false; }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) { err = ec.message(); return false; }
+    return true;
+}
+
+bool deleteVideoTake(const VideoTake& t, std::string& err) {
+    namespace fs = std::filesystem;
+    const fs::path dir = cc::platform::fromUtf8(t.dir);
+    std::error_code ec;
+    // only a take folder under artifacts/motion/takes: never a path a take.json could point elsewhere
+    if (dir.parent_path() != cc::app::artifactsDir("motion/takes") || !fs::exists(dir / "take.json", ec)) { err = "not a take folder: " + t.dir; return false; }
+    fs::remove_all(dir, ec);
+    if (ec) { err = ec.message(); return false; }
+    return true;
+}
+
+std::string videoTakeSafeName(const std::string& s) {
+    std::string o;
+    for (char c : s) {
+        const bool ok = std::isalnum((unsigned char)c) || c == '_' || c == '-';
+        if (ok) o += c;
+        else if (o.empty() || o.back() != '_') o += '_';
+    }
+    while (!o.empty() && o.front() == '_') o.erase(0, 1);
+    while (!o.empty() && o.back() == '_') o.pop_back();
+    if (o.size() > 48) o.resize(48);
+    return o.empty() ? "take" : o;
+}
+
+namespace {
+struct JobState {
+    VideoJob st;
+    std::future<int> fut;
+    std::filesystem::path progress;
+    std::chrono::steady_clock::time_point t0;
+    bool consumed = true;
+};
+// shortcut: a job still running when the editor quits makes the exit wait for it (std::async), add cancel when that matters
+JobState& jobState() { static JobState j; return j; }
+
+bool launchJob(std::vector<std::string> args, const std::string& name, bool resolve, bool add, std::string& err) {
+    JobState& J = jobState();
+    if (J.st.running) { err = "a video is being processed (" + J.st.name + ")"; return false; }
+    const auto dir = cc::app::artifactsDir("motion/takes");
+    J.st = VideoJob{J.st.id + 1, true, false, resolve, add, false, name, "starting", "", "", 0.0f, 0.0};
+    J.progress = dir / name / "progress.json";
+    std::error_code ec;
+    std::filesystem::remove(J.progress, ec);   // a stale "done" from the last run must not be read
+    J.t0 = std::chrono::steady_clock::now();
+    J.consumed = false;
+    args.insert(args.end(), {"--out-dir", cc::platform::toUtf8(dir), "--name", name});
+    J.fut = std::async(std::launch::async, [args]() { return cc::app::runPipelineScript("video_to_clip.py", args, "video_to_clip.log"); });
+    return true;
+}
+}  // namespace
+
+bool startVideoTrackJob(const std::string& video, const std::string& name, float start, float end, bool addAtPlayhead, std::string& err) {
+    const auto vp = cc::platform::fromUtf8(video);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(vp, ec)) { err = "no video at " + video; return false; }
+    return launchJob({video, "--start", std::to_string(start), "--end", std::to_string(end)},
+                     videoTakeSafeName(name.empty() ? cc::platform::toUtf8(vp.stem()) : name), false, addAtPlayhead, err);
+}
+
+bool startVideoResolveJob(const VideoTake& t, float smooth, float lock, std::string& err) {
+    if (!t.hasLandmarks) { err = "this take has no saved landmarks: track the video again"; return false; }
+    return launchJob({"--resolve", "--smooth", std::to_string(std::clamp(smooth, 0.1f, 10.0f)), "--lock", std::to_string(std::clamp(lock, 0.0f, 5.0f))},
+                     t.name, true, false, err);
+}
+
+const VideoJob& pollVideoJob() {
+    JobState& J = jobState();
+    if (!J.st.running) return J.st;
+    J.st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - J.t0).count();
+    {
+        std::ifstream f(J.progress);
+        const nlohmann::json p = f ? nlohmann::json::parse(f, nullptr, false) : nlohmann::json();
+        if (p.is_object()) { J.st.stage = p.value("stage", J.st.stage); J.st.progress = p.value("progress", J.st.progress); }
+    }
+    if (J.fut.valid() && J.fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        const int rc = J.fut.get();
+        const auto tj = J.progress.parent_path() / "take.json";
+        std::error_code ec;
+        J.st.running = false;
+        J.st.finished = true;
+        J.st.ok = rc == 0 && std::filesystem::exists(tj, ec);
+        J.st.takeJson = J.st.ok ? cc::platform::toUtf8(tj) : std::string();
+        J.st.stage = J.st.ok ? "done" : "failed";
+        if (!J.st.ok) J.st.error = rc == 3 ? "no person was tracked in the video"
+                                 : rc == -1 ? "could not start Python (see artifacts/logs/video_to_clip.log)"
+                                            : "video tracking failed (artifacts/logs/video_to_clip.log)";
+    }
+    return J.st;
+}
+
+bool finishVideoJob(BodySystem& body, Timeline* tl, VideoTake& out, std::string& err) {
+    JobState& J = jobState();
+    pollVideoJob();
+    if (!J.st.finished || J.consumed) return false;
+    J.consumed = true;
+    if (!J.st.ok) { err = J.st.error; return false; }
+    if (!readVideoTake(J.st.takeJson, out, err) || !loadVideoTake(body, out, err)) { J.st.ok = false; J.st.error = err; return false; }
+    if (tl) rebakeVideoTake(*tl, body, out.name);
+    return true;
+}
+
+int rebakeVideoTake(Timeline& tl, const BodySystem& body, const std::string& takeName) {
+    const std::string motion = videoTakeMotion(takeName);
+    const MotionPlayer& mp = body.motion;
+    const int ci = mp.findClipIndex(motion);
+    if (ci < 0) return 0;
+    int n = 0;
+    for (auto& c : tl.clips)
+        if (c.source == "motion:" + motion) {   // strips already on the timeline play the new version
+            c.tracks.clear();
+            bake(c, mp.clips()[size_t(ci)].duration, 30.0f, [&](double t, int, glm::mat3* R, glm::vec3& root) { mp.sampleClipAt(ci, t, R, root); });
+            ++n;
+        }
+    return n;
+}
+
+std::string videoTakeFrame(const VideoTake& take, float seconds) {
+    if (take.previewCount <= 0) return {};
+    const int k = std::clamp(int(std::lround(seconds * take.previewFps)), 0, take.previewCount - 1);
+    char f[32];
+    std::snprintf(f, sizeof(f), "f_%05d.jpg", k);
+    return cc::platform::toUtf8(cc::platform::fromUtf8(take.dir) / "frames" / f);
 }
 
 int addLibraryStrip(Timeline& tl, const BodySystem* body, const std::string& name, float start, int layer, float fade, float seconds) {

@@ -12,6 +12,20 @@ import { insideRoots, pathExistsNonEmpty, untrusted } from "../policies/safety.j
 import { visionAllowed } from "../image/vision.js";
 import { moduleDir, projectPython } from "../platform.js";
 
+// a video job runs inside the editor; poll it (each poll is a short bridge call) until it finishes
+async function waitVideoJob(ctx: any, videoSeconds: number): Promise<any> {
+  const deadline = Date.now() + Math.min(900_000, 90_000 + videoSeconds * 10_000);
+  for (;;) {
+    const st = await ctx.studio.call("cmd.apply", { op: "body.motion.track_status", args: {} });
+    if (!st.running) {
+      if (!st.ok) throw new BridgeError("TRACK_FAILED", st.error || "video tracking failed");
+      return st;
+    }
+    if (Date.now() > deadline) throw new BridgeError("TIMEOUT", `video job still ${st.stage} after ${Math.round(st.seconds)} s; poll later`);
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+}
+
 export const HAIR_STYLES: Record<string, string> = {
   "Natural Afro": "short_afro", "Tapered Pixie": "pixie_short", "French Bob": "bob_bangs", "Wavy Lob": "wavy_shoulder",
   "Half-Up Waves": "half_up_waves", "Layered Long": "long_straight_layered", "Long Curls": "long_curly", "Low Ponytail": "ponytail_low",
@@ -1171,6 +1185,48 @@ const animationTools: ToolDef[] = [
     run: (_a, ctx) => guard(ctx, async () => {
       const r = await ctx.studio.call("cmd.timeline", { op: "list_motions" });
       return ok(`${r.motions.length} motions, ${r.expressions.length} expressions`, ctx, "read", { data: { motions: r.motions, expressions: r.expressions } });
+    }),
+  }),
+  defineTool({
+    name: "animation.track_video", risk: "edit", scopes: ["Animation"],
+    description: "Track a person in a local video file into a motion take named \"Video: <name>\" (MediaPipe body tracking on the CPU, then the whole take is fitted " +
+      "with gravity, joint limits and foot contacts: roughly 4 s per second of video plus ~15 s), trimmed to start_s..end_s (end 0: to the end). It runs in the " +
+      "background inside the editor (the editor stays usable); this tool waits for it. The take then appears in animation.library; it is placed on the timeline " +
+      "unless add_to_timeline is false. The result reports fit_px (median distance between the solved body and the tracked joints; above ~25 px the take is doubtful).",
+    schema: z.object({
+      video_path: z.string().min(1).max(400), name: z.string().max(48).optional(),
+      start_s: z.number().min(0).default(0), end_s: z.number().min(0).default(0), add_to_timeline: z.boolean().default(true)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      if (a.end_s > 0 && a.end_s - a.start_s < 0.15) throw new BridgeError("INVALID_PARAMS", "end_s must come after start_s");
+      await ctx.studio.call("cmd.apply", { op: "body.motion.track_video", args: { video_path: a.video_path, name: a.name, start: a.start_s, end: a.end_s } });
+      const r = await waitVideoJob(ctx, a.end_s > 0 ? a.end_s - a.start_s : 60);
+      let strip: any;
+      if (a.add_to_timeline) strip = await ctx.studio.call("cmd.timeline", { op: "add_motion", name: r.motion });
+      return ok(`${r.motion}: ${r.duration.toFixed(1)} s, ${Math.round(r.tracked_ratio * 100)}% of frames tracked, fit ${Math.round(r.fit_px)} px` +
+        (strip ? `, strip ${strip.strip} at ${strip.start.toFixed(2)} s` : ""), ctx, "command", { data: { ...r, strip } });
+    }),
+  }),
+  defineTool({
+    name: "animation.correct_take", risk: "edit", scopes: ["Animation"],
+    description: "Correct a tracked video take (name without \"Video: \"): lean_deg tilts the whole performance forwards (+) or back (camera pitch the solver missed), " +
+      "roll_deg sideways, travel scales the distance covered, in_place removes travel. These apply instantly. resolve: true fits the saved tracking again with " +
+      "smooth (scale of the default smoothing; < 1 follows fast moves such as sprints, > 1 removes more jitter) and foot_lock (0 off, e.g. treadmills). " +
+      "Strips of the take already on the timeline update.",
+    schema: z.object({
+      name: z.string().min(1).max(48), lean_deg: z.number().min(-30).max(30).optional(), roll_deg: z.number().min(-30).max(30).optional(),
+      travel: z.number().min(0).max(3).optional(), in_place: z.boolean().optional(),
+      resolve: z.boolean().default(false), smooth: z.number().min(0.1).max(10).default(1), foot_lock: z.number().min(0).max(5).default(1)
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const name = a.name.replace(/^Video: /, "");
+      if (a.resolve) {
+        await ctx.studio.call("cmd.apply", { op: "body.motion.resolve_take", args: { name, smooth: a.smooth, foot_lock: a.foot_lock } });
+        const r = await waitVideoJob(ctx, 20);
+        return ok(`${r.motion} solved again: fit ${Math.round(r.fit_px)} px, foot skate ${Math.round(r.foot_skate_cm_s)} cm/s`, ctx, "command", { data: r });
+      }
+      const r = await ctx.studio.call("cmd.apply", { op: "body.motion.correct_take", args: { name, lean_deg: a.lean_deg, roll_deg: a.roll_deg, travel: a.travel, in_place: a.in_place } });
+      return ok(`${r.motion} corrected; ${r.strips_updated} timeline clip(s) updated`, ctx, "command", { data: r });
     }),
   }),
   defineTool({

@@ -147,14 +147,18 @@ def _clamp_local_rot(j: int, R: np.ndarray) -> np.ndarray:
     return Rotation.from_euler("ZYX", [ez, ey, ex], degrees=True).as_matrix()
 
 
-def extract_mediapipe_pose(video_path: Path, model_path: Path, max_frames: int = 0) -> Tuple[np.ndarray, np.ndarray, float]:
+def extract_mediapipe_pose(video_path: Path, model_path: Path, max_frames: int = 0, start_frame: int = 0,
+                           on_frame=None) -> Tuple[np.ndarray, np.ndarray, float]:
     """Run MediaPipe PoseLandmarker frame-by-frame in VIDEO mode.
+    start_frame skips the first frames (trim); on_frame(i, bgr, image_landmarks or None) sees every processed frame.
     Returns (world_xyz [N,33,3] in SMPL coordinates, vis [N,33], fps)."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"Failed to open video: {video_path}")
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    if start_frame > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 
     base_opts = mpp.BaseOptions(model_asset_path=str(model_path))
     if hasattr(mpp.BaseOptions, "Delegate"):
@@ -184,6 +188,8 @@ def extract_mediapipe_pose(video_path: Path, model_path: Path, max_frames: int =
             mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             ts_ms = int(round(idx * (1000.0 / max(fps, 1.0))))
             res = det.detect_for_video(mp_img, ts_ms)
+            if on_frame is not None:
+                on_frame(idx, bgr, res.pose_landmarks[0] if res.pose_landmarks else None)
             if res.pose_world_landmarks:
                 wl = res.pose_world_landmarks[0]
                 # Map MediaPipe camera-world (X right-of-image = person's left, Y down, Z away) -> SMPL (+X left, +Y up, +Z anterior)

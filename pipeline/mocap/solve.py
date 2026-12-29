@@ -1,0 +1,490 @@
+"""Tracked landmarks -> SMPL-24 motion for the editor, by optimising the whole take at once.
+
+The body is the SMPL mean body (bone directions carry over to any character; travel is rescaled in the editor). Per
+frame the unknowns are the pelvis orientation and position in the camera, the shoulders (6D rotations) and the other
+joints as Euler angles in the editor's convention (R = Rx Ry Rz, BodyMotion.cpp) inside its anatomical limits: knees and
+elbows are hinges, so they cannot bend backwards or twist.
+
+Terms: 2D reprojection of joints and surface markers (heels, toes, nose, ears, fingers) to the image landmarks through a
+pinhole camera; 3D bone directions from MediaPipe's world landmarks (weaker: their depth is the least reliable part);
+joint limits; temporal smoothness (acceleration); a light rest prior on joints the video cannot see well. A second pass
+adds foot contacts found on the first result: planted points stay put and on the floor, no point goes below it.
+Gravity: the camera's tilt is estimated from the standing body (ankles to neck) and from the floor the planted feet
+touch, so the character stands upright whatever the camera pitch.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import torch
+
+from .body import PARENTS, mean_body
+
+torch.set_num_threads(max(1, min(8, torch.get_num_threads())))
+
+# MediaPipe landmark -> SMPL joint (J) or surface vertex (V)
+MARKERS = {
+    0: ("V", 332), 2: ("V", 2800), 5: ("V", 6260), 7: ("V", 583), 8: ("V", 4071),
+    11: ("J", 16), 12: ("J", 17), 13: ("J", 18), 14: ("J", 19), 15: ("J", 20), 16: ("J", 21),
+    17: ("V", 2673), 18: ("V", 6133), 19: ("V", 2319), 20: ("V", 5782), 21: ("V", 2746), 22: ("V", 6191),
+    23: ("J", 1), 24: ("J", 2), 25: ("J", 4), 26: ("J", 5), 27: ("J", 7), 28: ("J", 8),
+    29: ("V", 3387), 30: ("V", 6787), 31: ("V", 3216), 32: ("V", 6617),
+}
+# relative weight of each landmark in the 2D term (fingers and face are small and noisy)
+W2D = {0: 0.5, 2: 0.3, 5: 0.3, 7: 0.4, 8: 0.4, 17: 0.25, 18: 0.25, 19: 0.25, 20: 0.25, 21: 0.25, 22: 0.25,
+       23: 0.8, 24: 0.8, 29: 0.7, 30: 0.7, 31: 0.7, 32: 0.7}
+# 3D direction pairs (MediaPipe landmarks)
+SEGMENTS = [(11, 13), (13, 15), (12, 14), (14, 16), (23, 25), (25, 27), (24, 26), (26, 28), (29, 31), (30, 32),
+            (23, 24), (11, 12), (7, 8), (15, 19), (16, 20)]
+SEG_W = {(23, 24): 0.6, (11, 12): 0.8, (7, 8): 0.5, (29, 31): 0.6, (30, 32): 0.6, (15, 19): 0.3, (16, 20): 0.3}
+
+# joints as Euler (x, y, z) with left-side limits in degrees (BodyMotion.cpp kLeftLimits; right mirrors y, z)
+EULER = {1: ((-130, -60, -30), (40, 60, 75)), 3: ((-30, -30, -25), (35, 30, 25)), 4: ((0, -2, -2), (150, 2, 2)),
+         6: ((-30, -30, -25), (35, 30, 25)), 7: ((-45, -30, -25), (50, 30, 25)), 9: ((-30, -30, -25), (35, 30, 25)),
+         12: ((-45, -60, -40), (45, 60, 40)), 13: ((-25, -25, -15), (25, 25, 30)), 15: ((-50, -70, -40), (50, 70, 40)),
+         18: ((-3, -150, -3), (3, 0, 3)), 20: ((-90, -60, -80), (90, 60, 80))}
+RIGHT_OF = {2: 1, 5: 4, 8: 7, 14: 13, 19: 18, 21: 20}
+E_JOINTS = sorted(list(EULER) + list(RIGHT_OF))
+R6_JOINTS = [0, 16, 17]
+
+
+def _limits():
+    lo = np.zeros((len(E_JOINTS), 3))
+    hi = np.zeros((len(E_JOINTS), 3))
+    for i, j in enumerate(E_JOINTS):
+        if j in EULER:
+            lo[i], hi[i] = EULER[j]
+        else:
+            l, h = EULER[RIGHT_OF[j]]
+            lo[i] = (l[0], -h[1], -h[2])
+            hi[i] = (h[0], -l[1], -l[2])
+    return np.radians(lo), np.radians(hi)
+
+
+def _rx(a):
+    c, s, o, z = torch.cos(a), torch.sin(a), torch.ones_like(a), torch.zeros_like(a)
+    return torch.stack([o, z, z, z, c, -s, z, s, c], -1).reshape(*a.shape, 3, 3)
+
+
+def _ry(a):
+    c, s, o, z = torch.cos(a), torch.sin(a), torch.ones_like(a), torch.zeros_like(a)
+    return torch.stack([c, z, s, z, o, z, -s, z, c], -1).reshape(*a.shape, 3, 3)
+
+
+def _rz(a):
+    c, s, o, z = torch.cos(a), torch.sin(a), torch.ones_like(a), torch.zeros_like(a)
+    return torch.stack([c, -s, z, s, c, z, z, z, o], -1).reshape(*a.shape, 3, 3)
+
+
+def euler_mat(e):
+    return _rx(e[..., 0]) @ _ry(e[..., 1]) @ _rz(e[..., 2])
+
+
+def r6_mat(x):
+    a, b = x[..., :3], x[..., 3:]
+    c1 = a / a.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    b = b - (c1 * b).sum(-1, keepdim=True) * c1
+    c2 = b / b.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    return torch.stack([c1, c2, torch.cross(c1, c2, dim=-1)], -1)
+
+
+def mat_r6(R):
+    return np.concatenate([R[..., :, 0], R[..., :, 1]], -1)
+
+
+def mat_euler_np(R):
+    """inverse of Rx Ry Rz (numpy)"""
+    b = np.arcsin(np.clip(R[..., 0, 2], -1, 1))
+    a = np.arctan2(-R[..., 1, 2], R[..., 2, 2])
+    c = np.arctan2(-R[..., 0, 1], R[..., 0, 0])
+    return np.stack([a, b, c], -1)
+
+
+class Model:
+    """the body as torch tensors: FK, markers"""
+
+    def __init__(self, body):
+        self.body = body
+        self.off = torch.tensor(body.offsets, dtype=torch.float64)
+        self.J = torch.tensor(body.J, dtype=torch.float64)
+        vids = sorted({v for t, v in MARKERS.values() if t == "V"})
+        self.vids = vids
+        self.vrest = torch.tensor(body.v_rest[vids], dtype=torch.float64)
+        self.vw = torch.tensor(body.weights[vids], dtype=torch.float64)
+        self.lm = sorted(MARKERS)
+
+    def fk(self, R):
+        """R [N,24,3,3] -> G [N,24,3,3], P [N,24,3] (pelvis at 0)"""
+        G = [None] * 24
+        P = [None] * 24
+        for j in range(24):
+            p = PARENTS[j]
+            if p < 0:
+                G[j] = R[:, j]
+                P[j] = torch.zeros(R.shape[0], 3, dtype=R.dtype)
+            else:
+                G[j] = G[p] @ R[:, j]
+                P[j] = P[p] + (G[p] @ self.off[j])
+        return torch.stack(G, 1), torch.stack(P, 1)
+
+    def markers(self, G, P):
+        """[N, 33, 3] model points for the MediaPipe landmarks (unused ones are 0)"""
+        T = P - torch.einsum("njab,jb->nja", G, self.J)
+        A = torch.einsum("vj,njab->nvab", self.vw, G)
+        t = torch.einsum("vj,nja->nva", self.vw, T)
+        V = torch.einsum("nvab,vb->nva", A, self.vrest) + t
+        out = torch.zeros(G.shape[0], 33, 3, dtype=G.dtype)
+        for k, (typ, i) in MARKERS.items():
+            out[:, k] = P[:, i] if typ == "J" else V[:, self.vids.index(i)]
+        return out
+
+
+def _torso_frame(X):
+    """[N,3,3] columns x (right hip -> left hip), y (hips -> shoulders), z; X [N,33,3] (torch)"""
+    x = X[:, 23] - X[:, 24]
+    x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    y = 0.5 * (X[:, 11] + X[:, 12] - X[:, 23] - X[:, 24])
+    y = y - (y * x).sum(-1, keepdim=True) * x
+    y = y / y.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    return torch.stack([x, y, torch.cross(x, y, dim=-1)], -1)
+
+
+def spline_basis(N: int, step: float) -> np.ndarray:
+    """[N, K] uniform cubic B-spline basis, a control point every `step` frames (motion faster than ~fps/(2.5 step) Hz
+    cannot be represented: per-frame tracking noise is filtered by construction)"""
+    step = max(1.0, float(step))
+    K = int(math.ceil((N - 1) / step)) + 3
+    t = (np.arange(N)[:, None] - (np.arange(K)[None, :] - 1) * step) / step
+    a = np.abs(t)
+    return np.where(a < 1, 2 / 3 - a ** 2 + a ** 3 / 2, np.where(a < 2, (2 - a) ** 3 / 6, 0.0))
+
+
+def _gm(r2, s2):
+    """Geman-McClure on squared residuals"""
+    return r2 / (r2 + s2)
+
+
+def _smooth_fill(x, w, iters=2):
+    """fill frames without observations by linear interpolation over time (x [N, ...], w [N] bool)"""
+    x = x.copy()
+    idx = np.where(w)[0]
+    if len(idx) == 0:
+        return x
+    flat = x.reshape(len(x), -1)
+    for c in range(flat.shape[1]):
+        flat[:, c] = np.interp(np.arange(len(x)), idx, flat[idx, c])
+    return flat.reshape(x.shape)
+
+
+def init_root_rotation(world):
+    """pelvis orientation in the camera-aligned frame from hips and shoulders (as the analytic retarget did)"""
+    L, Rr = world[:, 23], world[:, 24]
+    hip_c = 0.5 * (L + Rr)
+    sh_c = 0.5 * (world[:, 11] + world[:, 12])
+    x = L - Rr
+    x /= np.linalg.norm(x, axis=1, keepdims=True) + 1e-9
+    y = sh_c - hip_c
+    y = y - (y * x).sum(1, keepdims=True) * x
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-9
+    z = np.cross(x, y)
+    return np.stack([x, y, z], -1)
+
+
+def estimate_gravity(P_cam, knee_ok, contacts_pts=None):
+    """up vector in the camera-aligned frame: the mean ankles->neck axis of frames with straight legs (falls back to
+    pelvis->neck), refined by the plane of planted foot points when they spread over the floor"""
+    ank = 0.5 * (P_cam[:, 7] + P_cam[:, 8])
+    v = P_cam[:, 12] - ank
+    if knee_ok.sum() >= 5:
+        v = v[knee_ok]
+    else:
+        v = (P_cam[:, 12] - P_cam[:, 0])
+    v = v / np.linalg.norm(v, axis=1, keepdims=True)
+    g = v.mean(0)
+    g /= np.linalg.norm(g)
+    how = "standing axis"
+    if contacts_pts is not None and len(contacts_pts) >= 30:
+        Q = contacts_pts - contacts_pts.mean(0)
+        U, S, Vt = np.linalg.svd(Q, full_matrices=False)
+        n = Vt[2] * np.sign(Vt[2] @ g)
+        spread = S[1] / max(S[0], 1e-9)
+        if S[1] / math.sqrt(len(Q)) > 0.12 and spread > 0.25 and S[2] < 0.35 * S[1] and math.degrees(math.acos(min(1.0, n @ g))) < 20:
+            g = n
+            how = "floor plane"
+    return g, how
+
+
+def rot_to_up(g):
+    """rotation that takes g to +Y (and keeps the camera's forward as close as possible)"""
+    y = g / np.linalg.norm(g)
+    z = np.array([0.0, 0.0, 1.0]) - y[2] * y
+    z /= np.linalg.norm(z)
+    x = np.cross(y, z)
+    return np.stack([x, y, z])          # rows: world axes in camera-aligned coordinates
+
+
+def detect_contacts(Pw, fps, h_tol=0.045, v_tol=0.35, min_len=3):
+    """[N, 4] planted flags for L heel, L toe, R heel, R toe points (world, +Y up)"""
+    y = Pw[..., 1]
+    floor = np.percentile(y.min(1), 10)
+    v = np.zeros_like(y)
+    v[1:-1] = np.linalg.norm(Pw[2:] - Pw[:-2], axis=-1) * fps * 0.5
+    v[0], v[-1] = v[1], v[-2]
+    c = (y - floor < h_tol) & (v < v_tol)
+    # drop blips, close short gaps
+    for k in range(c.shape[1]):
+        s = c[:, k].copy()
+        i = 0
+        while i < len(s):
+            j = i
+            while j < len(s) and s[j] == s[i]:
+                j += 1
+            if s[i] and j - i < min_len:
+                s[i:j] = False
+            elif not s[i] and j - i <= 2 and i > 0 and j < len(s):
+                s[i:j] = True
+            i = j
+        c[:, k] = s
+    return c, floor
+
+
+WEIGHTS = dict(dir3d=1.0, reproj=0.05, limits=50.0, spine=0.2, rest=0.02, smooth=60.0, smooth_rot=6000.0, smooth_root=3000.0, slide=40.0,
+               floor=20.0, penetration=40.0, fast_a0=0.03)
+
+
+def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200, 120), contacts=True, weights=None,
+               polish_iters: int = 0, knot_s: float = 0.06, verbose=False) -> dict:
+    """tr: track.track_frames output. Returns R [N,24,3,3] (gravity up), root [N,3] (x,z travel from the start,
+    y = height of the lowest foot point above the floor), contacts [N,4], camera and diagnostics."""
+    body = body or mean_body()
+    Wt = dict(WEIGHTS, **(weights or {}))
+    M = Model(body)
+    world = np.asarray(tr["world"], np.float64)
+    img = np.asarray(tr["img"], np.float64)
+    vis = np.asarray(tr["vis"], np.float64) * np.asarray(tr["present"], np.float64)[:, None]
+    fps = float(tr["fps"])
+    W, H = (int(v) for v in tr["size"])
+    N = len(world)
+    f = float(focal or max(W, H))
+    pres = vis.max(1) > 0
+    world = _smooth_fill(world, pres)
+    img = _smooth_fill(img, pres)
+    wv = np.clip((vis - 0.2) / 0.6, 0.0, 1.0)            # visibility -> weight
+
+    # ---- initial values
+    R0 = init_root_rotation(world)
+    # camera-aligned frame -> camera: (x, -y, -z); pelvis depth from the torso's pixel size
+    hip_px = 0.5 * (img[:, 23] + img[:, 24])
+    sh_px = 0.5 * (img[:, 11] + img[:, 12])
+    tors_px = np.linalg.norm(sh_px - hip_px, axis=1)
+    tors_m = np.linalg.norm(0.5 * (world[:, 11] + world[:, 12]) - 0.5 * (world[:, 23] + world[:, 24]), axis=1)
+    model_tors = float(np.linalg.norm(body.J[16] + body.J[17] - body.J[1] - body.J[2]) / 2)
+    z0 = f * model_tors / np.maximum(np.median(tors_px[pres]) if pres.any() else 100.0, 1.0)
+    z0 = np.full(N, z0)
+    z_frame = f * model_tors / np.maximum(tors_px, 1.0)
+    z0 = np.where(pres, 0.5 * z0 + 0.5 * z_frame, z0)
+    from scipy.ndimage import uniform_filter1d
+    z0 = uniform_filter1d(z0, size=min(N, 15))
+    t0 = np.stack([(hip_px[:, 0] - W / 2) * z0 / f, (hip_px[:, 1] - H / 2) * z0 / f, z0], 1)   # camera coords
+
+    dt = torch.float64
+    lo, hi = (torch.tensor(a, dtype=dt) for a in _limits())
+    E0 = np.zeros((N, len(E_JOINTS), 3))
+    E0[:, E_JOINTS.index(4), 0] = 0.1
+    E0[:, E_JOINTS.index(5), 0] = 0.1
+    E0[:, E_JOINTS.index(18), 1] = -0.2
+    E0[:, E_JOINTS.index(19), 1] = 0.2
+    rest_sh = np.zeros((N, 2, 3, 3))
+    for k, s in enumerate((1.0, -1.0)):   # arms down-ish start
+        a = math.radians(-70.0 * s)
+        rest_sh[:, k] = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+    R60 = np.concatenate([mat_r6(R0)[:, None], mat_r6(rest_sh)], 1)
+    # every trajectory is a cubic B-spline over time (controls every knot_s seconds)
+    Bn = spline_basis(N, knot_s * fps)
+    Bp = np.linalg.pinv(Bn)
+    B = torch.tensor(Bn, dtype=dt)
+    ctl = lambda x: torch.tensor(np.einsum("kn,n...->k...", Bp, x), dtype=dt).requires_grad_(True)  # noqa: E731
+    cE, cR6, cT = ctl(E0), ctl(R60), ctl(t0)
+
+    def cur():
+        return (torch.einsum("nk,k...->n...", B, cE), torch.einsum("nk,k...->n...", B, cR6),
+                torch.einsum("nk,k...->n...", B, cT))
+
+    img_t = torch.tensor(img, dtype=dt)
+    w2 = torch.tensor(wv, dtype=dt)
+    lmw = torch.tensor([W2D.get(k, 1.0) if k in MARKERS else 0.0 for k in range(33)], dtype=dt)
+    world_t = torch.tensor(world, dtype=dt)
+    Fo = _torso_frame(world_t)
+    logf = torch.zeros(1, dtype=dt, requires_grad=True)     # focal refinement (log scale)
+    scale_px = float(np.median(np.linalg.norm(img[pres][:, 27] - img[pres][:, 11], axis=1))) if pres.any() else 300.0
+    scale_px = max(scale_px, 40.0)
+    # fast motion (a sprint's leg swing): the 2D landmarks, accurate to a few pixels, show where limbs really accelerate,
+    # and there the smoothing yields; slow takes (acceleration well under fast_a0) are smoothed as before
+    fw = np.ones(max(N - 2, 1))
+    if Wt["fast_a0"] > 0 and N >= 3:
+        lj = [13, 14, 15, 16, 25, 26, 27, 28]
+        a2d = np.linalg.norm(img[2:, lj] - 2 * img[1:-1, lj] + img[:-2, lj], axis=-1).max(1) / scale_px * (30.0 / fps) ** 2
+        a2d = np.convolve(np.pad(a2d, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+        fw = 1.0 / (1.0 + (a2d / Wt["fast_a0"]) ** 2)
+    fw_t = torch.tensor(fw, dtype=dt)
+    flip = torch.tensor([1.0, -1.0, -1.0], dtype=dt)
+    e_idx = torch.tensor(E_JOINTS)
+    r6_idx = torch.tensor(R6_JOINTS)
+    eye = torch.eye(3, dtype=dt).expand(N, 24, 3, 3)
+
+    def build(E, R6):
+        R = eye.clone()
+        R[:, e_idx] = euler_mat(E)
+        R[:, r6_idx] = r6_mat(R6)
+        return R
+
+    def project(Xc):
+        z = Xc[..., 2].clamp_min(0.2)
+        ff = f * torch.exp(logf)
+        return torch.stack([ff * Xc[..., 0] / z + W / 2, ff * Xc[..., 1] / z + H / 2], -1)
+
+    con_t = None
+    floor_y = None
+    Rup_t = None
+    state = {}
+
+    def loss_fn(stage):
+        E, R6, T = cur()
+        R = build(E, R6)
+        G, P = M.fk(R)
+        X = M.markers(G, P)                               # body frame (camera-aligned axes), pelvis at 0
+        Xc = X * flip + T[:, None]                        # camera coordinates
+        L = {}
+        # 3D directions (scale-free). MediaPipe's world frame is neither camera- nor gravity-aligned, so after the first
+        # stage they are compared in each body's own hip/shoulder frame: only the posture comes from them
+        Fm = _torso_frame(X) if stage >= 1 else None
+        d3 = []
+        for a, b in SEGMENTS:
+            dm = X[:, b] - X[:, a]
+            do = world_t[:, b] - world_t[:, a]
+            dm = dm / dm.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            do = do / do.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            if Fm is not None:
+                dm = torch.einsum("nji,nj->ni", Fm, dm)
+                do = torch.einsum("nji,nj->ni", Fo, do)
+            ww = w2[:, a] * w2[:, b] * SEG_W.get((a, b), 1.0)
+            d3.append((ww * ((dm - do) ** 2).sum(-1)).mean())
+        L["dir3d"] = (1.0 if stage == 0 else Wt["dir3d"]) * sum(d3)
+        if stage >= 1:
+            uv = project(Xc)
+            r2 = (((uv - img_t) / scale_px) ** 2).sum(-1)
+            L["reproj"] = Wt["reproj"] * (w2 * lmw * _gm(r2, 0.03 ** 2)).sum(-1).mean()
+            L["focal"] = 0.05 * (logf ** 2).sum()
+        # limits (Euler box), rest prior on weakly observed joints, smoothness
+        L["limits"] = Wt["limits"] * ((torch.relu(lo - E) ** 2) + (torch.relu(E - hi) ** 2)).sum(-1).mean()
+        spine = [E_JOINTS.index(j) for j in (3, 6, 9)]
+        L["spine"] = Wt["spine"] * ((E[:, spine[0]] - E[:, spine[1]]) ** 2 + (E[:, spine[1]] - E[:, spine[2]]) ** 2).sum(-1).mean()
+        weak = [E_JOINTS.index(j) for j in (13, 14, 20, 21, 7, 8)]
+        L["rest"] = Wt["rest"] * (E[:, weak] ** 2).sum(-1).mean()
+        if N >= 3:
+            acc = Xc[2:] - 2 * Xc[1:-1] + Xc[:-2]
+            k4 = (fps / 30.0) ** 4                         # accelerations per frame^2 at 30 fps
+            L["smooth"] = Wt["smooth"] * k4 * ((acc ** 2).sum(-1) * fw_t[:, None]).mean()
+            ta = T[2:] - 2 * T[1:-1] + T[:-2]          # pelvis path; depth (z) is the noisiest
+            L["smooth_root"] = Wt["smooth_root"] * k4 * ((ta[:, 0] ** 2 + ta[:, 1] ** 2 + 4.0 * ta[:, 2] ** 2) * fw_t).mean()
+            ea = E[2:] - 2 * E[1:-1] + E[:-2]
+            ra = R6[2:] - 2 * R6[1:-1] + R6[:-2]
+            L["smooth_rot"] = Wt["smooth_rot"] * k4 * (((ea ** 2).sum(-1) * fw_t[:, None]).mean() + ((ra ** 2).sum(-1) * fw_t[:, None]).mean())
+        if stage >= 2 and con_t is not None:
+            Xw = (Xc @ Rup_t.T)                           # camera -> gravity world (rows map)
+            fp = Xw[:, [29, 31, 30, 32]]
+            v = fp[1:] - fp[:-1]
+            cm = con_t[1:] & con_t[:-1]
+            L["contact_slide"] = Wt["slide"] * ((v ** 2).sum(-1) * cm).sum() / max(1.0, float(cm.sum()))
+            h = fp[..., 1] - floor_y
+            L["contact_floor"] = Wt["floor"] * ((h ** 2) * con_t).sum() / max(1.0, float(con_t.sum()))
+            allf = Xw[:, [27, 28, 29, 30, 31, 32]][..., 1] - floor_y
+            L["penetration"] = Wt["penetration"] * (torch.relu(-allf) ** 2).mean()
+        return sum(L.values()), L, R, P, Xc
+
+    def polish(stage, n):
+        """L-BFGS finish: Adam leaves per-frame parameter noise, which shows as jitter"""
+        if n <= 0:
+            return
+        params = [cE, cR6, cT] + ([logf] if focal is None else [])
+        opt = torch.optim.LBFGS(params, lr=0.5, max_iter=n, history_size=20, line_search_fn="strong_wolfe")
+
+        def closure():
+            opt.zero_grad()
+            tot, *_ = loss_fn(stage)
+            tot.backward()
+            return tot
+        opt.step(closure)
+
+    def run(stage, n, lr):
+        opt = torch.optim.Adam([cE, cR6, cT] + ([logf] if stage >= 1 and focal is None else []), lr=lr)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, n, eta_min=lr * 0.1)
+        for it in range(n):
+            opt.zero_grad()
+            tot, L, *_ = loss_fn(stage)
+            tot.backward()
+            cT.grad[:, 2] *= 0.3 if stage == 0 else 1.0
+            opt.step()
+            sched.step()
+            if verbose and (it % 50 == 0 or it == n - 1):
+                print(stage, it, {k: round(float(v.detach()), 5) for k, v in L.items()}, 'f', round(f * float(torch.exp(logf.detach())), 1))
+        return L
+
+    run(0, iters[0], 0.04)
+    run(1, iters[1], 0.02)
+    polish(1, polish_iters)
+    with torch.no_grad():
+        _, L, R, P, Xc = loss_fn(1)
+    Xc_np = Xc.detach().numpy()
+    Xcal = Xc_np * np.array([1.0, -1.0, -1.0])            # camera-aligned axes again (y up, z to camera)
+    with torch.no_grad():
+        Ecur, _, Tcur = (x.numpy() for x in cur())
+    knees = np.abs(Ecur[:, [E_JOINTS.index(4), E_JOINTS.index(5)], 0]).max(1)
+    P_al = P.detach().numpy() * 1.0
+    # joint positions in camera-aligned axes with translation, for gravity
+    T_al = Tcur * np.array([1.0, -1.0, -1.0])
+    Pj = P_al + T_al[:, None]
+    g, how = estimate_gravity(Pj, knees < math.radians(18))
+    Rup = rot_to_up(g)
+    Xw = Xcal @ Rup.T
+    feet_w = Xw[:, [29, 31, 30, 32]]
+    con, floor = detect_contacts(feet_w, fps)
+    if contacts and con.any():
+        # refine gravity with the floor the planted points touch, then re-detect
+        g2, how2 = estimate_gravity(Pj, knees < math.radians(18), (Xcal[:, [29, 31, 30, 32]][con]))
+        if how2 == "floor plane":
+            g, how = g2, how2
+            Rup = rot_to_up(g)
+            Xw = Xcal @ Rup.T
+            con, floor = detect_contacts(Xw[:, [29, 31, 30, 32]], fps)
+        # camera -> world: camera = aligned * flip, world = aligned @ Rup.T  =>  world = cam * flip @ Rup.T
+        Rup_t = torch.tensor(np.diag([1.0, -1.0, -1.0]) @ Rup.T, dtype=dt).T
+        con_t = torch.tensor(con, dtype=torch.bool)
+        floor_y = float(floor)
+        run(2, iters[2], 0.01)
+        polish(2, polish_iters)
+        with torch.no_grad():
+            _, L, R, P, Xc = loss_fn(2)
+        Xcal = Xc.detach().numpy() * np.array([1.0, -1.0, -1.0])
+        Xw = Xcal @ Rup.T
+        con, floor = detect_contacts(Xw[:, [29, 31, 30, 32]], fps)
+
+    with torch.no_grad():
+        uv = project(Xc).numpy()
+    res_px = np.linalg.norm(uv - img, axis=-1)
+    reproj_px = {int(k): round(float(np.median(res_px[pres, k])), 1) for k in MARKERS}
+    R = R.detach().numpy().copy()
+    # pelvis orientation into the gravity frame; travel = pelvis path (x, z), y = lowest foot point above the floor
+    R[:, 0] = np.einsum("ij,njk->nik", Rup, R[:, 0])
+    with torch.no_grad():
+        Tcur = cur()[2].numpy()
+    T_al = Tcur * np.array([1.0, -1.0, -1.0])
+    pel = T_al @ Rup.T
+    lowest = Xw[:, [27, 28, 29, 30, 31, 32], 1].min(1)
+    air = np.clip(lowest - floor, 0.0, None)
+    air[air < 0.03] = 0.0
+    root = np.stack([pel[:, 0] - pel[0, 0], air, pel[:, 2] - pel[0, 2]], 1)
+    tilt = math.degrees(math.acos(float(np.clip(g @ np.array([0.0, 1.0, 0.0]), -1, 1))))
+    return dict(R=R, root=root, contacts=con, gravity=g, gravity_from=how, Rup=Rup, floor=float(floor), camera_tilt_deg=tilt, focal=f * float(torch.exp(logf)),
+                reproj_px=reproj_px, T=Tcur.copy(), losses={k: float(v) for k, v in L.items()})

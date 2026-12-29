@@ -706,7 +706,7 @@
                              "body.motion_graph.add_edge", "body.motion_graph.update_edge", "body.motion_graph.remove_edge",
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
-                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video",
+                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video", "body.motion.track_video", "body.motion.track_status", "body.motion.resolve_take", "body.motion.correct_take",
                              "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
@@ -1711,6 +1711,62 @@
                             b.markPoseDirty();
                             res["graph_json"] = outG;
                             res["nodes"] = int(b.motionGraph.nodes().size());
+                        } else if (op == "body.motion.track_video") {   // starts tracking in the background; poll body.motion.track_status
+                            std::string vp = v.value("video_path", std::string());
+                            if (vp.empty() || !fs::exists(fs::u8path(vp))) { bad("NOT_FOUND", "video file not found"); return; }
+                            std::string lerr;
+                            if (!fb::startVideoTrackJob(vp, v.value("name", std::string()), float(num("start", 0.0)), float(num("end", 0.0)), false, lerr)) { bad("BUSY", lerr); return; }
+                            const fb::VideoJob& j = fb::pollVideoJob();
+                            res["started"] = true;
+                            res["job_id"] = j.id;
+                            res["name"] = j.name;
+                            res["motion"] = fb::videoTakeMotion(j.name);
+                        } else if (op == "body.motion.track_status") {   // progress; once done, the take is loaded as "Video: <name>"
+                            fb::VideoTake take;
+                            std::string lerr;
+                            const bool fresh = fb::finishVideoJob(b, ctx.timeline, take, lerr);   // the UI may have loaded it already
+                            const fb::VideoJob& j = fb::pollVideoJob();
+                            res["job_id"] = j.id;
+                            res["running"] = j.running;
+                            res["stage"] = j.id ? j.stage : std::string("idle");
+                            res["progress"] = j.progress;
+                            res["seconds"] = j.seconds;
+                            res["name"] = j.name;
+                            if (j.finished) {
+                                res["ok"] = j.ok;
+                                if (!j.ok) res["error"] = j.error;
+                                if (j.ok && (fresh || fb::readVideoTake(j.takeJson, take, lerr))) {
+                                    res["motion"] = fb::videoTakeMotion(take.name);
+                                    res["take"] = j.takeJson;
+                                    res["duration"] = take.duration;
+                                    res["frames"] = take.frames;
+                                    res["tracked_ratio"] = take.trackedRatio;
+                                    res["fit_px"] = take.reprojPx;
+                                    res["foot_skate_cm_s"] = take.skateCmS;
+                                    res["camera_tilt_deg"] = take.cameraTiltDeg;
+                                }
+                            }
+                        } else if (op == "body.motion.resolve_take" || op == "body.motion.correct_take") {
+                            const std::string nm = v.value("name", std::string());
+                            fb::VideoTake take;
+                            std::string lerr;
+                            bool found = false;
+                            for (const auto& t : fb::listVideoTakes(cc::platform::toUtf8(cc::app::artifactsDir("motion/takes")))) if (t.name == nm) { take = t; found = true; }
+                            if (!found) { bad("NOT_FOUND", "no take named " + nm); return; }
+                            if (op == "body.motion.resolve_take") {
+                                if (!fb::startVideoResolveJob(take, float(num("smooth", 1.0)), float(num("foot_lock", 1.0)), lerr)) { bad("BUSY", lerr); return; }
+                                res["started"] = true;
+                                res["job_id"] = fb::pollVideoJob().id;
+                            } else {
+                                take.tiltDeg = std::clamp(float(num("lean_deg", take.tiltDeg)), -30.0f, 30.0f);
+                                take.rollDeg = std::clamp(float(num("roll_deg", take.rollDeg)), -30.0f, 30.0f);
+                                take.travel = std::clamp(float(num("travel", take.travel)), 0.0f, 3.0f);
+                                if (v.contains("in_place") && v["in_place"].is_boolean()) take.inPlace = v["in_place"].get<bool>();
+                                if (!fb::saveVideoTakeCorrection(take, lerr) || !fb::loadVideoTake(b, take, lerr)) { bad("FAILED", lerr); return; }
+                                res["strips_updated"] = ctx.timeline ? fb::rebakeVideoTake(*ctx.timeline, b, take.name) : 0;
+                                b.markPoseDirty();
+                            }
+                            res["motion"] = fb::videoTakeMotion(take.name);
                         } else if (op == "body.motion_graph.bake") {
                             if (!b.motionGraph.loaded() || !ctx.timeline) { bad("UNAVAILABLE", "motion graph or timeline unavailable"); return; }
                             double sec = num("seconds", 4.0);
