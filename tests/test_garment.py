@@ -116,6 +116,10 @@ def main():
         b.call("studio.wait_for_idle", timeout_ms=60000)
         tree = b.call("studio.get_ui_tree", panel="FBModifyDock", limit=3000)["controls"]
         labels = [c.get("label", "") for c in tree]
+        # the Wardrobe gallery sits above the studio: scroll to each studio control as a user would
+        for need in ("Add garment", "Fit (final)", "Simulate (preview)"):
+            if need not in labels and visible(need):
+                labels.append(need)
         check("A Wardrobe shows the Garment Studio (Add garment, Fit (final), Simulate) and no predefined garment checkboxes",
               "Add garment" in labels and "Fit (final)" in labels and "Simulate (preview)" in labels and "Jeans" not in labels and "Blouse" not in labels,
               [l for l in labels if l][:60])

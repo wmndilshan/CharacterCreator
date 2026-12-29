@@ -170,6 +170,32 @@ int main(int argc, char** argv) {
         check("composer drafts a dress (crew, short sleeves, waist darts, back zip) with its decisions", drafted,
               json{{"result", r}, {"pieces", dv.is_object() ? dv["pattern"]["pieces"].size() : 0}});
         check("garment view carries the design", dv.is_object() && dv.contains("design") && dv["design"].value("type", "") == "dress", dv.is_object() ? dv.value("design", json()) : json());
+        if (!gDress.empty()) {   // sewing check and sewing by name (GarmentSewing.hpp through the engine commands)
+            const json chk = e.command({{"op", "sewing_check"}, {"instance", gDress}});
+            check("sewing check of the composed dress: every seam has a status, no length problem",
+                  chk.value("ok", false) && chk["seams"].size() == dv["pattern"]["seams"].size() && chk.value("problems", -1) == 0, chk.value("summary", json()));
+            json side;
+            for (const auto& s : chk["seams"])
+                if (!s.value("same_piece", true) && s["a"].value("edge_name", "") == s["b"].value("edge_name", "")) { side = s; break; }
+            if (side.is_object()) {
+                const uint64_t revSew = e.revision();
+                e.command({{"op", "garment_command"}, {"instance", gDress}, {"command", {{"op", "remove_seam"}, {"seam", side["id"]}}}});
+                const json chk2 = e.command({{"op", "sewing_check"}, {"instance", gDress}});
+                bool suggested = false;
+                for (const auto& sg : chk2["suggestions"])
+                    suggested |= sg["a"].value("edge_name", "") == side["a"].value("edge_name", "") && sg["b"].value("edge_name", "") == side["b"].value("edge_name", "");
+                check("an unsewn side seam is suggested again", suggested, chk2.value("suggestions", json()));
+                r = e.command({{"op", "sew_edges"}, {"instance", gDress},
+                               {"a", {{"piece", side["a"]["piece_name"]}, {"edge", side["a"]["edge_name"]}}},
+                               {"b", {{"piece", side["b"]["piece_name"]}, {"edge", side["b"]["edge_name"]}}}});
+                const json chk3 = e.command({{"op", "sewing_check"}, {"instance", gDress}});
+                check("sew_edges sews two edges named by piece and edge name", r.value("ok", false) && chk3["seams"].size() == chk["seams"].size(), r);
+                r = e.command({{"op", "sew_edges"}, {"instance", gDress}, {"a", {{"piece", "Sleeve"}, {"edge", "Cap"}}}, {"b", {{"piece", 1}, {"edge", 1}}}});
+                check("sew_edges refuses an unknown piece and lists the pieces", !r.value("ok", true) && r.value("error_code", "") == "UNKNOWN_EDGE" &&
+                      r.value("error", "").find("Bodice") != std::string::npos, r);
+                check("undo the sewing steps", e.undo() && e.undo() && e.revision() == revSew);
+            } else check("the composed dress has a side seam to unsew", false, chk.value("seams", json()));
+        }
         std::set<std::string> opts, perGarment;
         for (const auto& p : e.simulationOptions()) opts.insert(p.value("name", ""));
         if (dv.is_object()) for (const auto& p : dv["parameters"]) perGarment.insert(p.value("name", ""));

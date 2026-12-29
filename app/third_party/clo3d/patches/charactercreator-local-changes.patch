@@ -1,4 +1,5 @@
 diff --git a/cpp/fitting/AvatarGarments.h b/cpp/fitting/AvatarGarments.h
+index 24529b1..2fc10f6 100644
 --- a/cpp/fitting/AvatarGarments.h
 +++ b/cpp/fitting/AvatarGarments.h
 @@ -1,6 +1,7 @@
@@ -9,7 +10,7 @@ diff --git a/cpp/fitting/AvatarGarments.h b/cpp/fitting/AvatarGarments.h
  #include "../avatar/BodyLandmarks.h"
  #include "../avatar/MotionController.h"
  #include "GarmentDetails.h"
-@@ -90,10 +91,12 @@
+@@ -90,10 +91,12 @@ public:
      // torso; each sleeve panel is wrapped on a cylinder around its upper arm (cap top over the shoulder, underarm seam
      // under the arm), radius max(armRadius + 2.5 cm, sleeve width / 2 pi).
      static AvatarGarment setInSleeveTee(const BodyLandmarks& L, const std::array<Vec3, kSmplJointCount>& poseJoints,
@@ -25,6 +26,7 @@ diff --git a/cpp/fitting/AvatarGarments.h b/cpp/fitting/AvatarGarments.h
          float capHeight = 0.0f;
          for (const auto& e : g.pattern.panels[2].semanticEdges)
 diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
+index 13eff50..cd18151 100644
 --- a/cpp/fitting/BlouseGarments.h
 +++ b/cpp/fitting/BlouseGarments.h
 @@ -7,6 +7,7 @@
@@ -35,7 +37,7 @@ diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
  #include "AvatarGarments.h"
  #include "BodiceArrangement.h"
  #include "FabricPresets.h"
-@@ -24,6 +25,21 @@
+@@ -24,6 +25,21 @@ struct BlouseStyle {
      // 6 buttons: all 11 ZD_ECN clips within limits at Accurate; front gap max 27 mm / mean 11 mm after the fit.
      // 9 buttons reduce the gap (18 / 8 mm) but raised Accurate Jump stretch p95 from 16.4% to 20.2% (over the limit).
      int buttons = 6;
@@ -57,7 +59,7 @@ diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
  };
  
  class BlouseGarments {
-@@ -38,8 +54,11 @@
+@@ -38,8 +54,11 @@ public:
          b.hemY = L.leftHip.y - st.hemBelowHip;
          b.hemX = 0.25f * (L.trunk.girthAt(b.hemY) * (1.0f + st.hipEase) + allowance);
          b.neckHalfWidth = st.neckHalfWidth;
@@ -70,7 +72,7 @@ diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
          p.frontNeckDepth = st.frontNeckDepth;
          p.waistY = L.naturalWaistY;
          p.waistX = 0.25f * (L.naturalWaistGirth * (1.0f + st.waistEase) + allowance);
-@@ -64,19 +83,63 @@
+@@ -64,19 +83,63 @@ public:
          const SetInSleeveTeeParameters& b = p.base;
          g.pattern = BlousePatternGenerator::generate(p);
          const float cap = capHeight(g.pattern);
@@ -138,7 +140,7 @@ diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
  
          addDetails(g, p, buttonY);
          g.sim.postCollisionSeamPasses = 1;   // as both tees (armpit pinch)
-@@ -97,6 +160,7 @@
+@@ -97,6 +160,7 @@ public:
          D.addEdgeOffset(s, "Hem", 0.008f);
          D.addEdgeOffset(s, "Sleeve Hem", 0.010f);
          D.addEdgeOffset(s, "Neckline", 0.006f);
@@ -147,9 +149,10 @@ diff --git a/cpp/fitting/BlouseGarments.h b/cpp/fitting/BlouseGarments.h
          for (float y : buttonY) D.addDisc(s, 1, Vec2(-0.011f, y), 0.0055f, 0.002f);   // right front (x < 0 inside)
          (void)p;
 diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
+index 731ba91..b5e7235 100644
 --- a/cpp/fitting/GarmentConversion.h
 +++ b/cpp/fitting/GarmentConversion.h
-@@ -48,9 +48,16 @@
+@@ -48,9 +48,16 @@ inline Capability capability(const std::string& style) {
          return {style, false, "PLACEMENT_NOT_SERIALIZABLE",
                  "set-in sleeves are wrapped on cylinders around the A-pose arm joints by generator closures"};
      if (style == "revised_skirt")
@@ -169,7 +172,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
      return {style, false, "NOT_A_REGISTERED_STYLE", "'" + style + "' is not a registered garment style"};
  }
  
-@@ -61,10 +68,10 @@
+@@ -61,10 +68,10 @@ inline std::vector<Capability> capabilities() {
      return out;
  }
  
@@ -183,7 +186,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
      unsupported.clear();
      if (arr.size() != g.panels.size()) { unsupported.push_back("arrangement count differs from the panel count"); return false; }
      pat::PatternData d;
-@@ -78,7 +85,8 @@
+@@ -78,7 +85,8 @@ inline bool garmentToPattern(const Garment& g, const std::vector<PanelArrangemen
      for (size_t pi = 0; pi < g.panels.size(); ++pi) {
          const Panel& panel = g.panels[pi];
          const PanelArrangement& a = arr[pi];
@@ -193,7 +196,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
          pat::Piece piece;
          piece.id = panel.id.value;
          piece.name = panel.name;
-@@ -92,6 +100,31 @@
+@@ -92,6 +100,31 @@ inline bool garmentToPattern(const Garment& g, const std::vector<PanelArrangemen
          piece.placement.yOffset = a.yOffset;
          piece.placement.back = a.back;
          const size_t n = panel.semanticEdges.size();
@@ -225,7 +228,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
          for (size_t k = 0; k < n; ++k) {
              const Edge& e = panel.semanticEdges[k];
              const Edge& next = panel.semanticEdges[(k + 1) % n];
-@@ -109,18 +142,30 @@
+@@ -109,18 +142,30 @@ inline bool garmentToPattern(const Garment& g, const std::vector<PanelArrangemen
                  start = b->p0; end = b->p3;
                  ed.curved = true; ed.c1 = b->p1; ed.c2 = b->p2;
              } else {
@@ -260,7 +263,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
          for (const InternalLine& il : panel.internalLines) {
              pat::InternalLine pl;
              pl.id = d.allocId();
-@@ -128,6 +173,19 @@
+@@ -128,6 +173,19 @@ inline bool garmentToPattern(const Garment& g, const std::vector<PanelArrangemen
              if (il.curve) pl.points = {il.curve->evaluate(0.0f), il.curve->evaluate(1.0f)};
              piece.lines.push_back(pl);
          }
@@ -280,7 +283,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
          d.pieces.push_back(std::move(piece));
      }
      for (const Seam& s : g.seams) d.seams.push_back({s.id.value, {s.panelA.value, s.edgeA.value}, {s.panelB.value, s.edgeB.value}});
-@@ -146,26 +204,153 @@
+@@ -146,26 +204,153 @@ struct ConversionResult {
      nlohmann::json settingDifferences = nlohmann::json::array();   // generator setting the pattern path does not carry over
  };
  
@@ -442,7 +445,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
      // Verify: build the pattern through the pattern path.
      doc::GarmentDocument pd = doc::createDefault("pattern", component.name);
      pd.fabrics = component.fabrics.empty() ? pd.fabrics : component.fabrics;
-@@ -177,7 +362,6 @@
+@@ -177,7 +362,6 @@ inline ConversionResult convertRegistered(const doc::GarmentDocument& component,
      r.generatorFingerprint = doc::computeSewnFingerprint(generator.sewn);
      r.patternFingerprint = doc::computeSewnFingerprint(built.sewn);
      r.constructionIdentical = r.generatorFingerprint == r.patternFingerprint;
@@ -450,7 +453,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
      auto diff = [&](const char* name, double a, double b) {
          if (a != b) r.settingDifferences.push_back({{"setting", name}, {"generator", a}, {"pattern", b}});
      };
-@@ -198,7 +382,7 @@
+@@ -198,7 +382,7 @@ inline ConversionResult convertRegistered(const doc::GarmentDocument& component,
      diff("fit.maxSteps", generator.fit.maxSteps, built.fit.maxSteps);
      diff("fit.seamClosingSteps", generator.fit.seamClosingSteps, built.fit.seamClosingSteps);
      if (!generator.details.empty()) r.settingDifferences.push_back({{"setting", "details"}, {"generator", "render-only garment details"}, {"pattern", "none"}});
@@ -460,6 +463,7 @@ diff --git a/cpp/fitting/GarmentConversion.h b/cpp/fitting/GarmentConversion.h
          r.errorMessage = "the converted pattern builds a different construction (fingerprint " + doc::hex64(r.patternFingerprint) +
                           " vs generator " + doc::hex64(r.generatorFingerprint) + ")";
 diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
+index 6bd673d..e797107 100644
 --- a/cpp/fitting/GarmentDocument.h
 +++ b/cpp/fitting/GarmentDocument.h
 @@ -22,6 +22,8 @@
@@ -471,7 +475,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
  #include "TrouserGarments.h"
  #include <nlohmann/json.hpp>
  
-@@ -124,18 +126,22 @@
+@@ -124,18 +126,22 @@ inline bool parseFabricPresetId(const std::string& s, FabricPresetId& out) {
  inline FabricPresetId defaultFabricPresetForKind(const std::string& kind) {
      if (kind == "jeans" || kind == "shorts") return FabricPresetId::Denim;
      if (kind == "boxer_shorts" || kind == "blouse") return FabricPresetId::WovenBlouse;
@@ -496,7 +500,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      if (kind == "jeans" || kind == "shorts" || kind == "boxer_shorts" || kind == "briefs" || kind == "boxer_briefs")
          return MotionController::kTrouserFitClip;
      return -1;
-@@ -278,6 +284,10 @@
+@@ -278,6 +284,10 @@ struct RevisionEntry {
  
  struct SetInTeeStyle {
      float chestEase = 0.12f;
@@ -507,7 +511,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
  };
  
  struct RevisedSkirtStyle {
-@@ -354,6 +364,9 @@
+@@ -354,6 +364,9 @@ struct GarmentDocument {
      BlouseStyle blouseStyle{};
      SetInTeeStyle setInTeeStyle{};
      RevisedSkirtStyle revisedSkirtStyle{};
@@ -517,7 +521,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
  
      MaterialAssignment material;
      AppearanceSettings appearance;
-@@ -421,7 +434,7 @@
+@@ -421,7 +434,7 @@ struct ParameterSpec {
  inline const std::vector<std::string>& supportedGarmentKinds() {
      static const std::vector<std::string> kinds = {
          "jeans", "shorts", "boxer_shorts", "briefs", "boxer_briefs", "blouse", "setin_tee", "revised_skirt", "pattern",
@@ -526,7 +530,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      };
      return kinds;
  }
-@@ -465,6 +478,9 @@
+@@ -465,6 +478,9 @@ inline GarmentDocument createDefault(const std::string& kind, const std::string&
      } else if (doc.garmentKind == "blouse") {
          doc.name = customName.empty() ? "Women's Blouse" : customName;
          doc.blouseStyle = BlouseStyle{};
@@ -536,7 +540,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      } else if (doc.garmentKind == "setin_tee") {
          doc.name = customName.empty() ? "Set-in Sleeve Tee" : customName;
          doc.setInTeeStyle = SetInTeeStyle{};
-@@ -475,6 +491,21 @@
+@@ -475,6 +491,21 @@ inline GarmentDocument createDefault(const std::string& kind, const std::string&
          doc.name = customName.empty() ? "A-line Skirt" : customName;   // AvatarGarments::skirt (body-sized, no style parameters)
      } else if (doc.garmentKind == "fitted_tee") {
          doc.name = customName.empty() ? "Grown-on Sleeve Tee" : customName;   // AvatarGarments::fittedTee (body-sized)
@@ -558,7 +562,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      } else if (doc.garmentKind == "pattern" || doc.garmentKind == "outfit") {
          // Free-form pattern: starts empty (or from createPatternDocument's template); one default library fabric.
          // Outfit: starts without garments; the same one-fabric library (shared by all its instances).
-@@ -600,16 +631,47 @@
+@@ -600,16 +631,47 @@ inline std::vector<ParameterSpec> listParameters(const GarmentDocument& doc) {
          addF("hipEase", "Hip ease", "ratio", 0.02, 0.30, s.hipEase);
          addF("hemBelowHip", "Hem below hip", "m", -0.10, 0.20, s.hemBelowHip);
          addF("sleeveEase", "Sleeve ease", "ratio", 0.10, 0.60, s.sleeveEase);
@@ -608,7 +612,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      }
  
      // Shared simulation & resolution fields
-@@ -1012,15 +1074,45 @@
+@@ -1012,15 +1074,45 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
          else if (param == "hemBelowHip") s.hemBelowHip = nextVal.get<float>();
          else if (param == "sleeveEase") s.sleeveEase = nextVal.get<float>();
          else if (param == "elbowOvershoot") s.elbowOvershoot = nextVal.get<float>();
@@ -655,7 +659,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      }
  
      doc.revision++;
-@@ -1145,7 +1237,17 @@
+@@ -1145,7 +1237,17 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks&
              FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
          }
      } else if (doc.garmentKind == "setin_tee") {
@@ -674,7 +678,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
          if (doc.material.presetOverride) {
              FabricPresetId pid{};
              parseFabricPresetId(doc.material.presetId, pid);
-@@ -1167,6 +1269,21 @@
+@@ -1167,6 +1269,21 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks&
              parseFabricPresetId(doc.material.presetId, pid);
              FabricPresets::apply(FabricPresets::get(pid), outGarment.sim);
          }
@@ -696,7 +700,7 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
      } else if (doc.garmentKind == "outfit") {
          return ValidationResult::fail("OUTFIT_BUILD_REQUIRED", "garmentKind",
                                        "an outfit is built by the outfit builder (OutfitBuilder.h: buildOutfit), not as one garment");
-@@ -1618,6 +1735,9 @@
+@@ -1618,6 +1735,9 @@ inline ValidationResult fromJson(const nlohmann::json& root, GarmentDocument& ou
          doc.blouseStyle = scratch.blouseStyle;
          doc.setInTeeStyle = scratch.setInTeeStyle;
          doc.revisedSkirtStyle = scratch.revisedSkirtStyle;
@@ -707,9 +711,10 @@ diff --git a/cpp/fitting/GarmentDocument.h b/cpp/fitting/GarmentDocument.h
  
      if (root.contains("material")) {
 diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
+index 8ba2691..f949f5b 100644
 --- a/cpp/fitting/GarmentSimulation.h
 +++ b/cpp/fitting/GarmentSimulation.h
-@@ -81,6 +81,10 @@
+@@ -81,6 +81,10 @@ struct ClothSimSettings {
          std::vector<std::string> heldEdges;   // band edges that stay where they were fitted (the top edge of a strapless garment: boned or taped)
      } bandRide;
      int postCollisionSeamPasses = 0; // extra sewing re-solve + re-projection passes per substep (0 = off)
@@ -720,7 +725,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
      // Per-particle values for multi-garment outfits (OutfitBuilder.h, phase 13). Both empty by default: the scalars
      // above apply to every particle and the arithmetic is exactly the single-garment path. When set (one entry per
      // particle): body friction of each particle (its garment's fabric), and the number of post-collision seam passes
-@@ -269,6 +273,7 @@
+@@ -269,6 +273,7 @@ public:
          ride_ = other.ride_;
          seamInitialGap_ = other.seamInitialGap_;
          seamHinges_ = other.seamHinges_;
@@ -728,7 +733,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
          initialPenetrationsResolved_ = other.initialPenetrationsResolved_;
          clusterPairsAdded_ = other.clusterPairsAdded_;
          sewn_ = other.sewn_;
-@@ -411,6 +416,8 @@
+@@ -411,6 +416,8 @@ public:
          if (fs.bindBandAtStart) { bindBand(fitBand_); fitBand_.clear(); }
          buildTethers();
          fitGravity_ = solver_.gravity;
@@ -737,7 +742,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
          fitStep_ = 0;
          fitMilliseconds_ = 0.0;
          fitting_ = true;
-@@ -437,6 +444,8 @@
+@@ -437,6 +444,8 @@ public:
              solver_.gravity = fitGravity_ * gravityRamp;
              for (size_t k = 0; k < solver_.sewingConstraints.size(); ++k)
                  solver_.sewingConstraints[k].restDistance = seamInitialGap_[k] * (1.0f - progress);
@@ -746,7 +751,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
              bandTargets_ = fitBand_;
              bandPull_ = fs.bandStrength * progress;
              lastDt_ = fs.dt;
-@@ -449,11 +458,29 @@
+@@ -449,11 +458,29 @@ public:
              // the garment cannot slide down when gravity is applied.
              if (fitStep_ == std::max(fs.seamClosingSteps, 1)) enableSeamBending();
              if (fitStep_ == std::max(fs.seamClosingSteps, 1)) { bindBand(fitBand_); bandTargets_.clear(); fitBand_.clear(); }
@@ -779,7 +784,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
                  r.converged = true;
                  more = false;
              }
-@@ -468,6 +495,8 @@
+@@ -468,6 +495,8 @@ public:
          FitReport r = fitReport_;
          if (!collider_) return r;
          fitting_ = false;
@@ -788,7 +793,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
          solver_.gravity = fitGravity_;
          bandTargets_.clear();
          enableSeamBending();
-@@ -627,6 +656,7 @@
+@@ -627,6 +656,7 @@ private:
          guard_ = ClothCrossingGuard();
          guardStats_ = {};
          seamInitialGap_.clear();
@@ -796,7 +801,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
          seamHinges_.clear();
          bandTargets_.clear();
          garment_ = SewnGarment();
-@@ -875,8 +905,11 @@
+@@ -875,8 +905,11 @@ private:
                      if (solver_.positions[c.p2] != p2Before) reprojectMask_[c.p2] = 1;
                  }
                  projectionCache_.only = &reprojectMask_;
@@ -810,7 +815,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
                  projectionCache_.only = nullptr;
                  ps.corrected += again.corrected;
                  ps.sumCorrection += again.sumCorrection;
-@@ -1729,6 +1762,35 @@
+@@ -1729,6 +1762,35 @@ private:
          return resolved;
      }
  
@@ -846,7 +851,7 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
      void seamGapStats(float& mx, float& mean) const {
          mx = 0.0f; mean = 0.0f;
          for (const auto& c : solver_.sewingConstraints) {
-@@ -1767,6 +1829,7 @@
+@@ -1767,6 +1829,7 @@ private:
      bool bandSewnTogether_ = false;
      bool bandEven_ = false;
      std::vector<float> seamInitialGap_;
@@ -855,9 +860,10 @@ diff --git a/cpp/fitting/GarmentSimulation.h b/cpp/fitting/GarmentSimulation.h
      std::vector<uint32_t> bandTargets_;
      float bandPull_ = 0.0f;
 diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
+index 0a5bd4a..6e1c724 100644
 --- a/cpp/fitting/OutfitBuilder.h
 +++ b/cpp/fitting/OutfitBuilder.h
-@@ -40,6 +40,9 @@
+@@ -40,6 +40,9 @@ struct InstancePart {
      std::string instanceId, name, kind, fabricId;
      int layer = 0;                     // document layer value
      uint8_t collisionLayer = 0;        // index in the combined garment (0 = innermost)
@@ -867,7 +873,7 @@ diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
      size_t vertexBegin = 0, vertexEnd = 0, triangleBegin = 0, triangleEnd = 0;
      uint64_t constructionFingerprint = 0;   // the garment as built (before placement)
      // Panel index range in the combined garment (SewnGarment::vertexPanel) and the panel names, kept so reports can
-@@ -250,6 +253,9 @@
+@@ -250,6 +253,9 @@ inline Plan plan(const doc::GarmentDocument& outfit, const BodyLandmarks& L, con
          part.kind = i->garment.garmentKind;
          part.fabricId = i->fabricId;
          part.layer = i->layer;
@@ -877,7 +883,7 @@ diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
          doc::GarmentDocument component = doc::componentDocument(outfit, *i);
          const doc::ValidationResult b = doc::buildGarment(component, L, aPoseJoints, part.garment);
          if (!b.valid) {
-@@ -375,6 +381,8 @@
+@@ -375,6 +381,8 @@ inline void append(SewnGarment& s, const SewnGarment& g) {
      for (uint32_t i : g.flatMesh.indices) { s.flatMesh.indices.push_back(base + i); s.placedMesh.indices.push_back(base + i); }
      const uint32_t seamBase = static_cast<uint32_t>(s.seamsBuilt);
      for (const SewingPair& sp : g.sewing) s.sewing.push_back({base + sp.a, base + sp.b, seamBase + sp.seam});
@@ -886,7 +892,7 @@ diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
      s.seamsBuilt += g.seamsBuilt;
      for (const auto& e : g.gathered) s.gathered.push_back({base + e.a, base + e.b, e.length});
      for (const auto& [key, verts] : g.edgeVertices) {
-@@ -477,6 +485,9 @@
+@@ -477,6 +485,9 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
      combined.sewn.triangleMaterial.clear();
      combined.sewn.vertexLayer.clear();
      combined.sim.collision.layerPairs.clear();
@@ -896,7 +902,7 @@ diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
      combined.sim.layerSplit = 0;
      combined.fit.bandEdges.clear();
      combined.sim.bodyTriangleGroups.clear();
-@@ -533,7 +544,9 @@
+@@ -533,7 +544,9 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
              for (size_t pn = 0; pn < part.panelNames.size(); ++pn)
                  combined.sim.panelGrainDirUV.push_back(pn < g.sim.panelGrainDirUV.size() ? g.sim.panelGrainDirUV[pn] : Vec2(0.0f));
          }
@@ -908,9 +914,21 @@ diff --git a/cpp/fitting/OutfitBuilder.h b/cpp/fitting/OutfitBuilder.h
          for (const std::string& b : g.sim.bandRide.heldEdges) held.push_back(part.instanceId + ":" + b);
          for (const std::string& b : g.sim.bandRide.firmEdges) firm.push_back(part.instanceId + ":" + b);
 diff --git a/cpp/fitting/PatternCommands.h b/cpp/fitting/PatternCommands.h
+index b9053ee..2d6ea9d 100644
 --- a/cpp/fitting/PatternCommands.h
 +++ b/cpp/fitting/PatternCommands.h
-@@ -881,7 +881,8 @@
+@@ -270,7 +270,9 @@ inline nlohmann::json patternView(const GarmentDocument& d) {
+         const int ea = pa ? pat::edgeIndex(*pa, s.a.edge) : -1, eb = pb ? pat::edgeIndex(*pb, s.b.edge) : -1;
+         seams.push_back({{"id", s.id}, {"a", {{"piece", s.a.piece}, {"edge", s.a.edge}}}, {"b", {{"piece", s.b.piece}, {"edge", s.b.edge}}},
+                          {"length_a_m", ea >= 0 ? pat::edgeLength(*pa, ea) : 0.0f}, {"length_b_m", eb >= 0 ? pat::edgeLength(*pb, eb) : 0.0f},
+-                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"}});
++                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"},
++                         // CharacterCreator: the seam's kind, so editors and agents can tell an eased or gathered seam from a mismatch
++                         {"gather", s.gather}, {"ply", s.ply}, {"closure", s.closure}});
+     }
+     const nlohmann::json full = toJson(d);
+     return {{"garmentKind", d.garmentKind}, {"editable", d.garmentKind == "pattern"}, {"pieces", pieces}, {"seams", seams},
+@@ -881,7 +883,8 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
          GarmentInstance& src = instance(next, c);
          if (!ctx || !ctx->landmarks || !ctx->aPoseJoints) throw Fail{"BODY_REQUIRED", "conversion builds both forms on the avatar; no body context was given"};
          const bool keep = c.contains("keepOriginal") ? boolArg(c, "keepOriginal") : true;
@@ -921,9 +939,10 @@ diff --git a/cpp/fitting/PatternCommands.h b/cpp/fitting/PatternCommands.h
          GarmentInstance out;
          out.garment = createDefault("pattern", src.garment.name + " (pattern)", actor, source);
 diff --git a/cpp/fitting/SareeOutfit.h b/cpp/fitting/SareeOutfit.h
+index 67dacfd..8b4d007 100644
 --- a/cpp/fitting/SareeOutfit.h
 +++ b/cpp/fitting/SareeOutfit.h
-@@ -279,7 +279,7 @@
+@@ -279,7 +279,7 @@ public:
          sim.layerSplit = 0;
          sim.collision.selfThickness = 0.003f;
          sim.collision.restExclusion = 0.02f;
@@ -932,7 +951,7 @@ diff --git a/cpp/fitting/SareeOutfit.h b/cpp/fitting/SareeOutfit.h
          sim.collision.selfInIterations = true;
          sim.collision.detectMargin = 0.0f;
          sim.collision.edgeEdge = false;
-@@ -414,8 +414,8 @@
+@@ -414,8 +414,8 @@ public:
          }
          // 6. collision matrix entries of the saree (blouse -> saree, petticoat -> saree, saree self).
          ClothSimSettings& sim = out.garment.sim;
@@ -944,9 +963,10 @@ diff --git a/cpp/fitting/SareeOutfit.h b/cpp/fitting/SareeOutfit.h
          // Markers.
          for (size_t k = 0; k < out.drape.tuck.size(); k += 3) out.attachmentMarkers.addVertexDisc(out.sareeVertex(out.drape.tuck[k]), 0.006f, 0.003f, 2);
 diff --git a/cpp/garment/SewnGarmentBuilder.h b/cpp/garment/SewnGarmentBuilder.h
+index 8dfb948..7ab1c2d 100644
 --- a/cpp/garment/SewnGarmentBuilder.h
 +++ b/cpp/garment/SewnGarmentBuilder.h
-@@ -56,6 +56,13 @@
+@@ -56,6 +56,13 @@ struct SewnGarment {
      GarmentMesh flatMesh;                 // pattern-space rest geometry (z = 0)
      GarmentMesh placedMesh;               // 3D arrangement (same topology)
      std::vector<SewingPair> sewing;
@@ -961,9 +981,10 @@ diff --git a/cpp/garment/SewnGarmentBuilder.h b/cpp/garment/SewnGarmentBuilder.h
      // Vertex indices along each semantic edge (keyed by panel index, edge id), in curve parameter order.
      std::map<std::pair<size_t, uint64_t>, std::vector<uint32_t>> edgeVertices;
 diff --git a/cpp/pattern/BlousePatternGenerator.h b/cpp/pattern/BlousePatternGenerator.h
+index ade6133..37fc054 100644
 --- a/cpp/pattern/BlousePatternGenerator.h
 +++ b/cpp/pattern/BlousePatternGenerator.h
-@@ -83,6 +83,37 @@
+@@ -83,6 +83,37 @@ public:
          return g;
      }
  
@@ -1002,9 +1023,10 @@ diff --git a/cpp/pattern/BlousePatternGenerator.h b/cpp/pattern/BlousePatternGen
  
      // Front neckline half from the neck point (side * neckHalfWidth, neckBaseY) to centre front: the first half of the
 diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollider.h
+index e84a006..8579028 100644
 --- a/cpp/scene/DeformableBodyCollider.h
 +++ b/cpp/scene/DeformableBodyCollider.h
-@@ -422,7 +422,10 @@
+@@ -422,7 +422,10 @@ public:
          lo[r] = glm::min(lo[r], query_[v]);
          hi[r] = glm::max(hi[r], query_[v]);
        }
@@ -1016,7 +1038,7 @@ diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollid
          const int own = vertexRegion_[v] & (kRegions - 1);
          const Vec3 q = query_[v];
          bool inBox = false;
-@@ -433,11 +436,23 @@
+@@ -433,11 +436,23 @@ public:
          candidate[v] = inBox ? 1 : 0;
        }
      }
@@ -1042,7 +1064,7 @@ diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollid
        const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]],
                   c = query_[indices_[3 * t + 2]];
        const Vec3 n = glm::cross(b - a, c - a);
-@@ -851,7 +866,12 @@
+@@ -851,7 +866,12 @@ public:
      if (!armSideQueries_)
        return;
      armOuter_.assign(triangleCount(), 0);
@@ -1056,7 +1078,7 @@ diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollid
        if (!armTri_[t] || (!disabled_.empty() && disabled_[t]))
          continue;
        const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]],
-@@ -895,11 +915,15 @@
+@@ -895,11 +915,15 @@ public:
          cache->lastTriangle.assign(positions.size(), UINT32_MAX);
        cache->corrected.assign(positions.size(), 0);
      }
@@ -1075,7 +1097,7 @@ diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollid
        Vec3 &p = positions[i];
        const bool trunk = armSide != nullptr && armSide->mode != 0 &&
                           i < armSide->trunk.size() && armSide->trunk[i] &&
-@@ -934,7 +958,7 @@
+@@ -934,7 +958,7 @@ public:
          }
        }
        if (!c.found || (!inside && c.signedDistance >= thickness))
@@ -1084,7 +1106,7 @@ diff --git a/cpp/scene/DeformableBodyCollider.h b/cpp/scene/DeformableBodyCollid
        if (cache)
          cache->corrected[i] = 1;
        const Vec3 corrected = c.point + c.normal * thickness;
-@@ -1003,6 +1027,22 @@
+@@ -1003,6 +1027,22 @@ public:
        s.corrected++;
        s.maxCorrection = std::max(s.maxCorrection, magnitude);
        s.sumCorrection += magnitude;

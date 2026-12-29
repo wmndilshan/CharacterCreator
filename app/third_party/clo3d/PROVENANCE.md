@@ -51,6 +51,7 @@ carried over by a three-way merge per header (base `8dc35d5`, local, upstream `e
 needed two adjacent additions kept side by side, and `copyStateFrom` now copies `bastingBegin_` (marked
 `CharacterCreator:`). Ten headers were added for the include closure (garment composer, measured fabric, constrained
 triangulation, crossing guard, thread-aligned membrane, fabric measurement data, atomic file, background job,
-validators). `patches/charactercreator-local-changes.patch` was regenerated against `e251ab8` (11 headers, 54 hunks) and
-applies cleanly to it. Uncommitted work in `D:\clo3d` (phase 22) is not included. `D:\clo3d` was only read.
+validators). `patches/charactercreator-local-changes.patch` was regenerated against `e251ab8` (11 headers, 55 hunks) and
+applies cleanly to it. The 55th hunk: `patternView` lists each seam's `gather`, `ply` and `closure` (marked
+`CharacterCreator:`), which the sewing check needs to tell a gathered seam from a length mismatch. Uncommitted work in `D:\clo3d` (phase 22) is not included. `D:\clo3d` was only read.
 Details and measurements: `docs/architecture/clo3d_integration.md`.

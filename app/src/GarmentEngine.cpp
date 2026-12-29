@@ -10,6 +10,7 @@
 #include "fitting/GarmentDetails.h"
 #include "fitting/OutfitBuilder.h"
 #include "fitting/PatternCommands.h"
+#include "GarmentSewing.hpp"
 #include "fitting/SareeOutfit.h"
 #include "fitting/SchoolUniformGarments.h"
 
@@ -453,6 +454,36 @@ json GarmentEngine::command(const json& cmd, bool dryRun) {
 
 json GarmentEngine::commands(const json& list) {
     if (!list.is_array() || list.empty()) return {{"ok", false}, {"error_code", "INVALID_ARGUMENTS"}, {"error", "commands must be a non-empty array"}};
+    // CharacterCreator: sewing by name. "sewing_check" is read-only (one command alone); "sew_edges" names its two
+    // edges by id or by name and becomes the clo3d add_seam on that garment.
+    if (list.size() == 1 && list[0].is_object() && list[0].value("op", std::string()) == "sewing_check")
+        return sewingCheck(list[0].value("instance", std::string()));
+    bool rewrite = false;
+    for (const auto& c : list) rewrite |= c.is_object() && c.value("op", std::string()) == "sew_edges";
+    if (rewrite) {
+        json out = json::array();
+        for (size_t i = 0; i < list.size(); ++i) {
+            const json& c = list[i];
+            if (!c.is_object() || c.value("op", std::string()) != "sew_edges") { out.push_back(c); continue; }
+            auto bad = [&](const std::string& code, const std::string& msg) {
+                return json{{"ok", false}, {"failed_index", i}, {"error_code", code}, {"error", msg}, {"issues", json::array()}, {"applied", 0}};
+            };
+            const std::string inst = c.value("instance", std::string());
+            const json v = garmentView(inst);
+            if (!v.value("ok", false)) return bad("UNKNOWN_INSTANCE", "no garment '" + inst + "'");
+            if (v.value("control", std::string()) != "editable_pattern" || !v.contains("pattern"))
+                return bad("NOT_EDITABLE", "'" + inst + "' is not an editable pattern: convert it first (convert_garment_to_pattern)");
+            uint64_t pa = 0, ea = 0, pb = 0, eb = 0;
+            std::string err;
+            if (!sewing::resolveEdge(v["pattern"], c.value("a", json()), pa, ea, err)) return bad("UNKNOWN_EDGE", "a: " + err);
+            if (!sewing::resolveEdge(v["pattern"], c.value("b", json()), pb, eb, err)) return bad("UNKNOWN_EDGE", "b: " + err);
+            if (pa == pb && ea == eb) return bad("INVALID_ARGUMENTS", "an edge cannot be sewn to itself");
+            json add = {{"op", "add_seam"}, {"a", {{"piece", pa}, {"edge", ea}}}, {"b", {{"piece", pb}, {"edge", eb}}}};
+            if (c.contains("gather")) add["gather"] = c.value("gather", false);
+            out.push_back({{"op", "garment_command"}, {"instance", inst}, {"command", add}});
+        }
+        return commands(out);
+    }
     // Commands that size geometry on the avatar need the body context (templates, conversion): build it on demand.
     bool needsBody = false;
     for (const auto& c : list)
@@ -597,6 +628,19 @@ json GarmentEngine::library() const {
 }
 
 json GarmentEngine::outfitView() const { std::lock_guard<std::mutex> lk(mu_); return doc::outfitView(d_->doc); }
+
+json GarmentEngine::sewingCheck(const std::string& instanceId) const {
+    const json v = garmentView(instanceId);
+    if (!v.value("ok", false)) return {{"ok", false}, {"error_code", "UNKNOWN_INSTANCE"}, {"error", "no garment '" + instanceId + "'"}};
+    if (!v.contains("pattern") || !v["pattern"].is_object())
+        return {{"ok", false}, {"error_code", "NO_PATTERN"}, {"error", "'" + instanceId + "' has no 2D pattern"}};
+    json r = sewing::sewingReport(v["pattern"]);
+    r["instance"] = instanceId;
+    r["name"] = v.value("name", std::string());
+    r["editable"] = v.value("control", std::string()) == "editable_pattern";
+    if (!r["editable"].get<bool>()) r["note"] = "drafted from a generator garment: convert it to an editable pattern to change its seams";
+    return r;
+}
 
 json GarmentEngine::garmentView(const std::string& id) const {
     auto appendPatternViewFields = [](json& out, const doc::GarmentDocument& outfitDoc, const doc::GarmentInstance& inst,

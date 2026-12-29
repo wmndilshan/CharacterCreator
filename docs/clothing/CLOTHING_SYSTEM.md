@@ -59,6 +59,44 @@ generator garments.
 6. **Solvers:** a VBD or OGC-style contact path would need a CPU implementation that runs on the target hardware, and
    matched evidence against the XPBD path; not started.
 
+## Pattern window, sewing check and Wardrobe gallery
+
+How other tools present this, and what was taken from them:
+
+- **Marvelous Designer / CLO:** sewing lines are shown in the 2D and 3D windows, both edges of a seam in one colour,
+  dotted connector lines and notches for the direction; CLO's *Check Sewing Length* marks seams whose two lengths
+  differ by more than 5 mm (bold red); pieces are arranged with arrangement points around the avatar.
+  ([MD sewing display](https://support.marvelousdesigner.com/hc/en-us/articles/47358205499033),
+  [MD free sewing](https://support.marvelousdesigner.com/hc/en-us/articles/47358239854361-Free-Sewing-2D),
+  [CLO Check Sewing Length](https://support.clo3d.com/hc/en-us/articles/115000495467--2D-Tool-Check-Sewing-Length))
+- **Character Creator 4 / Daz Studio / VRoid:** clothing is a thumbnail gallery by category; double-click or drag an
+  item onto the figure to wear it and it is fitted to the body; VRoid gives each clothing slot presets plus sliders.
+  ([CC4 content manager](https://manual.reallusion.com/content-manager/2.0/07-applying-contents/applying-contents.htm),
+  [Daz AutoFit](https://docs.daz3d.com/public/software/dazstudio/4/userguide/finding_loading_and_organizing_content/videos/genesis_autofit/start))
+
+What CharacterCreator now does:
+
+- **2D Pattern Window** (`app/src/pattern_ui.inl`): a *Cutting table* layout (default) lays every piece flat at real
+  size in rows per garment and zooms to them; *On Avatar* keeps the arrangement around the silhouettes (piece dragging
+  happens there). Each seam's number is drawn on both of its edges; the selected or hovered seam gets a connector with
+  both lengths; *Check sewing* marks length problems red and unsewn edges that are not openings amber; Segment Sewing
+  shows the first edge joined to the mouse with both lengths and highlights the suggested partners in green, and can
+  sew gathered. The Seams tab lists suggestions first (Sew / Sew all suggested), then every seam with its status
+  (Unsew, Gathered), then the unsewn edges. Vertex boxes only appear while editing points.
+- **Sewing check** (`app/src/GarmentSewing.cpp`, unit test `sewing_report`): seams matched (within 5 mm), eased (up to
+  12 %), gathered, mismatch, too_long (beyond clo3d's 2.5 : 1); openings (hem, neckline, cuff, armhole, waist, band
+  edges); suggested seams (the same edge name on two pieces, or a dart's two legs, lengths within 6 %). Engine
+  commands `sewing_check` and `sew_edges` (edges by piece and edge name); agent tool `garment.sew`
+  (check / sew / unsew / sew_suggested).
+- **Wardrobe gallery** (`app/src/wardrobe_gallery.inl`): picture cards drawn in each garment's colour, category tabs
+  (Outfits first), a Wearing mark; click to wear, or drag a card onto the character. An outfit card replaces the
+  outfit; a garment card replaces what is worn in its slot (a dress replaces top and bottom). Designed cards (Day
+  Dress, V-neck Dress, Slim Trousers, Gathered Skirt) draft with the composer.
+- Tests: `tests/test_pattern_window.py` (10 checks), `tests/test_wardrobe_gallery.py` (3 checks, including the drop).
+
+Not done: thumbnails rendered from the fitted 3D garment (the cards are drawings), arrangement points, sewing a
+part of an edge or one edge to several (1:N), and showing the seam direction (clo3d chooses it from the 3D arrangement).
+
 ## Darts in the live cloth
 
 The editor's live cloth (BodySystem, when the clo3d live simulation is not running) stitched only boundary vertices of

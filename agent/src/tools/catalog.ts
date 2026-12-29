@@ -52,11 +52,16 @@ function failFrom(e: unknown, ctx: ToolContext, recovery?: string): ToolResult {
   if (e instanceof BridgeError) return { ok: false, summary: e.message, error: { code: e.code, message: e.message, recovery: recovery ?? hint(e.code), candidates: (e.detail as any)?.candidates }, evidence: { path: "mixed", calls } };
   return { ok: false, summary: String(e), error: { code: "TOOL_ERROR", message: String(e), recovery }, evidence: { path: "mixed", calls } };
 }
+function fail(code: string, message: string, ctx?: ToolContext): ToolResult {
+  return { ok: false, summary: message, error: { code, message, recovery: hint(code) }, evidence: { path: "mixed", calls: ctx ? ctx.studio.resetEvidence() : [] } };
+}
 function hint(code: string): string {
   switch (code) {
     case "UNKNOWN_FIELD": case "UNKNOWN_STYLE": case "UNKNOWN_EXPRESSION": case "UNKNOWN_PRESET": case "UNKNOWN_POSE": case "UNKNOWN_MOTION":
     case "UNKNOWN_ACCESSORY": return "read studio.catalog for the valid names and ranges, then retry with one of them";
     case "UNKNOWN_INSTANCE": case "UNKNOWN_PARAMETER": return "read garment.state / garment.view for the instance ids and parameter names";
+    case "UNKNOWN_EDGE": return "use the piece and edge names the error lists (or garment.sew action check)";
+    case "NOT_EDITABLE": return "convert the garment first with garment.convert_to_pattern, then sew";
     case "OUT_OF_RANGE": return "use a value inside the documented range (studio.catalog, garment.view)";
     case "TIMEOUT": return "the editor is busy (hair generation?); wait (studio.wait_idle) and retry once";
     default: return "inspect the editor state and choose another way";
@@ -880,6 +885,54 @@ const garmentTools: ToolDef[] = [
     run: (a, ctx) => guard(ctx, async () => {
       const r = await designCmd(ctx, [{ op: "set_outfit_simulation", parameter: a.parameter, value: a.value }]);
       return ok(String(r.summary), ctx, "command", { data: { refit: r.refit } });
+    }),
+  }),
+  defineTool({
+    name: "garment.sew", risk: "edit", scopes: ["Wardrobe"],
+    description: "Sewing of an editable-pattern garment, by piece and edge NAMES (or ids from garment.view). action check: every seam with both lengths and a status (matched within 5 mm / eased up to 12 % / gathered / mismatch / too_long), the openings (hem, neckline, cuff, armhole, waist, band edges), other unsewn edges and suggested seams (same edge name on two pieces, or a dart's two legs, lengths within 6 %). action sew: sew a={piece,edge} to b={piece,edge} (gather=true when the longer edge should be gathered in). action unsew: remove seam (id from check). action sew_suggested: sew the check's suggestions (count = how many, default all). Each change is one undo step and refits when auto refit is on. Run check after editing a pattern and fix mismatches before a final fit.",
+    schema: z.object({
+      instance: z.string(),
+      action: z.enum(["check", "sew", "unsew", "sew_suggested"]).default("check"),
+      a: z.object({ piece: z.union([z.string(), z.number()]), edge: z.union([z.string(), z.number()]) }).optional(),
+      b: z.object({ piece: z.union([z.string(), z.number()]), edge: z.union([z.string(), z.number()]) }).optional(),
+      gather: z.boolean().optional(),
+      seam: z.number().optional(),
+      count: z.number().int().min(1).max(12).optional()
+    }),
+    run: (a, ctx) => guard(ctx, async () => {
+      const check = async () => designCmd(ctx, [{ op: "sewing_check", instance: a.instance }]);
+      const brief = (r: any) => ({
+        summary: r.summary,
+        seams: (r.seams ?? []).map((s: any) => ({ id: s.id, number: s.number, a: `${s.a.piece_name}/${s.a.edge_name}`, b: `${s.b.piece_name}/${s.b.edge_name}`,
+          cm: [+(s.length_a_m * 100).toFixed(1), +(s.length_b_m * 100).toFixed(1)], status: s.status, advice: s.advice })),
+        openings: (r.openings ?? []).map((e: any) => `${e.piece_name}/${e.edge_name}`),
+        unsewn: (r.unsewn ?? []).map((e: any) => ({ edge: `${e.piece_name}/${e.edge_name}`, cm: +(e.length_m * 100).toFixed(1) })),
+        suggestions: (r.suggestions ?? []).map((s: any) => ({ a: { piece: s.a.piece_name, edge: s.a.edge_name }, b: { piece: s.b.piece_name, edge: s.b.edge_name },
+          difference_mm: +s.difference_mm.toFixed(1), reason: s.reason })),
+        editable: r.editable, note: r.note
+      });
+      if (a.action === "check") {
+        const r = await check();
+        return ok(String(r.summary), ctx, "read", { data: brief(r) });
+      }
+      if (a.action === "unsew") {
+        if (a.seam === undefined) return fail("INVALID_ARGUMENTS", "unsew needs seam (id from action check)", ctx);
+        const r = await designCmd(ctx, [{ op: "garment_command", instance: a.instance, command: { op: "remove_seam", seam: a.seam } }]);
+        return ok(String(r.summary), ctx, "command", { data: { refit: r.refit, check: brief(await check()) } });
+      }
+      let cmds: any[];
+      if (a.action === "sew") {
+        if (!a.a || !a.b) return fail("INVALID_ARGUMENTS", "sew needs a={piece,edge} and b={piece,edge}", ctx);
+        cmds = [{ op: "sew_edges", instance: a.instance, a: a.a, b: a.b, ...(a.gather !== undefined ? { gather: a.gather } : {}) }];
+      } else {
+        const sug = ((await check()).suggestions ?? []).slice(0, a.count ?? 12);
+        if (!sug.length) return ok("nothing to sew: the check suggests no seams", ctx, "read", { data: brief(await check()) });
+        cmds = sug.map((s: any) => ({ op: "sew_edges", instance: a.instance, a: { piece: s.a.piece, edge: s.a.edge }, b: { piece: s.b.piece, edge: s.b.edge } }));
+      }
+      const r = await designCmd(ctx, cmds);
+      const after = await check();
+      return ok(`${Array.isArray(r.summary) ? r.summary.join("; ") : r.summary}. Now: ${after.summary}`, ctx, "command",
+        { data: { refit: r.refit, check: brief(after) } });
     }),
   }),
   defineTool({

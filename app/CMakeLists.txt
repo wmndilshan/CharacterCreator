@@ -114,6 +114,7 @@ add_executable(character_creator
     src/GltfExporter.cpp
     src/GarmentEngine.cpp
     src/PatternSvg.cpp
+    src/GarmentSewing.cpp
     src/WearablesEngine.cpp
     src/MeshEditor.cpp
     src/PreviewService.cpp
@@ -187,7 +188,7 @@ endif()
 if(CC_BUILD_TESTS)
     enable_testing()
     # garment engine: clo3d document -> commands -> fit -> per-garment metrics (no OpenGL)
-    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp src/PatternSvg.cpp)
+    add_executable(garment_engine_test "${CC_ROOT}/tests/native/garment_engine_test.cpp" src/GarmentEngine.cpp src/PatternSvg.cpp src/GarmentSewing.cpp)
     target_include_directories(garment_engine_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/body"
         "${CC_THIRD_PARTY}" "${CC_THIRD_PARTY}/clo3d")
@@ -270,6 +271,17 @@ if(CC_BUILD_TESTS)
     endif()
     add_test(NAME pattern_svg COMMAND pattern_svg_test)
     set_tests_properties(pattern_svg PROPERTIES LABELS "unit")
+
+    # sewing check: seam status (matched / eased / gathered / mismatch), openings, suggested seams, edges by name (no assets)
+    add_executable(sewing_report_test "${CC_ROOT}/tests/native/sewing_report_test.cpp" src/GarmentSewing.cpp)
+    target_include_directories(sewing_report_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CC_THIRD_PARTY}")
+    target_compile_options(sewing_report_test PRIVATE ${CC_OPT_FLAGS})
+    cc_target_platform_defs(sewing_report_test)
+    if(MINGW)
+        target_link_options(sewing_report_test PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME sewing_report COMMAND sewing_report_test)
+    set_tests_properties(sewing_report PROPERTIES LABELS "unit")
 
     # clo3d body collider: the parallel exterior hull equals its serial definition and is deterministic
     add_executable(body_collider_test "${CC_ROOT}/tests/native/body_collider_test.cpp")

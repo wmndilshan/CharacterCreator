@@ -4,6 +4,8 @@
   * Select tool: dragging a piece translates it          * Segment Sewing: click edge A, edge B -> new seam
   * Notch: click an edge -> notch                        * Curve: drag an edge -> curved edge
   * Rectangle: drag on the canvas -> new piece           * Fabric: Add + Assign -> piece fabric changes
+  * Cutting table (default) fills the canvas with the pieces; On Avatar arranges them (piece drag)
+  * Seams tab: the sewing check lists every seam; an unsewn side seam is suggested and "Sew all suggested" sews it
 -> artifacts/tests/pattern_window/report.json + captures
 """
 import json, os, shutil, sys, time
@@ -55,6 +57,12 @@ def main():
         t = tree()
         pieces = [c["label"] for c in t if c["label"].startswith("patpiece:")]
         check("2D Pattern Window opens with the tee's pieces on the canvas", len(pieces) >= 2 and ctl("Pattern canvas", t) is not None, pieces)
+        # cutting table: the pieces are drawn large (front and back hem edges far apart on screen, not thumbnails)
+        hems = [c for c in t if c["label"].startswith("patedge:Front:") or c["label"].startswith("patedge:Back:")]
+        xs = [(c["rect"][0] + c["rect"][2]) / 2 for c in hems]
+        check("Cutting table layout spreads the pieces over the canvas", xs and max(xs) - min(xs) > 250, {"edge_x_span_px": (max(xs) - min(xs)) if xs else None})
+        b.call("studio.click_control", selector={"label": "On-avatar layout"})
+        time.sleep(0.6)
 
         # Select / move: drag the Front piece
         pat0 = view(inst)
@@ -88,6 +96,24 @@ def main():
         n1 = len(view(inst)["seams"])
         check("Segment Sewing: clicking edge A then edge B adds the seam", ha and hb and n1 == n0 + 1, {"seams": [n0, n1], "edges": [ea, eb], "status": status()})
         b.call("studio.capture_screenshot", name="pattern_sewing")
+
+        # Seams tab: unsew the same seam, the sewing check suggests it again, "Sew all suggested" sews it
+        b.call("studio.click_control", selector={"label": "Cutting table layout"})
+        cur = view(inst)
+        sm2 = next(x for x in cur["seams"] if {x["a"]["edge"], x["b"]["edge"]} == {sm["a"]["edge"], sm["b"]["edge"]})
+        b.call("garment.command", command={"op": "garment_command", "instance": inst, "command": {"op": "remove_seam", "seam": sm2["id"]}})
+        rep = b.call("garment.command", command={"op": "sewing_check", "instance": inst})
+        sug = [(x["a"]["edge_name"], x["b"]["edge_name"]) for x in rep.get("suggestions", [])]
+        check("sewing check suggests the unsewn seam", len(sug) >= 1 and rep.get("problems", -1) == 0, {"suggestions": sug, "summary": rep.get("summary")})
+        b.call("studio.click_control", selector={"label": "Seam list"})
+        time.sleep(0.5)
+        n2 = len(view(inst)["seams"])
+        b.call("studio.click_control", selector={"label": "Sew all suggested seams"})
+        time.sleep(0.6)
+        n3 = len(view(inst)["seams"])
+        check("Seams tab: Sew all suggested sews the suggested seams", n3 == n2 + len(sug), {"seams": [n2, n3], "status": status()})
+        b.call("studio.capture_screenshot", name="pattern_seams_tab")
+        b.call("studio.click_control", selector={"label": "On-avatar layout"})
 
         # Notch on an edge of Back
         back = next(pc for pc in view(inst)["pieces"] if pc["name"] == "Back")
@@ -125,6 +151,8 @@ def main():
         hf = ctl("patpiece:Front")
         if hf:
             b.call("studio.drag_at", x=hf[0], y=hf[1], dx=0, dy=0, steps=1)
+        b.call("studio.click_control", selector={"label": "Fabric list"})
+        time.sleep(0.3)
         b.call("studio.click_control", selector={"label": "Add fabric"})
         time.sleep(0.5)
         fabs = b.call("garment.state")["outfit"]["fabrics"]

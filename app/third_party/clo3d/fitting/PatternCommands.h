@@ -270,7 +270,9 @@ inline nlohmann::json patternView(const GarmentDocument& d) {
         const int ea = pa ? pat::edgeIndex(*pa, s.a.edge) : -1, eb = pb ? pat::edgeIndex(*pb, s.b.edge) : -1;
         seams.push_back({{"id", s.id}, {"a", {{"piece", s.a.piece}, {"edge", s.a.edge}}}, {"b", {{"piece", s.b.piece}, {"edge", s.b.edge}}},
                          {"length_a_m", ea >= 0 ? pat::edgeLength(*pa, ea) : 0.0f}, {"length_b_m", eb >= 0 ? pat::edgeLength(*pb, eb) : 0.0f},
-                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"}});
+                         {"direction", "chosen by SewnGarmentBuilder from the 3D arrangement"},
+                         // CharacterCreator: the seam's kind, so editors and agents can tell an eased or gathered seam from a mismatch
+                         {"gather", s.gather}, {"ply", s.ply}, {"closure", s.closure}});
     }
     const nlohmann::json full = toJson(d);
     return {{"garmentKind", d.garmentKind}, {"editable", d.garmentKind == "pattern"}, {"pieces", pieces}, {"seams", seams},

@@ -137,6 +137,11 @@ public:
     // outfit is simulated with them; clo3d applies them to pattern garments. Set with the engine command
     // {"op": "set_outfit_simulation", "parameter": <name>, "value": true|false} (undoable, refits).
     nlohmann::json simulationOptions() const;
+    // Sewing check of one editable-pattern garment (GarmentSewing.hpp): every seam with both lengths and a status
+    // (matched / eased / gathered / mismatch / too_long), the openings, other unsewn edges and suggested seams.
+    // Also reachable as the engine command {"op": "sewing_check", "instance"}; {"op": "sew_edges", "instance",
+    // "a": {piece, edge}, "b": {piece, edge}, "gather"?} sews two edges named by id or by name (one undo step).
+    nlohmann::json sewingCheck(const std::string& instanceId) const;
     std::vector<std::string> instanceIds() const;
     // Front orthographic silhouette of the engine's SMPL avatar (bind pose, pattern frame: x right, y up, metres) as a
     // coverage mask with `cell` metres per texel; (x0, y0) is the world position of texel (0, h-1)'s lower-left corner.

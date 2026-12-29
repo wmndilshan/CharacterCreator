@@ -227,33 +227,12 @@ static void drawWardrobeTab(CharacterCreatorContext& ctx, CharacterCreatorAction
         return;
     }
 
-    studioSectionHeader("Ready-to-Wear Outfits (XPBD)", ctx.fontBold);
+    studioSectionHeader(ctx.garments ? "Wardrobe" : "Ready-to-Wear Outfits (XPBD)", ctx.fontBold);
     if (ctx.garments) {
-        const auto& gsj = garment19::st().outfit.contains("garments") ? garment19::st().outfit["garments"] : nlohmann::json::array();
-        auto hasKindOn = [&](const char* k) {
-            for (const auto& g : gsj)
-                if (g.value("visible", true) && g.value("garmentKind", std::string()) == k) return true;
-            return false;
-        };
-        const float bw = std::floor((ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f);
-        const float bh = 30.0f;
-        struct EngineOutfitCard { const char* label; const char* key; std::vector<std::string> styles; };
-        const EngineOutfitCard kOutfits[6] = {
-            {"Blouse + Skirt", "blouse", {"revised_skirt", "blouse"}},
-            {"Tee + Jeans", "jeans", {"jeans", "fitted_tee"}},
-            {"School Uniform", "school_uniform", {"school_uniform"}},
-            {"Saree (Nivi)", "saree_nivi", {"saree_nivi"}},
-            {"Saree (Kandyan)", "saree_kandyan", {"saree_kandyan"}},
-            {"Tee + Shorts", "shorts", {"shorts", "fitted_tee"}}
-        };
-        for (int oi = 0; oi < 6; ++oi) {
-            if (oi % 2 == 1) ImGui::SameLine(0.0f, 8.0f);
-            const bool active = hasKindOn(kOutfits[oi].key);
-            if (studioTabBtn(kOutfits[oi].label, active, ImVec2(bw, bh), ctx.fontSemibold)) {
-                garment19::swapOutfit(*ctx.garments, ctx.body, kOutfits[oi].styles);
-                anyCommit = true;
-            }
-        }
+        ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+        ImGui::TextWrapped("Click a card to wear it, or drag it onto the character. Each garment is a sewn 2D pattern fitted to this body.");
+        ImGui::PopStyleColor();
+        wardrobe::drawGallery(ctx, anyCommit);
     } else {
         auto hasGarmentOn = [&](const char* pat) {
             for (const auto& g : gs) if (g.visible && g.name.find(pat) != std::string::npos) return true;
