@@ -71,10 +71,13 @@ def accel(P: np.ndarray, fps: float) -> float:
     return float(np.linalg.norm(a, axis=-1).mean())
 
 
-def against_truth(R_gt, root_gt, R, root, fps: float) -> dict:
-    b = mean_body()
+def against_truth(R_gt, root_gt, R, root, fps: float, body_gt=None, body=None) -> dict:
+    """body_gt: the performer's body (default mean); body: the body the reconstruction was solved on (default mean).
+    Joint positions are compared, so a solver that gets the performer's proportions right is rewarded."""
+    bg = body_gt or mean_body()
+    b = body or mean_body()
     n = min(len(R_gt), len(R))
-    _, Pg = b.fk(R_gt[:n], root_gt[:n])
+    _, Pg = bg.fk(R_gt[:n], root_gt[:n])
     _, Pr = b.fk(R[:n], root[:n])
     rel_g = Pg - Pg[:, :1]
     rel_r = Pr - Pr[:, :1]
@@ -83,7 +86,7 @@ def against_truth(R_gt, root_gt, R, root, fps: float) -> dict:
     mpjpe = np.linalg.norm(rel_r - rel_g, axis=-1).mean() * 1000
     pa = np.linalg.norm(_procrustes(rel_g, rel_r) - rel_g, axis=-1).mean() * 1000
     # limbs in the pelvis frame of each
-    Gg, _ = b.fk(R_gt[:n])
+    Gg, _ = bg.fk(R_gt[:n])
     Gr, _ = b.fk(R[:n])
     errs = []
     for a, c in LIMBS:

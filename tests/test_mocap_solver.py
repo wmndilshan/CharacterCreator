@@ -28,6 +28,29 @@ def main():
         print(f"skip: no benchmark at {bench.BENCH} (python -m mocap.bench make)")
         return 0
     os.makedirs(OUT, exist_ok=True)
+    # shaped bodies: the shape file is [10, V, 3]; read with the wrong layout every non-mean body turns to shreds
+    from mocap.body import Body
+    b = Body(np.r_[2.0, np.zeros(9)])
+    e = b.faces[:, :2]
+    edge = lambda V: np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1)
+    ratio = edge(b.v_rest) / edge(b.v_template)
+    check(f"shaped body stays a smooth mesh (edge ratio {ratio.min():.2f}..{ratio.max():.2f})", 0.5 < ratio.min() and ratio.max() < 2.0)
+    # retarget across proportions: the true walk and dance on short- and long-legged bodies. Travel scaled by leg length
+    # (what the editor does) adds little slide; the foot-locked travel (what the solver does) adds none
+    from mocap.body import mean_body
+    from mocap.retarget import retarget_root
+    for cname, clip in bench.gt_clips().items():
+        R, root, fps = clip["R"], clip["root"], clip["fps"]
+        src = mean_body()
+        con = metrics.foot_contacts(src.fk(R, root)[1], fps)
+        base = metrics.skate(src.fk(R, root)[1], con, fps)
+        for lab, b1 in (("short legs", -2.5), ("long legs", 2.5)):
+            d = Body(np.r_[0.0, b1, np.zeros(8)])
+            s = d.leg_length / src.leg_length
+            sk_scaled = metrics.skate(d.fk(R, root * s)[1], con, fps)
+            sk_locked = metrics.skate(d.fk(R, retarget_root(R, root, con[:, [0, 2, 1, 3]], src, d))[1], con, fps)
+            check(f"{cname} on {lab}: slide {base:.1f} -> scaled {sk_scaled:.1f}, locked {sk_locked:.1f} cm/s",
+                  sk_scaled < base + 2.0 and sk_locked <= base + 0.5)
     rows = {}
     for c in CASES:
         gt, tr = bench.load_case(bench.BENCH / c)

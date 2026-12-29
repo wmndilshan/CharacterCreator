@@ -113,6 +113,19 @@ class Model:
         self.vrest = torch.tensor(body.v_rest[vids], dtype=torch.float64)
         self.vw = torch.tensor(body.weights[vids], dtype=torch.float64)
         self.lm = sorted(MARKERS)
+        # SMPL shape is linear: joints and marker vertices as functions of the 10 betas (for estimating the performer)
+        self._J0 = torch.tensor(body.J_reg @ body.v_template, dtype=torch.float64)
+        self._Jd = torch.tensor(np.einsum("jv,vcb->jcb", body.J_reg, body.shapedirs), dtype=torch.float64)
+        self._V0 = torch.tensor(body.v_template[vids], dtype=torch.float64)
+        self._Vd = torch.tensor(body.shapedirs[vids], dtype=torch.float64)
+        self._par = torch.tensor(np.maximum(PARENTS, 0))
+
+    def set_betas(self, b):
+        """b: torch [10] (may require grad) -> joints, bone offsets and marker vertices of that shape"""
+        self.J = self._J0 + torch.einsum("jcb,b->jc", self._Jd, b)
+        off = self.J - self.J[self._par]
+        self.off = torch.cat([torch.zeros(1, 3, dtype=off.dtype), off[1:]], 0)
+        self.vrest = self._V0 + torch.einsum("vcb,b->vc", self._Vd, b)
 
     def fk(self, R):
         """R [N,24,3,3] -> G [N,24,3,3], P [N,24,3] (pelvis at 0)"""
@@ -191,7 +204,7 @@ def init_root_rotation(world):
     return np.stack([x, y, z], -1)
 
 
-def estimate_gravity(P_cam, knee_ok, contacts_pts=None):
+def estimate_gravity(P_cam, knee_ok, contacts_pts=None, max_deg=20.0):
     """up vector in the camera-aligned frame: the mean ankles->neck axis of frames with straight legs (falls back to
     pelvis->neck), refined by the plane of planted foot points when they spread over the floor"""
     ank = 0.5 * (P_cam[:, 7] + P_cam[:, 8])
@@ -209,7 +222,7 @@ def estimate_gravity(P_cam, knee_ok, contacts_pts=None):
         U, S, Vt = np.linalg.svd(Q, full_matrices=False)
         n = Vt[2] * np.sign(Vt[2] @ g)
         spread = S[1] / max(S[0], 1e-9)
-        if S[1] / math.sqrt(len(Q)) > 0.12 and spread > 0.25 and S[2] < 0.35 * S[1] and math.degrees(math.acos(min(1.0, n @ g))) < 20:
+        if S[1] / math.sqrt(len(Q)) > 0.12 and spread > 0.25 and S[2] < 0.35 * S[1] and math.degrees(math.acos(min(1.0, n @ g))) < max_deg:
             g = n
             how = "floor plane"
     return g, how
@@ -249,14 +262,50 @@ def detect_contacts(Pw, fps, h_tol=0.045, v_tol=0.35, min_len=3):
     return c, floor
 
 
+def slow_in_image(img, vis, scale_px, fps, Rc=None, f=None, size=None, thr=0.008):
+    """[N, 4] heel / toe landmarks (29, 31, 30, 32) that barely move in the image: with a static camera a planted foot
+    stays put in the video, and the 2D landmarks are accurate to a few pixels. A turning camera's own image motion is
+    removed first (pure rotation: H = K R K^-1)."""
+    ids = [29, 31, 30, 32]
+    uv = img[:, ids].copy()
+    N = len(uv)
+    if Rc is not None and f is not None:
+        W, H = size
+        K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1.0]])
+        Ki = np.linalg.inv(K)
+        for t in range(N - 1, 0, -1):     # bring frame t's points back into frame t-1's view
+            Hm = K @ (Rc[t - 1] @ Rc[t].T) @ Ki
+            q = np.concatenate([uv[t], np.ones((4, 1))], 1) @ Hm.T
+            uv[t] = q[:, :2] / q[:, 2:3]
+        sp = np.zeros((N, 4))
+        sp[1:] = np.linalg.norm(uv[1:] - img[:-1, ids], axis=-1)
+        sp[0] = sp[1]
+    else:
+        sp = np.zeros((N, 4))
+        sp[1:-1] = np.linalg.norm(uv[2:] - uv[:-2], axis=-1) / 2
+        sp[0], sp[-1] = sp[1], sp[-2] if N > 2 else sp[1]
+    sp = sp / max(scale_px, 1.0) * (30.0 / fps)
+    return (sp < thr) & (vis[:, ids] > 0.5)
+
+
 WEIGHTS = dict(dir3d=1.0, reproj=0.05, limits=50.0, spine=0.2, rest=0.02, smooth=60.0, smooth_rot=6000.0, smooth_root=3000.0, slide=40.0,
-               floor=20.0, penetration=40.0, fast_a0=0.03)
+               floor=20.0, penetration=40.0, fast_a0=0.03,
+               use_lifter=0.5,      # 3D from the trained lifter (lifter.py), blended with MediaPipe's (1: lifter only), when the model is there
+               lifter_abs=0.0,      # 1: compare the lifter's directions in the camera too (limbs ~1 deg better, but whole bodies tip over: sitting 27 deg)
+               shape=0.0,           # > 0: estimate the performer's body shape (betas, prior weight); 0: the mean body
+               contact_2d=1.0,      # feet that are still in the image (and near the floor) count as planted too
+               lock_travel=1.0,     # root travel rebuilt from the planted feet (retarget.locked_travel)
+               lock_travel_s=1.0,   # ... and pulled to the fitted path over this many seconds (0: feet only)
+               lifter_fast=3.0,     # the lifter yields to MediaPipe where 2D limb acceleration passes this many fast_a0
+               floor_max_deg=10.0)  # the planted feet's plane replaces the standing axis as "up" only this close to it (its
+                                    # depth tilt from one camera is unreliable: 20 deg let whole takes lean 15 deg)
 
 
 def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200, 120), contacts=True, weights=None,
-               polish_iters: int = 0, knot_s: float = 0.06, verbose=False) -> dict:
+               polish_iters: int = 0, knot_s: float = 0.06, verbose=False, contact_edits=None) -> dict:
     """tr: track.track_frames output. Returns R [N,24,3,3] (gravity up), root [N,3] (x,z travel from the start,
-    y = height of the lowest foot point above the floor), contacts [N,4], camera and diagnostics."""
+    y = height of the lowest foot point above the floor), contacts [N,4], camera and diagnostics.
+    contact_edits: [N,4] int8 user corrections, +1 planted / -1 free / 0 detected (mocap.edits)."""
     body = body or mean_body()
     Wt = dict(WEIGHTS, **(weights or {}))
     M = Model(body)
@@ -271,6 +320,26 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     world = _smooth_fill(world, pres)
     img = _smooth_fill(img, pres)
     wv = np.clip((vis - 0.2) / 0.6, 0.0, 1.0)            # visibility -> weight
+    from . import lifter
+    lifted = Wt["use_lifter"] > 0 and lifter.available()
+    if lifted:   # camera coordinates (x right, y down, z away) -> the camera-aligned body axes MediaPipe's world uses
+        L3 = lifter.lift(img, vis * pres[:, None]) * np.array([1.0, -1.0, -1.0])
+        u = np.full(N, min(float(Wt["use_lifter"]), 1.0))   # they err on different frames: the blend gets depth right more often
+        if Wt["fast_a0"] > 0 and N >= 3:   # ... but the lifter's 0.9 s window smooths fast swings (a sprint): per frame there, MediaPipe
+            lj = [13, 14, 15, 16, 25, 26, 27, 28]
+            sp = max(float(np.median(np.linalg.norm(img[pres][:, 27] - img[pres][:, 11], axis=1))) if pres.any() else 300.0, 40.0)
+            a2 = np.zeros(N)
+            a2[1:-1] = np.linalg.norm(img[2:, lj] - 2 * img[1:-1, lj] + img[:-2, lj], axis=-1).max(1) / sp * (30.0 / fps) ** 2
+            a2 = np.convolve(np.pad(a2, 4, mode="edge"), np.ones(9) / 9, mode="valid")
+            u = u / (1.0 + (a2 / (Wt["fast_a0"] * Wt["lifter_fast"])) ** 2)
+        world[:, lifter.LM] = u[:, None, None] * L3[:, lifter.LM] + (1.0 - u[:, None, None]) * world[:, lifter.LM]
+    # a panning camera: per-frame rotation from the first frame's camera (track.camera_motion); everything is solved in
+    # the first frame's camera, so the performer's own turning and travel are kept apart from the camera's
+    Rc = np.asarray(tr["cam_rot"], np.float64) if "cam_rot" in tr and Wt.get("camera_motion", 1.0) > 0 else None
+    if Rc is not None:
+        Fl = np.diag([1.0, -1.0, -1.0])
+        Rc_al = Fl @ Rc @ Fl
+        world = np.einsum("nkj,nji->nki", world, Rc_al)   # camera-t aligned -> camera-0 aligned (row vectors)
 
     # ---- initial values
     R0 = init_root_rotation(world)
@@ -287,6 +356,8 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     from scipy.ndimage import uniform_filter1d
     z0 = uniform_filter1d(z0, size=min(N, 15))
     t0 = np.stack([(hip_px[:, 0] - W / 2) * z0 / f, (hip_px[:, 1] - H / 2) * z0 / f, z0], 1)   # camera coords
+    if Rc is not None:
+        t0 = np.einsum("nji,nj->ni", Rc, t0)               # camera t -> camera 0
 
     dt = torch.float64
     lo, hi = (torch.tensor(a, dtype=dt) for a in _limits())
@@ -339,7 +410,13 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
         R[:, r6_idx] = r6_mat(R6)
         return R
 
+    Rc_t = torch.tensor(Rc, dtype=dt) if Rc is not None else None
+    beta = torch.zeros(10, dtype=dt, requires_grad=True)
+    shape_on = Wt["shape"] > 0
+
     def project(Xc):
+        if Rc_t is not None:
+            Xc = torch.einsum("nij,nkj->nki", Rc_t, Xc)   # camera 0 -> camera t
         z = Xc[..., 2].clamp_min(0.2)
         ff = f * torch.exp(logf)
         return torch.stack([ff * Xc[..., 0] / z + W / 2, ff * Xc[..., 1] / z + H / 2], -1)
@@ -352,13 +429,15 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     def loss_fn(stage):
         E, R6, T = cur()
         R = build(E, R6)
+        if shape_on:
+            M.set_betas(beta)
         G, P = M.fk(R)
         X = M.markers(G, P)                               # body frame (camera-aligned axes), pelvis at 0
         Xc = X * flip + T[:, None]                        # camera coordinates
         L = {}
         # 3D directions (scale-free). MediaPipe's world frame is neither camera- nor gravity-aligned, so after the first
         # stage they are compared in each body's own hip/shoulder frame: only the posture comes from them
-        Fm = _torso_frame(X) if stage >= 1 else None
+        Fm = _torso_frame(X) if stage >= 1 and not (lifted and Wt["lifter_abs"] > 0) else None
         d3 = []
         for a, b in SEGMENTS:
             dm = X[:, b] - X[:, a]
@@ -376,6 +455,8 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
             r2 = (((uv - img_t) / scale_px) ** 2).sum(-1)
             L["reproj"] = Wt["reproj"] * (w2 * lmw * _gm(r2, 0.03 ** 2)).sum(-1).mean()
             L["focal"] = 0.05 * (logf ** 2).sum()
+            if shape_on:
+                L["shape"] = Wt["shape"] * (beta ** 2).sum()
         # limits (Euler box), rest prior on weakly observed joints, smoothness
         L["limits"] = Wt["limits"] * ((torch.relu(lo - E) ** 2) + (torch.relu(E - hi) ** 2)).sum(-1).mean()
         spine = [E_JOINTS.index(j) for j in (3, 6, 9)]
@@ -407,7 +488,7 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
         """L-BFGS finish: Adam leaves per-frame parameter noise, which shows as jitter"""
         if n <= 0:
             return
-        params = [cE, cR6, cT] + ([logf] if focal is None else [])
+        params = [cE, cR6, cT] + ([logf] if focal is None else []) + ([beta] if shape_on else [])
         opt = torch.optim.LBFGS(params, lr=0.5, max_iter=n, history_size=20, line_search_fn="strong_wolfe")
 
         def closure():
@@ -418,7 +499,7 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
         opt.step(closure)
 
     def run(stage, n, lr):
-        opt = torch.optim.Adam([cE, cR6, cT] + ([logf] if stage >= 1 and focal is None else []), lr=lr)
+        opt = torch.optim.Adam([cE, cR6, cT] + ([logf] if stage >= 1 and focal is None else []) + ([beta] if stage >= 1 and shape_on else []), lr=lr)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, n, eta_min=lr * 0.1)
         for it in range(n):
             opt.zero_grad()
@@ -448,16 +529,24 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     g, how = estimate_gravity(Pj, knees < math.radians(18))
     Rup = rot_to_up(g)
     Xw = Xcal @ Rup.T
-    feet_w = Xw[:, [29, 31, 30, 32]]
-    con, floor = detect_contacts(feet_w, fps)
+    slow2d = slow_in_image(img, vis, scale_px, fps, Rc, f * float(torch.exp(logf.detach())), (W, H)) if Wt["contact_2d"] > 0 else None
+
+    def contacts_of(Xw_):
+        c, fl = detect_contacts(Xw_[:, [29, 31, 30, 32]], fps)
+        if slow2d is not None:
+            c = c | (slow2d & (Xw_[:, [29, 31, 30, 32], 1] - fl < 0.15))
+        if contact_edits is not None:
+            c = (c | (contact_edits > 0)) & ~(contact_edits < 0)
+        return c, fl
+    con, floor = contacts_of(Xw)
     if contacts and con.any():
         # refine gravity with the floor the planted points touch, then re-detect
-        g2, how2 = estimate_gravity(Pj, knees < math.radians(18), (Xcal[:, [29, 31, 30, 32]][con]))
+        g2, how2 = estimate_gravity(Pj, knees < math.radians(18), (Xcal[:, [29, 31, 30, 32]][con]), Wt["floor_max_deg"])
         if how2 == "floor plane":
             g, how = g2, how2
             Rup = rot_to_up(g)
             Xw = Xcal @ Rup.T
-            con, floor = detect_contacts(Xw[:, [29, 31, 30, 32]], fps)
+            con, floor = contacts_of(Xw)
         # camera -> world: camera = aligned * flip, world = aligned @ Rup.T  =>  world = cam * flip @ Rup.T
         Rup_t = torch.tensor(np.diag([1.0, -1.0, -1.0]) @ Rup.T, dtype=dt).T
         con_t = torch.tensor(con, dtype=torch.bool)
@@ -468,7 +557,7 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
             _, L, R, P, Xc = loss_fn(2)
         Xcal = Xc.detach().numpy() * np.array([1.0, -1.0, -1.0])
         Xw = Xcal @ Rup.T
-        con, floor = detect_contacts(Xw[:, [29, 31, 30, 32]], fps)
+        con, floor = contacts_of(Xw)
 
     with torch.no_grad():
         uv = project(Xc).numpy()
@@ -485,6 +574,20 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     air = np.clip(lowest - floor, 0.0, None)
     air[air < 0.03] = 0.0
     root = np.stack([pel[:, 0] - pel[0, 0], air, pel[:, 2] - pel[0, 2]], 1)
+    if Wt["lock_travel"] > 0 and con.any():
+        from .retarget import locked_travel, planted_lr
+        from .body import Body
+        bsolve = Body(beta.detach().numpy().copy()) if shape_on else body
+        from scipy.ndimage import gaussian_filter1d
+        lk = locked_travel(R, bsolve, planted_lr(con), root[:, [0, 2]], blend=3)
+        # the planted feet set the step-to-step motion; the path fitted to the video sets where the body is over about
+        # a second (stride length from the solved legs alone drifts where their depth is uncertain)
+        sig = Wt["lock_travel_s"] * fps
+        root[:, [0, 2]] = lk + gaussian_filter1d(root[:, [0, 2]] - lk, sig, axis=0, mode="nearest") if sig > 0 else lk
     tilt = math.degrees(math.acos(float(np.clip(g @ np.array([0.0, 1.0, 0.0]), -1, 1))))
-    return dict(R=R, root=root, contacts=con, gravity=g, gravity_from=how, Rup=Rup, floor=float(floor), camera_tilt_deg=tilt, focal=f * float(torch.exp(logf)),
-                reproj_px=reproj_px, T=Tcur.copy(), losses={k: float(v) for k, v in L.items()})
+    from .body import Body
+    body_out = Body(beta.detach().numpy().copy()) if shape_on else None
+    return dict(R=R, root=root, contacts=con, gravity=g, gravity_from=how, Rup=Rup, floor=float(floor), camera_tilt_deg=tilt, focal=f * float(torch.exp(logf.detach())),
+                reproj_px=reproj_px, reproj_frame_px=np.nan_to_num(np.nanmedian(np.where(wv > 0.3, res_px, np.nan)[:, sorted(MARKERS)], axis=1), nan=-1.0),
+                T=Tcur.copy(), losses={k: float(v) for k, v in L.items()}, body=body_out, lifted=lifted,
+                cam_rot=Rc)
