@@ -253,26 +253,26 @@ int main() {
     CHECK(!rejected.load(corrupt, error));
     CHECK(error.find("checksum mismatch") != std::string::npos);
 
-    fs::copy(root, corrupt, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    fs::remove_all(corrupt); fs::copy(root, corrupt, fs::copy_options::recursive);   // fresh copy (MinGW ignores overwrite_existing)
     auto manifest = nlohmann::json::parse(std::ifstream(corrupt / "detail_manifest.json"));
     manifest["resolution"] = {4, 4};
     std::ofstream(corrupt / "detail_manifest.json") << manifest.dump(2);
     CHECK(!rejected.load(corrupt, error));
     CHECK(error.find("resolution") != std::string::npos);
 
-    fs::copy(root, corrupt, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    fs::remove_all(corrupt); fs::copy(root, corrupt, fs::copy_options::recursive);   // fresh copy (MinGW ignores overwrite_existing)
     manifest = nlohmann::json::parse(std::ifstream(corrupt / "detail_manifest.json"));
     manifest["files"]["../face_detail.npz"] = manifest["files"]["face_detail.npz"];
     std::ofstream(corrupt / "detail_manifest.json") << manifest.dump(2);
     CHECK(!rejected.load(corrupt, error));
     CHECK(error.find("unsafe") != std::string::npos);
 
-    fs::copy(root, corrupt, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    fs::remove_all(corrupt); fs::copy(root, corrupt, fs::copy_options::recursive);   // fresh copy (MinGW ignores overwrite_existing)
     fs::remove(corrupt / "detail_coverage.png");
     CHECK(!rejected.load(corrupt, error));
 
     // Reject an 8-bit PNG disguised as identity_displacement.png (even with valid checksum).
-    fs::copy(root, corrupt, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    fs::remove_all(corrupt); fs::copy(root, corrupt, fs::copy_options::recursive);   // fresh copy (MinGW ignores overwrite_existing)
     {
         std::vector<unsigned char> gray8(5 * 4, 128);
         writePng8(corrupt / "identity_displacement.png", 5, 4, 1, gray8);
@@ -395,7 +395,7 @@ int main() {
         const fs::path fakeHead = root.parent_path() / "cc_fake_head_dir" / "head.obj";
         const fs::path nested = fakeHead.parent_path() / "face_detail";
         fs::remove_all(fakeHead.parent_path());
-        fs::create_directories(nested);
+        fs::create_directories(nested.parent_path());   // fs::copy creates nested (MinGW throws on an existing target dir)
         fs::copy(root, nested, fs::copy_options::recursive);
         CHECK(!fb::findFaceDetailBundleDir(fakeHead).empty());
         CHECK(fs::equivalent(fb::findFaceDetailBundleDir(fakeHead), nested));
