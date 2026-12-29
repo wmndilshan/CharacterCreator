@@ -549,15 +549,14 @@ def build(out_dir, fresh=False, log=print, psi=None, hairy=True, stated=None):
         px = lin[(plain * face) > 0.5]
         gain = np.clip(tone / np.maximum(np.median(px, 0), 1e-3), 0.4, 2.0)
         skin = skin_clean.clean(to_linear(src[..., ::-1].astype(np.float32) / 255.0).astype(np.float32), skin, cov, beard, lips, seen, gain, tone)
-        write(d / "skin_base.png", skin * np.exp(-layer / MARK_GAIN))
-        layer *= 1 - 1 / MARK_GAIN
-    else:
-        write(d / "skin_base.png", skin)
-    skin *= np.exp(layer + blemishes(1, min(len(marks) / 60.0, 1.0)))
-    del layer
+        skin *= np.exp(-layer / MARK_GAIN)
     lip_depth = deepen_lips(skin, lin, lips, plain * face)
     for c in range(3):
         skin[..., c] *= np.exp(pigment[..., c].astype(np.float32))
+    write(d / "skin_base.png", skin)                                  # without marks, and otherwise the same skin
+    layer = layer + blemishes(1, min(len(marks) / 60.0, 1.0))
+    for c in range(3):
+        skin[..., c] *= np.exp(layer[..., c])
     write(d / "skin.png", skin)
     meta = {"skin_photo_png": str((d / "skin_photo.png").resolve()), "skin_base_png": str((d / "skin_base.png").resolve()),
             "skin_png": str((d / "skin.png").resolve()), "skin_generated": {
