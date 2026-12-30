@@ -70,6 +70,15 @@ class Body:
         t = np.einsum("vj,nja->nva", self.weights, T)
         return np.einsum("nvab,vb->nva", A, self.v_rest) + t
 
+    def centre_of_mass(self, R: np.ndarray, root: np.ndarray | None = None, step: int = 7) -> np.ndarray:
+        """[N, 3] mean of every step-th posed vertex (SMPL vertices are close to evenly spread over the body's volume
+        surface, so this tracks the mass centre within a few cm; a subset keeps long takes cheap)"""
+        G, P = self.fk(R, root)
+        T = P - np.einsum("njab,jb->nja", G, self.J)
+        w = self.weights[::step]
+        A = np.einsum("vj,njab->nvab", w, G)
+        return (np.einsum("nvab,vb->nva", A, self.v_rest[::step]) + np.einsum("vj,nja->nva", w, T)).mean(1)
+
 
 @lru_cache(maxsize=1)
 def mean_body() -> Body:
