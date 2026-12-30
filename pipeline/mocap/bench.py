@@ -263,8 +263,8 @@ def proportions_video(d: Path, solver: str = "new") -> Path:
     src = Body(z["betas"]) if np.any(z["betas"]) else mean_body()
     from .metrics import foot_contacts
     con = foot_contacts(src.fk(R, root)[1], fps)[:, [0, 2, 1, 3]]
-    bodies = [("as solved", src), ("short, heavy", Body(np.r_[2.0, -2.0, 2.0, 0, 0, 0, 0, 0, 0, 0])),
-              ("tall, long legs", Body(np.r_[-2.5, 2.5, -1.0, 0, 0, 0, 0, 0, 0, 0]))]
+    bodies = [src, Body(np.r_[2.0, -2.0, 2.0, 0, 0, 0, 0, 0, 0, 0]), Body(np.r_[-2.5, 2.5, -1.0, 0, 0, 0, 0, 0, 0, 0])]
+    bodies = [(f"{'as solved: ' if i == 0 else ''}{np.ptp(b.v_rest[:, 1]):.2f} m, legs {b.leg_length:.2f} m", b) for i, b in enumerate(bodies)]
     roots = [retarget_root(R, root, con, src, b) for _, b in bodies]
     W, H = 360, 480
     cam = Camera.orbit(35, 8, 5.5, (0, 0.0, 0), 460, W, H)
