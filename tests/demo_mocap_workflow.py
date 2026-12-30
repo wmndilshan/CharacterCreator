@@ -2,7 +2,7 @@
 """Demonstration (not a test): the motion-capture workflow in the running editor, captured step by step and stitched into
 artifacts/demos/mocap_workflow/workflow.mp4. Uses an existing take (default test_walk: track one first, e.g. with
 tests/test_video_capture.py or the Video tab). Steps: Video tab -> take on the timeline beside the reference video ->
-the quality strip and edits under CORRECT -> Solve Again -> the strip in the Dope Sheet, Graph Editor and NLA.
+the quality strip and edits under CORRECT -> Solve Again -> where the take's up came from -> the strip in the Dope Sheet, Graph Editor and NLA.
 """
 import os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
@@ -75,8 +75,11 @@ def main():
             if not b.call("cmd.apply", op="body.motion.track_status", args={}).get("running"):
                 break
         shot("solved", "5  Solve Again: the saved tracking is fitted again with the edits; placed strips update")
-        for tab, cap in (("Dope Sheet", "6  The take's keys in the Dope Sheet"), ("Graph Editor", "7  ... and its curves in the Graph Editor"),
-                         ("NLA", "8  ... a strip in the NLA: trim, loop, cross-fade, blend")):
+        b.call("studio.scroll", x=180, y=800, notches=20)   # it sits above the strip: back up, then down to it
+        scroll_to("Take up source")
+        shot("up_source", "6  Where the take's up came from (the lifter's gravity, or a range marked Stands upright)")
+        for tab, cap in (("Dope Sheet", "7  The take's keys in the Dope Sheet"), ("Graph Editor", "8  ... and its curves in the Graph Editor"),
+                         ("NLA", "9  ... a strip in the NLA: trim, loop, cross-fade, blend")):
             try:
                 click(tab)
                 shot(tab.lower().replace(" ", "_"), cap)
