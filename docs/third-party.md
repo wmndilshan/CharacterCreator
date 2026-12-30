@@ -15,7 +15,8 @@ with one photo, our estimate 0.94 mm.
 The Video tab of the Animation library and `pipeline/video_to_clip.py` follow the workflow of
 [RGB MoCap](https://github.com/toyxyz/toyxyz_RGBMocap) (MIT): open or drop a video, trim it, track it, review the video with
 the tracked bones beside the character, then use the motion. No RGB MoCap code or model is used; its reconstruction models
-need a CUDA GPU, so tracking here is MediaPipe PoseLandmarker on the CPU. See
+need a CUDA GPU, so tracking here is MediaPipe PoseLandmarker on the CPU (Google, Apache 2.0; the full model by default,
+the heavy one, `pose_landmarker_heavy.task`, on request; neither is in Git). See
 [animation/MOTION_CAPTURE.md](animation/MOTION_CAPTURE.md).
 
 ## CMU Motion Capture Database and VideoPose3D: learned 3D from 2D
