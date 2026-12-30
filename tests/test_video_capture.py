@@ -146,13 +146,14 @@ def main():
         except BridgeError as e:
             check("a malformed edit is refused", "INVALID_PARAMS" in str(e), str(e))
         edits = [{"type": "plant", "side": "left", "start": 0.2, "end": 0.6}, {"type": "hold", "start": 0.6, "end": 0.9},
-                 {"type": "ignore", "region": "arms", "start": 0.0, "end": 0.5}]
+                 {"type": "ignore", "region": "arms", "start": 0.0, "end": 0.5}, {"type": "upright", "start": 0.0, "end": 0.3}]
         c = b.call("cmd.apply", op="body.motion.correct_take", args={"name": "test_walk_b", "in_place": False, "edits": edits})
         b.call("cmd.apply", op="body.motion.resolve_take", args={"name": "test_walk_b", "foot_lock": 1.0})
         st = wait_job(b)
         tk = json.load(open(tj, encoding="utf-8"))
         left = tk.get("contacts", {}).get("left", [])
-        check("edits are saved with the take and solved", c.get("edits") == 3 and st.get("ok") and len(tk.get("edits", [])) == 3, {"r": c, "edits": tk.get("edits")})
+        check("edits are saved with the take and solved", c.get("edits") == 4 and st.get("ok") and len(tk.get("edits", [])) == 4, {"r": c, "edits": tk.get("edits")})
+        check("an upright range sets the take's up", tk.get("quality", {}).get("gravity_from") == "marked upright", tk.get("quality", {}).get("gravity_from"))
         check("a planted range becomes a foot contact", any(a <= 0.25 and z >= 0.55 for a, z in left), left)
         import numpy as np
         root = np.fromfile(os.path.join(os.path.dirname(tj), tk["root_bin"]), "<f4").reshape(-1, 3)

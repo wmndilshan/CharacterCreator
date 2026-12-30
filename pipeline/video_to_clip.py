@@ -125,7 +125,8 @@ def solve_and_write(out: Path, name: str, tr: dict, take: dict, opts: dict, prog
     edits = ed.validate(take.get("edits"))
     n = len(tr["vis"])
     res = solve_take(ed.apply_to_track(tr, edits), weights=w, contacts=opts.get("lock", 1.0) > 0,
-                     focal=opts.get("focal") or None, contact_edits=ed.contact_override(edits, fps, n))
+                     focal=opts.get("focal") or None, contact_edits=ed.contact_override(edits, fps, n),
+                     upright=ed.upright_frames(edits, fps, n))
     solve_s = time.time() - t
     res["root"] = ed.apply_to_root(res["root"], edits, fps)
     pose72 = mat_to_aa(res["R"]).astype(np.float32)
@@ -168,6 +169,8 @@ def main() -> int:
     ap.add_argument("video", nargs="?", default="")
     ap.add_argument("--name", default="")
     ap.add_argument("--out-dir", default=str(ROOT / "artifacts" / "motion" / "takes"))
+    # full by default: heavy fits real videos worse (a pair dance 9 -> 18 px, feet 9 cm into the floor); it helps upside-down
+    # and edge-on clips (cartwheels, breakdance), so it stays a choice: --model <path to pose_landmarker_heavy.task>
     ap.add_argument("--model", default=str(POSE_LANDMARKER))
     ap.add_argument("--start", type=float, default=0.0, help="trim: first second")
     ap.add_argument("--end", type=float, default=0.0, help="trim: last second (0 = the end)")
@@ -251,7 +254,7 @@ def main() -> int:
         "video": str(video.resolve()), "trim": {"start": start_f / src_fps, "end": end_f / src_fps},
         "tracked_ratio": float(tr["present"].mean()),
         "preview": {"dir": "frames", "step": step, "fps": src_fps / step, "count": len(previews)},
-        "tracker": "MediaPipe PoseLandmarker (CPU)", "track_s": round(track_s, 1),
+        "tracker": f"MediaPipe PoseLandmarker {'heavy' if 'heavy' in Path(args.model).name else 'full'} (CPU)", "track_s": round(track_s, 1),
         "tracked_size": [int(v) for v in tr["size"]],
     }
     take = solve_and_write(out, name, tr, take, opts, lambda st, fr, force=False: None if st == "done" else progress(st, fr, force))

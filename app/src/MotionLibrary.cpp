@@ -192,6 +192,7 @@ bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err
     out.duration = j.value("duration", 0.0f);
     out.trackedRatio = j.value("tracked_ratio", 0.0f);
     out.trackS = j.value("track_s", 0.0f);
+    out.tracker = j.value("tracker", std::string());
     std::error_code ec;
     out.hasLandmarks = fs::exists(dir / "landmarks.npz", ec);
     if (j.contains("preview") && j["preview"].is_object()) {
@@ -203,6 +204,7 @@ bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err
         out.reprojPx = q.value("reproj_px", -1.0f);
         out.skateCmS = q.value("skate_cm_s", -1.0f);
         out.cameraTiltDeg = q.value("camera_tilt_deg", 0.0f);
+        out.gravityFrom = q.value("gravity_from", std::string());
         out.solveS = q.value("solve_s", 0.0f);
         out.srcHeightM = q.value("body_height_m", 0.0f);
         out.srcLegFrac = q.value("leg_frac", 0.0f);

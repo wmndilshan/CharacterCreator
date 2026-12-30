@@ -1771,9 +1771,9 @@
                                     for (const auto& e : v["edits"]) {
                                         const std::string ty = e.is_object() ? e.value("type", std::string()) : std::string();
                                         const std::string part = ty == "ignore" ? e.value("region", std::string()) : (ty == "plant" || ty == "free") ? e.value("side", std::string()) : std::string();
-                                        const bool okPart = ty == "hold" || (ty == "ignore" && kRegion.count(part)) || ((ty == "plant" || ty == "free") && (part == "left" || part == "right"));
+                                        const bool okPart = ty == "hold" || ty == "upright" || (ty == "ignore" && kRegion.count(part)) || ((ty == "plant" || ty == "free") && (part == "left" || part == "right"));
                                         const float a = e.is_object() ? e.value("start", -1.0f) : -1.0f, z = e.is_object() ? e.value("end", -1.0f) : -1.0f;
-                                        if (!okPart || !(a >= 0.0f) || !(z >= a)) { bad("INVALID_PARAMS", "edit: {type: ignore (region head|left_arm|right_arm|arms|left_leg|right_leg|legs|body) | plant|free (side left|right) | hold, start, end (s, end >= start)}"); return; }
+                                        if (!okPart || !(a >= 0.0f) || !(z >= a)) { bad("INVALID_PARAMS", "edit: {type: ignore (region head|left_arm|right_arm|arms|left_leg|right_leg|legs|body) | plant|free (side left|right) | hold | upright, start, end (s, end >= start)}"); return; }
                                         take.edits.push_back({ty, part, a, z});
                                     }
                                 }

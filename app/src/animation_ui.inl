@@ -320,7 +320,7 @@ static void pumpVideoJob(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
 }
 
 // take edits (pipeline/mocap/edits.py): ids as take.json stores them, labels as the panel shows them
-static const char* const kEdTypes[] = {"ignore", "plant", "free", "hold"};
+static const char* const kEdTypes[] = {"ignore", "plant", "free", "hold", "upright"};
 static const char* const kEdRegions[] = {"head", "left_arm", "right_arm", "arms", "left_leg", "right_leg", "legs", "body"};
 static const char* const kEdSides[] = {"left", "right"};
 
@@ -470,6 +470,13 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
         if (t.reprojPx >= 0.0f) {
             ScopedFont sm(ctx.fontSmall);
             ImGui::TextColored(kColTextMuted, "camera tilt %.0f deg  foot skate %.0f cm/s  solved in %.0f s", t.cameraTiltDeg, t.skateCmS, t.solveS);
+            if (!t.gravityFrom.empty()) {
+                ImGui::TextColored(kColTextMuted, "up from: %s", t.gravityFrom.c_str());
+                uiProbeNote("Take up source");
+                ui20::tip("Up", nullptr, "Where the solver took gravity from (the camera's tilt): the standing body, the learned estimate, the "
+                                         "balance of the body over its feet, the floor, or frames marked \"Stands upright\". If the whole take leans or "
+                                         "tips, mark a range where the performer stands straight and solve again.");
+            }
         }
         bool edit = false;
         ImGui::SetNextItemWidth(hw);
@@ -508,13 +515,14 @@ static bool drawVideoTab(CharacterCreatorContext& ctx, CharacterCreatorUIState& 
             float at = -1.0f;
             if (const VideoTake* pt = takeAtPlayhead(tl, at); !pt || pt->name != t.name) at = -1.0f;
             drawTakeStrip(t, at, avail);
-            static const char* const kTypesUi = "Ignore\0Plant foot\0Free foot\0Hold in place\0";
+            static const char* const kTypesUi = "Ignore\0Plant foot\0Free foot\0Hold in place\0Stands upright\0";
             static const char* const kRegionsUi = "Head\0Left arm\0Right arm\0Arms\0Left leg\0Right leg\0Legs\0Whole body\0";
             ImGui::SetNextItemWidth(hw);
             if (ImGui::Combo("##edType", &S.edType, kTypesUi)) S.edPart = 0;
             uiProbeNote("Edit type");
             ui20::tip("Edit", nullptr, "Ignore: drop the video's evidence for a body part (occluded, mistracked). Plant / Free: a foot is on / off "
-                                       "the ground. Hold: no travel. Applied when the take is solved again; remove it and solve again to undo.");
+                                       "the ground. Hold: no travel. Stands upright: the performer stands straight here, so the take's \"up\" (the camera's "
+                                       "tilt) is taken from these frames. Applied when the take is solved again; remove it and solve again to undo.");
             ImGui::SameLine(0, 4);
             ImGui::SetNextItemWidth(hw);
             if (S.edType == 0) ImGui::Combo("##edPart", &S.edPart, kRegionsUi);

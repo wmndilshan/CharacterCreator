@@ -46,6 +46,7 @@ struct VideoTake {
     bool hasLandmarks = false;            // landmarks.npz: the take can be solved again without tracking
     // quality measures of the solve (-1: unknown, an older take)
     float reprojPx = -1.0f, skateCmS = -1.0f, cameraTiltDeg = 0.0f, solveS = 0.0f, trackS = 0.0f;
+    std::string gravityFrom, tracker;     // where "up" came from (solver estimate or the user's upright edit), tracking model
     float smooth = 1.0f, lock = 1.0f;     // solver settings it was solved with (scales of the defaults)
     float srcHeightM = 0.0f;              // height of the body it was solved on; travel is rescaled to the character's height
     // corrections applied when the motion loads (take.json "correct"); no re-solve needed

@@ -1213,14 +1213,15 @@ const animationTools: ToolDef[] = [
       "roll_deg sideways, travel scales the distance covered, in_place removes travel. These apply instantly. resolve: true fits the saved tracking again with " +
       "smooth (scale of the default smoothing; < 1 follows fast moves such as sprints, > 1 removes more jitter) and foot_lock (0 off, e.g. treadmills). " +
       "edits (time ranges in take seconds, replace the take's edits; applied by the solve, so use resolve: true): ignore a region whose tracking is " +
-      "wrong or occluded (head, left_arm, right_arm, arms, left_leg, right_leg, legs, body), plant / free a foot (side left|right), hold: no travel. " +
+      "wrong or occluded (head, left_arm, right_arm, arms, left_leg, right_leg, legs, body), plant / free a foot (side left|right), hold: no travel, upright: the performer stands straight in that range (fixes a take that leans " +
+      "or tips as a whole: up is taken from those frames). " +
       "edits: [] removes them (then resolve to undo). Strips of the take already on the timeline update.",
     schema: z.object({
       name: z.string().min(1).max(48), lean_deg: z.number().min(-30).max(30).optional(), roll_deg: z.number().min(-30).max(30).optional(),
       travel: z.number().min(0).max(3).optional(), in_place: z.boolean().optional(),
       resolve: z.boolean().default(false), smooth: z.number().min(0.1).max(10).default(1), foot_lock: z.number().min(0).max(5).default(1),
       edits: z.array(z.object({
-        type: z.enum(["ignore", "plant", "free", "hold"]), start: z.number().min(0), end: z.number().min(0),
+        type: z.enum(["ignore", "plant", "free", "hold", "upright"]), start: z.number().min(0), end: z.number().min(0),
         region: z.enum(["head", "left_arm", "right_arm", "arms", "left_leg", "right_leg", "legs", "body"]).optional(), side: z.enum(["left", "right"]).optional()
       })).max(64).optional()
     }),
