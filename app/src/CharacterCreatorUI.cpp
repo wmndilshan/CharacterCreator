@@ -400,7 +400,11 @@ static bool snapshotsEqual(const StudioSnapshot& a, const StudioSnapshot& b) {
         !feq(ka.underEyeConcealer, kb.underEyeConcealer) || !feq(ka.blushStrength, kb.blushStrength) ||
         !veq(ka.blushColor, kb.blushColor) || !feq(ka.noseRedness, kb.noseRedness) ||
         !feq(ka.earToneMatch, kb.earToneMatch) || !feq(ka.earTranslucency, kb.earTranslucency) ||
-        !feq(ka.earCavityAO, kb.earCavityAO) || !feq(ka.photoMarks, kb.photoMarks) || !feq(ka.photoSkin, kb.photoSkin)) return false;
+        !feq(ka.earCavityAO, kb.earCavityAO) || !feq(ka.vellusSheen, kb.vellusSheen) ||
+        !feq(ka.strainWrinkleGain, kb.strainWrinkleGain) ||
+        !feq(ka.microRoughnessBreakup, kb.microRoughnessBreakup) ||
+        !feq(ka.subsurfaceTranslucency, kb.subsurfaceTranslucency) ||
+        !feq(ka.photoMarks, kb.photoMarks) || !feq(ka.photoSkin, kb.photoSkin)) return false;
 
     const auto& ea = a.eye; const auto& eb = b.eye;
     if (!veq(ea.irisTint, eb.irisTint) || !feq(ea.irisBrightness, eb.irisBrightness) ||
@@ -4522,7 +4526,10 @@ CustomPartAsset captureCustomPartAsset(const std::string& kind, const std::strin
                 {"hemoglobinWarmth", sg.hemoglobinWarmth}, {"undertoneShift", sg.undertoneShift},
                 {"contrast", sg.contrast}, {"roughnessScale", sg.roughnessScale}, {"specScale", sg.specScale},
                 {"oiliness", sg.oiliness}, {"poreStrength", sg.poreStrength}, {"sssStrength", sg.sssStrength},
-                {"earToneMatch", sg.earToneMatch}, {"earCavityAO", sg.earCavityAO}
+                {"earToneMatch", sg.earToneMatch}, {"earCavityAO", sg.earCavityAO},
+                {"vellusSheen", sg.vellusSheen}, {"strainWrinkleGain", sg.strainWrinkleGain},
+                {"microRoughnessBreakup", sg.microRoughnessBreakup},
+                {"subsurfaceTranslucency", sg.subsurfaceTranslucency}
             };
         }
         if (ctx.skinBuilder) {
@@ -4636,6 +4643,10 @@ bool applyAndFitCustomPart(const CustomPartAsset& asset, CharacterCreatorContext
             sg.sssStrength = g.value("sssStrength", sg.sssStrength);
             sg.earToneMatch = g.value("earToneMatch", sg.earToneMatch);
             sg.earCavityAO = g.value("earCavityAO", sg.earCavityAO);
+            sg.vellusSheen = g.value("vellusSheen", sg.vellusSheen);
+            sg.strainWrinkleGain = g.value("strainWrinkleGain", sg.strainWrinkleGain);
+            sg.microRoughnessBreakup = g.value("microRoughnessBreakup", sg.microRoughnessBreakup);
+            sg.subsurfaceTranslucency = g.value("subsurfaceTranslucency", sg.subsurfaceTranslucency);
         }
         if (p.contains("skin_builder") && p["skin_builder"].is_object() && ctx.skinBuilder) {
             const auto& sbJ = p["skin_builder"];

@@ -9,6 +9,13 @@ namespace fb {
 void FaceMeshData::recomputeNormalsAndSyncGPUVertices() {
     const size_t nVerts = currentPositions.size();
     currentNormals.assign(nVerts, glm::vec3(0.0f));
+    const bool trackStrain = (restPositions.size() == nVerts);
+    std::vector<float> restArea;
+    std::vector<float> curArea;
+    if (trackStrain) {
+        restArea.assign(nVerts, 0.0f);
+        curArea.assign(nVerts, 0.0f);
+    }
 
     // Area-weighted smooth vertex normals (cross product magnitude is 2 * triangle area)
     for (const auto& f : sourceFaces) {
@@ -24,14 +31,29 @@ void FaceMeshData::recomputeNormalsAndSyncGPUVertices() {
         currentNormals[i0] += fn;
         currentNormals[i1] += fn;
         currentNormals[i2] += fn;
+
+        if (trackStrain) {
+            const float ca = glm::length(fn);
+            const glm::vec3& r0 = restPositions[i0];
+            const glm::vec3& r1 = restPositions[i1];
+            const glm::vec3& r2 = restPositions[i2];
+            const float ra = glm::length(glm::cross(r1 - r0, r2 - r0));
+            curArea[i0] += ca; curArea[i1] += ca; curArea[i2] += ca;
+            restArea[i0] += ra; restArea[i1] += ra; restArea[i2] += ra;
+        }
     }
 
+    vertexStrain.assign(nVerts, 1.0f);
     for (size_t i = 0; i < nVerts; ++i) {
         float len = glm::length(currentNormals[i]);
         if (len > 1e-12f) {
             currentNormals[i] /= len;
         } else {
             currentNormals[i] = glm::vec3(0.0f, 0.0f, 1.0f);
+        }
+        if (trackStrain && restArea[i] > 1e-10f) {
+            const float s = std::sqrt(std::max(curArea[i] / restArea[i], 0.0f));
+            vertexStrain[i] = std::isfinite(s) ? std::clamp(s, 0.65f, 1.45f) : 1.0f;
         }
     }
 
@@ -46,6 +68,7 @@ void FaceMeshData::recomputeNormalsAndSyncGPUVertices() {
             }
             gpuVertices[gi].research = (sv < vertexResearch.size()) ? vertexResearch[sv] : 0.0f;
             gpuVertices[gi].ao = (sv < vertexAO.size()) ? vertexAO[sv] : 1.0f;
+            gpuVertices[gi].strain = (sv < vertexStrain.size()) ? vertexStrain[sv] : 1.0f;
         }
     }
 }
@@ -110,6 +133,11 @@ bool GPUMesh::upload(const FaceMeshData& data) {
     glEnableVertexAttribArray(5);
     glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(RenderVertex),
                           reinterpret_cast<const void*>(offsetof(RenderVertex, ao)));
+
+    // layout(location = 8): float aStrain (matches body_skin.vert convention; 6/7 are restPos/restNormal)
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, sizeof(RenderVertex),
+                          reinterpret_cast<const void*>(offsetof(RenderVertex, strain)));
     uploadRest(data);
 
     glBindVertexArray(0);

@@ -521,6 +521,28 @@ int BodySystem::bakeMotionGraphToTimeline(Timeline& tl, double seconds, int step
 static HandFootState restingLimbs() {
     HandFootState s;
     for (const LimbPosePreset& p : handPoses()) if (std::string(p.id) == "relaxed") s.fingers = {p.pose, p.pose};
+    for (auto& h : s.hand) {
+        h.tipTaper = 0.22f;
+        h.knuckleMm = 1.1f;
+        h.jointMm = 0.55f;
+        h.knuckleCrease = 0.78f;
+        h.knuckleTone = 0.46f;
+        h.knuckleSheen = 0.45f;
+        h.tendons = 0.62f;
+        h.veins = 0.45f;
+    }
+    for (auto& f : s.foot) {
+        f.toeTaper = 0.28f;
+        f.archMm = 2.4f;
+        f.instepMm = 1.4f;
+        f.ankleMm = 1.8f;
+        f.knuckleCrease = 0.72f;
+        f.knuckleTone = 0.44f;
+        f.tendons = 0.65f;
+        f.veins = 0.42f;
+    }
+    const LimbPose tp{{DigitPose{0.04f, -1.5f}, DigitPose{0.09f, 0.0f}, DigitPose{0.11f, -2.5f}, DigitPose{0.13f, -3.5f}, DigitPose{0.15f, -4.5f}}};
+    s.toes = {tp, tp};
     return s;
 }
 
@@ -1608,6 +1630,14 @@ void BodySystem::draw(const glm::mat4& view, const glm::mat4& proj, const glm::v
         auto jy = [&](int j) { return smpl_.joints[size_t(j) * 3 + 1]; };
         sh.setVec4("uGarmentJ0", glm::vec4(jy(12), jy(9), jy(0), 0.5f * (jy(4) + jy(5))));
         sh.setVec4("uGarmentJ1", glm::vec4(std::abs(smpl_.joints[16 * 3]), jy(16), 0.5f * (jy(1) + jy(2)), jy(3)));
+        sh.setVec4("uLegAnat0", glm::vec4(std::abs(smpl_.joints[4 * 3]),
+                                          0.5f * (smpl_.joints[4 * 3 + 1] + smpl_.joints[5 * 3 + 1]),
+                                          0.5f * (smpl_.joints[4 * 3 + 2] + smpl_.joints[5 * 3 + 2]),
+                                          0.5f * (smpl_.joints[7 * 3 + 1] + smpl_.joints[8 * 3 + 1])));
+        sh.setVec4("uLegAnat1", glm::vec4(std::abs(smpl_.joints[7 * 3]),
+                                          0.5f * (smpl_.joints[7 * 3 + 2] + smpl_.joints[8 * 3 + 2]),
+                                          std::abs(smpl_.joints[1 * 3]),
+                                          0.5f * (smpl_.joints[1 * 3 + 1] + smpl_.joints[2 * 3 + 1])));
     }
     sh.setInt("uApparelMode", k.apparel);
     sh.setInt("uWeightViz", weightVizJoint_ >= 0 ? 1 : 0);

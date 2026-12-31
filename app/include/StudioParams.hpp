@@ -29,6 +29,10 @@ struct SkinGradingParams {
     float earRedness = 0.10f;        // [-0.5, 1.0]
     float earTranslucency = 1.05f;   // [0.0, 2.0]
     float earCavityAO = 1.24f;       // [0.2, 1.8]
+    float vellusSheen = 0.45f;       // [0.0, 1.5] facial peach-fuzz grazing backscatter
+    float strainWrinkleGain = 0.75f; // [0.0, 2.0] automatic mesh-elasticity wrinkle/pore/flush coupling
+    float microRoughnessBreakup = 0.45f; // [0.0, 1.5] multi-scale sebum/roughness & dermal micro-variation
+    float subsurfaceTranslucency = 1.00f; // [0.0, 2.0] thin-tissue nose/ear/eyelid/lip warm transmission
     float photoMarks = 1.0f;         // [0.0, 2.0] moles, pimples and freckles found on the photo (heads with a generated skin)
     float photoSkin = 0.0f;          // >= 0.5: the photograph projected on the head instead of the generated skin
 };

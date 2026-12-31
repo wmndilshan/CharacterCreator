@@ -479,10 +479,10 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
             if (!drop(mid, up0, hc)) continue;
             for (float x = 0.001f; x < 0.018f; x += 0.0004f) { float h; if (!drop(mid + lat0 * x, up0, h) || !drop(mid - lat0 * x, up0, h)) break; half = x; }
             const bool big = l.foot && d == 0;
-            half = std::max(half, big ? 0.0070f : l.foot ? 0.0038f : 0.0045f);
-            const float w = half * (big ? 0.92f : l.foot ? 0.88f : 0.72f) * (1.0f + 0.01f * st.widthPct);
-            const float bedLen = std::min(endLen * (l.foot ? 0.88f : 0.62f), w * (l.foot ? 1.5f : 2.35f));
-            const float bedEnd = endLen - 0.0012f;                   // the bed stops just before the tip
+            half = std::max(half, big ? 0.0060f : l.foot ? 0.0034f : 0.0038f);
+            const float w = half * (big ? 0.76f : l.foot ? 0.72f : 0.64f) * (1.0f + 0.01f * st.widthPct);
+            const float bedLen = std::min(endLen * (l.foot ? 0.70f : 0.58f), w * (l.foot ? 1.22f : 2.05f));
+            const float bedEnd = endLen - (l.foot ? 0.0010f : 0.0014f);                   // stops cleanly before the rounded tip
             const float freeLen = st.lengthMm * 1e-3f;
             // the centre line of the plate on the skin, straightened
             std::array<float, BED + 1> hh{};
@@ -502,7 +502,7 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
             for (int j = 0; j < BED; ++j) over = std::max(over, hh[size_t(j)] - line0 - slope * float(j) / BED);
             const float h0 = line0 + std::min(over, 0.0012f);
             sag = sag < 1e8f ? std::clamp(sag, 0.0004f, 0.45f * w) : 0.25f * w;
-            const float roll = sag * (0.70f + 0.55f * st.curve) / 0.49f;             // drop at the side edge
+            const float roll = sag * (l.foot && !big ? (0.55f + 0.35f * st.curve) : (0.82f + 0.52f * st.curve)) / 0.49f;             // gentler roll on small toes so plates stay visible
             // the body vertex on the back of the end joint carries the plate
             uint32_t anc = g.tip;
             float bd = 1e9f;
@@ -530,9 +530,20 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
                     const float u = -1.0f + 2.0f * float(i) / float(NU - 1), wu = w * o * u;
                     const float back = cut * std::min(w * o, freeLen + 0.0012f) * (1.0f - std::sqrt(std::max(0.0f, 1.0f - u * u))) * (vv > 1.0f ? e : 0.0f);
                     const float tt = t - back;
-                    const float lift = 0.00030f + 0.00022f * ss(0.0f, 0.4f, vv);
+                    const float lift = (l.foot ? (big ? 0.00032f : 0.00042f) : 0.00020f) + 0.00018f * ss(0.0f, 0.45f, vv);
                     const float bow = -0.10f * bedLen * std::max(0.0f, x - 0.55f) * std::max(0.0f, x - 0.55f) * (freeLen > 0.004f ? 0.45f : 1.0f);
-                    const float hgt = h0 + slope * (x - back / bedLen) + bow + lift - (vv < 0.15f ? 0.00045f * (1.0f - vv / 0.15f) : 0.0f) - roll * u * u * o * o;
+                    const float cutTuck = (vv < 0.18f ? (l.foot ? 0.00032f : 0.00050f) * (1.0f - vv / 0.18f) : 0.0f);
+                    const float sideTuck = (l.foot ? 0.00022f : 0.00048f) * std::pow(std::abs(u), 3.0f) * (vv <= 1.0f ? 1.0f : 0.45f);
+                    float hgt = h0 + slope * (x - back / bedLen) + bow + lift - cutTuck - sideTuck - roll * u * u * o * o;
+                    if (vv <= 1.0f) {
+                        float hSkin = 0.0f;
+                        if (drop(g.q[2] + a0 * tt + lat0 * wu, up0, hSkin)) {
+                            const float centerMask = ss(0.04f, 0.22f, vv) * (1.0f - 0.85f * std::pow(std::abs(u), 3.0f));
+                            const float minClear = (l.foot ? (big ? 0.00026f : 0.00036f) : 0.00020f) * centerMask - 0.00015f * (1.0f - centerMask);
+                            hgt = std::max(hgt, hSkin + minClear);
+                            if (vv <= 0.92f) hgt = std::min(hgt, hSkin + (l.foot ? 0.0011f : 0.0009f));
+                        }
+                    }
                     out.rest.push_back({g.q[2] + a0 * tt + lat0 * wu + up0 * hgt, up0, glm::vec2(u, vv)});
                     out.anchor.push_back(anc);
                     out.toe.push_back(l.foot ? 1 : 0);

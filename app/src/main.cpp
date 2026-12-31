@@ -835,6 +835,7 @@ void drawScene(
                 sh.setVec4("uSkinGradeA", glm::vec4(sg.melaninShift, sg.hemoglobinWarmth, sg.undertoneShift, sg.contrast));
                 sh.setVec4("uSkinGradeB", glm::vec4(sg.brightness, sg.shadowLift, sg.roughnessScale, sg.oiliness));
                 sh.setVec4("uSkinDetail", glm::vec4(matTuning.enablePoreNormal ? sg.poreStrength : 0.0f, sg.poreScale, sg.specScale, sg.freckleContrast));
+                sh.setVec4("uSkinReal", glm::vec4(sg.vellusSheen, sg.strainWrinkleGain, sg.microRoughnessBreakup, sg.subsurfaceTranslucency));
                 sh.setVec4("uRegionCtrl", glm::vec4(sg.underEyeConcealer, sg.blushStrength, sg.noseRedness, ld.teethGloss));
                 sh.setVec3("uBlushColor", sg.blushColor);
                 const float stick = makeupTex && gResearch.makeup.lips ? gResearch.makeup.lipOpacity : 0.0f;    // lipstick brings its own finish
@@ -949,6 +950,10 @@ void drawScene(
                        std::abs(sg.earRedness - 0.10f) < 0.005f &&
                        std::abs(sg.earTranslucency - 1.05f) < 0.005f &&
                        std::abs(sg.earCavityAO - 1.24f) < 0.005f &&
+                       std::abs(sg.vellusSheen - 0.45f) < 0.005f &&
+                       std::abs(sg.strainWrinkleGain - 0.75f) < 0.005f &&
+                       std::abs(sg.microRoughnessBreakup - 0.45f) < 0.005f &&
+                       std::abs(sg.subsurfaceTranslucency - 1.00f) < 0.005f &&
                        std::abs(ld.lipTintStrength - 0.10f) < 0.005f &&
                        std::abs(ld.lipRoughness - 0.42f) < 0.005f &&
                        std::abs(ld.lipWetline - 0.16f) < 0.005f;

@@ -75,6 +75,7 @@ vec3 gLightShadowRGB = vec3(1.0);
 float gLightShadowSpec = 1.0;
 bool gSkinLut = false;
 float gSkinCurvMm = 0.0;
+vec3 gSoftN = vec3(0.0, 1.0, 0.0);
 
 const float INV_PI = 0.318309886;
 vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
@@ -97,8 +98,13 @@ vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
     vec3 diff = (1.0 - F) * (albedo * INV_PI) * wrappedDiffuse;
     vec3 sss = vec3(1.0, 0.35, 0.22) * (max(0.0, wrappedDiffuse - NdotL) * wrapSSS * 0.48) * albedo;
     if (uShadowOn == 0 && !gSkinLut) return (diff + vec3(spec) + sss) * lightColor;   // baseline expression
-    if (gSkinLut) {   // physical skin: the same pre-integrated diffusion as the face (cc_lighting.glsl)
+    if (gSkinLut) {   // physical skin: dual-normal pre-integrated diffusion matching face_pbr.frag
+#ifdef BODY_FAST
         diff = (1.0 - F) * (albedo * INV_PI) * ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+#else
+        vec3 sharp = ccSkinDiffuse(rawNdotL, gSkinCurvMm), soft = ccSkinDiffuse(dot(gSoftN, L), gSkinCurvMm);
+        diff = (1.0 - F) * (albedo * INV_PI) * mix(sharp, soft, vec3(0.72, 0.42, 0.28));
+#endif
         sss = vec3(0.0);
     }
     return ((diff + sss) * gLightShadowRGB + vec3(spec) * gLightShadowSpec) * lightColor;
@@ -125,10 +131,36 @@ vec4 triplanar(sampler2D t, vec3 p, vec3 w, float scale) {
          + texture(t, p.xy * scale) * w.z;
 }
 
+// Zero-mean 3D smooth value noise in resting body space (breaks periodic tiling & drives micro-roughness breakup)
+float bHash3(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+float bNoise3(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = bHash3(i), n100 = bHash3(i + vec3(1, 0, 0));
+    float n010 = bHash3(i + vec3(0, 1, 0)), n110 = bHash3(i + vec3(1, 1, 0));
+    float n001 = bHash3(i + vec3(0, 0, 1)), n101 = bHash3(i + vec3(1, 0, 1));
+    float n011 = bHash3(i + vec3(0, 1, 1)), n111 = bHash3(i + vec3(1, 1, 1));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+               mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z) * 2.0 - 1.0;
+}
+vec2 bRot2(vec2 p, float cs, float sn) {
+    return vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+}
+vec3 ccSkinOcclusion(float ao, vec3 albedo) {
+    float o = pow(clamp(ao, 0.0, 1.0), 1.7);
+    return vec3(o) / (vec3(1.0) - (1.0 - o) * clamp(albedo, 0.0, 0.85));
+}
+
 // garments are laid out relative to the shaped rest skeleton (uniforms below), so they follow height and
 // proportion changes; no repeating weave pattern (it read as a checkerboard at body scale).
 uniform vec4 uGarmentJ0;   // x: neck joint y, y: spine3 y, z: pelvis y, w: knee y
 uniform vec4 uGarmentJ1;   // x: shoulder joint |x|, y: shoulder joint y, z: hip joint y, w: spine1 y
+uniform vec4 uLegAnat0;    // x: knee |x|, y: knee y, z: knee z, w: ankle y
+uniform vec4 uLegAnat1;    // x: ankle |x|, y: ankle z, z: hip |x|, w: hip y
 
 float band(float x, float lo, float hi, float soft) {
     return smoothstep(lo - soft, lo + soft, x) * (1.0 - smoothstep(hi - soft, hi + soft, x));
@@ -192,13 +224,18 @@ float lnoise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(lhash(i), lhash(i + vec2(1, 0)), f.x), mix(lhash(i + vec2(0, 1)), lhash(i + vec2(1, 1)), f.x), f.y);
 }
-void limbDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float rough) {
+void limbDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float rough,
+                inout float limbSpecAO, out float limbDistalMask, out float palmBlush) {
+    limbDistalMask = 0.0;
+    palmBlush = 0.0;
     bool hand = abs(p.x) > uLimbGate.x, foot = p.y < uLimbGate.y;
     if (!hand && !foot) return;
+    float edgeFade = foot ? smoothstep(uLimbGate.y, uLimbGate.y - 0.025, p.y)
+                          : smoothstep(uLimbGate.x, uLimbGate.x + 0.020, abs(p.x));
     int l = (foot ? 2 : 0) + (p.x < 0.0 ? 1 : 0);
     vec4 look = l == 0 ? uLimbLook[0] : l == 1 ? uLimbLook[1] : l == 2 ? uLimbLook[2] : uLimbLook[3];
     float sheen = l == 0 ? uLimbSheen.x : l == 1 ? uLimbSheen.y : 0.0;
-    float size = foot ? 0.62 : 1.0, best = 1e9, second = 1e9;
+    float size = foot ? 0.52 : 1.0, best = 1e9, second = 1e9;
     int b = 0;
     for (int d = 0; d < 5; ++d) {   // the digit whose line is nearest
         vec3 a = uDigit[(l * 5 + d) * 4].xyz, e = uDigit[(l * 5 + d) * 4 + 3].xyz, ax = normalize(e - a), r = p - a;
@@ -208,45 +245,215 @@ void limbDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float
     }
     int o = (l * 5 + b) * 4;
     vec3 q0 = uDigit[o].xyz, q1 = uDigit[o + 1].xyz, q2 = uDigit[o + 2].xyz, q3 = uDigit[o + 3].xyz;
-    float back = smoothstep(0.05, 0.6, Nr.y), t0 = dot(p - q0, normalize(q1 - q0)), len = length(q1 - q0);
-    bool onDigit = t0 > (foot ? 0.004 : 0.012);
+    float back = smoothstep(0.05, 0.6, Nr.y), t0 = dot(p - q0, normalize(q1 - q0));
+    bool onDigit = t0 > (foot ? 0.002 : 0.012);
     vec3 ax = normalize(q3 - q0), side = normalize(cross(ax, vec3(0, 1, 0)));
     float lat = dot(p - q0, side);
-    // creases and colour over the two finger joints
+    float dLen = max(length(q3 - q0), 1e-4);
+    float alongDigit = clamp(dot(p - q0, ax) / dLen, 0.0, 1.0);
+    // Smooth seam-free blend across Voronoi digit boundaries so zero straight lines appear across the dorsal hand
+    float seamW = smoothstep(0.0, foot ? 0.008 : 0.016, second - best);
+    float dStart = (!foot && b == 0) ? 0.036 : (foot ? 0.002 : 0.012);
+    float digitZone = smoothstep(dStart, dStart + (foot ? 0.016 : 0.022), t0);
+    limbDistalMask = smoothstep(0.06, 0.42, alongDigit) * digitZone * seamW * (foot ? 0.88 : 1.0) * edgeFade;
+    // Warm capillary blush on fingertips, toe tips, heel/ball margins, and palmar pads
+    float tipFlush = smoothstep(0.60, 1.0, alongDigit) * digitZone * seamW;
+    float palmMask = 1.0 - back;
+    float footPad = foot ? clamp((1.0 - smoothstep(0.15, 0.65, Nr.y)) * smoothstep(-0.095, -0.025, t0) * 0.40, 0.0, 0.42) : 0.0;
+    float handPalm = (!foot) ? palmMask * smoothstep(0.30, 0.78, -Nr.y) * smoothstep(0.018, -0.048, t0) * 0.42 : 0.0;
+    palmBlush = clamp((tipFlush * 0.72 + (foot ? footPad : handPalm)) * edgeFade, 0.0, 1.0);
+    albedo *= mix(vec3(1.0), vec3(1.07, 0.90, 0.88), palmBlush * 0.56);
+    // Inter-digital web contact AO strictly inside the cleft between adjacent free fingers/toes
+    if (foot || b > 0) {
+        float webGap = smoothstep(foot ? 0.0052 : 0.0040, foot ? 0.0010 : 0.0008, second - best);
+        float webRegion = smoothstep(foot ? -0.004 : 0.006, foot ? 0.012 : 0.022, t0) * (1.0 - smoothstep(0.24, 0.48, alongDigit));
+        float webAO = 1.0 - webGap * webRegion * (foot ? 0.34 : 0.22) * edgeFade;
+        albedo *= webAO;
+        limbSpecAO *= webAO;
+    }
+    // Palmar/plantar skin is slightly smoother and more hydrated than dorsal skin
+    if (!foot) rough *= mix(1.0, 0.86, palmMask * smoothstep(0.35, 0.85, -Nr.y) * smoothstep(0.030, -0.050, t0) * edgeFade);
+    // creases and colour over the two finger/toe joints (dorsal & palmar)
     for (int j = 0; j < 2; ++j) {
         vec3 q = j == 0 ? q1 : q2, dir = normalize(j == 0 ? q2 - q0 : q3 - q1);
         float s = dot(p - q, dir) / size, w = dot(p - q, side) / size;
-        if (!onDigit || abs(s) > 0.014) continue;
-        float amp = j == 0 ? 1.0 : 0.65, wob = 0.0007 * (lnoise(vec2(w * 700.0, float(b * 7 + j))) - 0.5);
+        if (!onDigit || abs(s) > 0.016) continue;
+        float amp = (j == 0 ? 1.0 : 0.72) * (foot ? 1.20 : 1.05) * edgeFade, wob = 0.0007 * (lnoise(vec2(w * 700.0, float(b * 7 + j))) - 0.5);
         float c = 0.0, dc = 0.0;
-        for (int k = -1; k <= 1; ++k) {      // three short folds, bowed around the joint
-            float x = (s + wob - float(k) * 0.0021 - float(k) * 22.0 * w * w) / 0.00055, g = exp(-x * x) * (k == 0 ? 1.0 : 0.65);
+        for (int k = -1; k <= 1; ++k) {      // three bowed dorsal folds
+            float x = (s + wob - float(k) * 0.0021 - float(k) * 22.0 * w * w) / 0.00055, g = exp(-x * x) * (k == 0 ? 1.0 : 0.70);
             c += g; dc += -2.0 * x * g;
         }
-        float fold = amp * look.x * back * exp(-w * w / 0.000030);
-        float under = look.x * (1.0 - back) * exp(-(s * s) / 0.0000004) * 0.8;
-        albedo *= 1.0 - clamp(0.20 * fold * c + 0.16 * under, 0.0, 0.5);
-        bump -= dir * (0.16 * fold * dc);
-        float k2 = exp(-(s * s) / 0.000046) * back * amp;
-        albedo *= mix(vec3(1.0), vec3(0.90, 0.72, 0.70), look.y * k2);
-        rough *= 1.0 - 0.35 * sheen * k2;
+        float fold = amp * look.x * back * exp(-w * w / 0.000032);
+        // Crisp palmar flexion creases (two close lines on the underside)
+        float px1 = (s + wob - 0.0009) / 0.00048, px2 = (s + wob + 0.0011) / 0.00052;
+        float pc = exp(-px1 * px1) + 0.68 * exp(-px2 * px2);
+        float pdc = -2.0 * px1 * exp(-px1 * px1) - 1.36 * px2 * exp(-px2 * px2);
+        float under = amp * look.x * palmMask * exp(-w * w / 0.000036);
+        float creaseAmt = clamp(0.32 * fold * c + 0.28 * under * pc, 0.0, 0.58);
+        albedo *= 1.0 - creaseAmt;
+        bump -= dir * (0.42 * fold * dc + 0.32 * under * pdc);
+        limbSpecAO *= 1.0 - clamp(creaseAmt * 1.18, 0.0, 0.58);
+        float k2 = exp(-(s * s) / 0.000048) * back * amp;
+        albedo *= mix(vec3(1.0), vec3(0.90, 0.71, 0.69), look.y * k2);
+        rough = rough * (1.0 - 0.36 * sheen * k2) + 0.14 * creaseAmt;
     }
     if (!foot && b > 0) {                    // knuckles at the back of the hand
-        float k0 = exp(-(t0 * t0 + lat * lat) / 0.000075) * back;
-        albedo *= mix(vec3(1.0), vec3(0.91, 0.76, 0.74), look.y * k0);
-        rough *= 1.0 - 0.3 * sheen * k0;
+        float k0 = exp(-(t0 * t0 + lat * lat) / 0.000080) * back * edgeFade;
+        albedo *= mix(vec3(1.0), vec3(0.90, 0.73, 0.71), look.y * k0);
+        rough *= 1.0 - 0.32 * sheen * k0;
     }
-    if (back > 0.01 && t0 < 0.010) {         // cords and veins between wrist and knuckles
-        float reach = foot ? 0.085 : 0.070, fade = smoothstep(0.010, -0.004, t0) * smoothstep(-reach, -0.45 * reach, t0) * back;
-        float wd = foot ? 0.0022 : 0.0019, x = lat / wd, g = exp(-x * x) * uDigit[o].w * fade * (b == 0 ? 0.6 : 1.0) * smoothstep(0.0, 0.0022, second - best);   // fades where the next cord begins
-        bump -= side * (-2.0 * x * g) * 0.17;
-        albedo *= 1.0 + 0.05 * g;
-        vec2 vq = vec2(dot(p, ax), dot(p, side)) * (foot ? 62.0 : 72.0);
+    float purePalm = (!foot) ? smoothstep(0.35, 0.85, -Nr.y) * edgeFade : 0.0;
+    if (purePalm > 0.02 && t0 < 0.004 && t0 > -0.088) {
+        // Major palm flexion arch lines + subtle wrist flexion creases (strictly palmar side)
+        float uP = t0, vP = dot(p - uDigit[(l * 5 + 2) * 4].xyz, side);
+        float heart = exp(-pow((uP + 0.018 + 0.18 * vP * vP * 8.0) / 0.00085, 2.0));
+        float head  = exp(-pow((uP + 0.036 - 0.10 * vP) / 0.00095, 2.0));
+        float life  = exp(-pow((vP - 0.016 + 0.35 * (uP + 0.03)) / 0.00105, 2.0));
+        float wrist1 = exp(-pow((uP + 0.072) / 0.00095, 2.0));
+        float wrist2 = exp(-pow((uP + 0.079) / 0.00095, 2.0));
+        float pCrease = clamp(((heart + head * 0.88 + life * 0.74) * smoothstep(-0.068, -0.050, t0)
+                             + (wrist1 * 0.34 + wrist2 * 0.24) * smoothstep(-0.088, -0.076, t0) * smoothstep(-0.062, -0.070, t0))
+                             * purePalm * look.x * seamW, 0.0, 1.0);
+        albedo *= 1.0 - 0.24 * pCrease;
+        bump -= ax * (pCrease * 0.20);
+        limbSpecAO *= 1.0 - 0.46 * pCrease;
+    }
+    if (back > 0.01 && t0 < 0.012) {         // dorsal extensor cords and venous arch between wrist/ankle and digits
+        float reach = foot ? 0.115 : 0.078, fade = smoothstep(0.012, -0.004, t0) * smoothstep(-reach, -0.38 * reach, t0) * back * edgeFade;
+        float wd = foot ? 0.0024 : 0.0019, x = lat / wd, g = exp(-x * x) * uDigit[o].w * fade * (b == 0 ? 0.72 : 1.0) * smoothstep(0.0, 0.0022, second - best);
+        bump -= side * (-2.0 * x * g) * (foot ? 0.32 : 0.30);
+        albedo *= 1.0 + (foot ? 0.075 : 0.068) * g;
+        vec2 vq = vec2(dot(p, ax), dot(p, side)) * (foot ? 56.0 : 72.0);
         float n = lnoise(vq * vec2(0.55, 1.0) + 3.0 * lnoise(vq * 0.5 + 9.0) + float(l) * 17.0) - 0.5;
-        float vein = (1.0 - smoothstep(0.0, 0.055, abs(n))) * look.w * fade * smoothstep(0.0008, 0.003, second - best + 0.002);
-        albedo = mix(albedo, albedo * vec3(0.74, 0.86, 0.93), clamp(0.55 * vein, 0.0, 0.7));
+        float vein = (1.0 - smoothstep(0.0, 0.058, abs(n))) * look.w * fade * smoothstep(0.0008, 0.003, second - best + 0.002);
+        albedo = mix(albedo, albedo * vec3(0.70, 0.84, 0.93), clamp((foot ? 0.62 : 0.68) * vein, 0.0, 0.75));
     }
 }
+
+#ifndef BODY_FAST
+// Anatomical landmark relief (patella/knee, popliteal crease, tibial crest, gastrocnemius,
+// ankle malleoli, Achilles tendon, clavicle & sternum) anchored to shaped SMPL joints.
+void bodyAnatDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float rough,
+                    inout float specAO, out float bonyMask) {
+    bonyMask = 0.0;
+    float s = p.x >= 0.0 ? 1.0 : -1.0;
+    float musc = clamp(uSkinCtrlD.y, 0.0, 1.5);
+    float kneeX = uLegAnat0.x, kneeY = uLegAnat0.y, kneeZ = uLegAnat0.z, ankleY = uLegAnat0.w;
+    float ankleX = uLegAnat1.x, ankleZ = uLegAnat1.y, hipX = uLegAnat1.z, hipY = uLegAnat1.w;
+    float shinLen = max(kneeY - ankleY, 0.12);
+    float thighLen = max(hipY - kneeY, 0.12);
+    float legGate = smoothstep(0.025, 0.050, abs(p.x)) * (1.0 - smoothstep(hipY + 0.08, hipY + 0.16, p.y));
+
+    if (legGate > 0.005) {
+        float lx = p.x - s * mix(ankleX, hipX, clamp((p.y - ankleY) / max(hipY - ankleY, 0.2), 0.0, 1.0));
+        float lz = p.z - mix(ankleZ, kneeZ, clamp((p.y - ankleY) / shinLen, 0.0, 1.0));
+
+        // 1. Patella (kneecap), flanking hollows, horizontal knee creases & popliteal fold
+        float ky = p.y - kneeY;
+        float kFront = smoothstep(0.12, 0.62, Nr.z);
+        float kdx = (p.x - s * kneeX) / 0.032, kdy = (ky - 0.006) / 0.038;
+        float patella = exp(-(kdx * kdx + kdy * kdy)) * kFront * legGate;
+        float kHalo = exp(-((kdx * kdx) / 2.2 + pow((ky - 0.004) / 0.068, 2.0))) * kFront * legGate;
+        float kFlank = kHalo * smoothstep(0.55, 1.35, abs(kdx)) * (1.0 - smoothstep(1.35, 2.2, abs(kdx)));
+        float kCrease = (exp(-pow((ky - 0.018) / 0.0038, 2.0)) * 0.65
+                       + exp(-pow((ky + 0.010) / 0.0042, 2.0)) * 0.55) * exp(-kdx * kdx * 1.4) * kFront * legGate;
+        bump.x -= (-2.0 * kdx / 0.032) * patella * 0.0042;
+        bump.y -= (-2.0 * kdy / 0.038) * patella * 0.0036;
+        albedo *= mix(vec3(1.0), vec3(1.06, 0.91, 0.89), patella * 0.38);
+        albedo *= 1.0 - 0.075 * kFlank - 0.07 * kCrease;
+        specAO *= 1.0 - 0.16 * kFlank - 0.22 * kCrease;
+        rough = rough * (1.0 - 0.12 * patella) + 0.06 * kCrease;
+        bonyMask = max(bonyMask, patella * 0.92);
+
+        float kBack = smoothstep(-0.25, -0.72, Nr.z);
+        float pop = exp(-pow(ky / 0.011, 2.0)) * exp(-pow((p.x - s * kneeX) / 0.052, 2.0)) * kBack * legGate;
+        bump.y -= (ky / 0.011) * pop * 0.0038;
+        albedo *= mix(vec3(1.0), vec3(0.92, 0.82, 0.80), pop * 0.32);
+        specAO *= 1.0 - 0.36 * pop;
+        rough += 0.08 * pop;
+
+        // 2. Anterior tibial crest (shinbone) & posterior gastrocnemius calf contour
+        float tShin = (p.y - ankleY) / shinLen;
+        float shinBand = smoothstep(0.06, 0.20, tShin) * (1.0 - smoothstep(0.84, 0.96, tShin)) * legGate;
+        if (shinBand > 0.005) {
+            float sx = (lx + s * 0.007) / 0.013;
+            float shinCrest = exp(-sx * sx) * smoothstep(0.22, 0.72, Nr.z) * shinBand;
+            bump.x -= (-2.0 * sx / 0.013) * shinCrest * 0.0018;
+            albedo *= mix(vec3(1.0), vec3(1.03, 1.01, 0.98), shinCrest * 0.18);
+            bonyMask = max(bonyMask, shinCrest * 0.65);
+
+            float calfZone = smoothstep(0.32, 0.56, tShin) * (1.0 - smoothstep(0.82, 0.96, tShin)) * smoothstep(-0.22, -0.72, Nr.z) * legGate;
+            float cx = lx / 0.014;
+            float calfGroove = exp(-cx * cx) * calfZone * (0.45 + 0.55 * musc);
+            float calfBelly = exp(-pow((abs(lx) - 0.026) / 0.022, 2.0)) * calfZone * (0.4 + 0.6 * musc);
+            albedo *= (1.0 - 0.065 * calfGroove) * (1.0 + 0.025 * calfBelly);
+            specAO *= 1.0 - 0.18 * calfGroove;
+            bump.x -= (2.0 * cx / 0.014) * calfGroove * 0.0016;
+        }
+
+        // 3. Ankle malleoli (medial higher +9mm, lateral lower -4mm), retro-malleolar hollows & Achilles tendon
+        float ay = p.y - ankleY;
+        float ankleBand = exp(-pow(ay / 0.065, 2.0)) * legGate;
+        if (ankleBand > 0.005) {
+            float mLat = smoothstep(0.15, 0.68, s * Nr.x);
+            float mMed = smoothstep(0.15, 0.68, -s * Nr.x);
+            float dyMed = (ay - 0.009) / 0.017, dzMed = (lz + 0.006) / 0.019;
+            float dyLat = (ay + 0.004) / 0.016, dzLat = (lz + 0.012) / 0.018;
+            float domeMed = exp(-(dyMed * dyMed + dzMed * dzMed)) * mMed * legGate;
+            float domeLat = exp(-(dyLat * dyLat + dzLat * dzLat)) * mLat * legGate;
+            float mal = clamp(domeMed + domeLat, 0.0, 1.0);
+            bump.z -= (-2.0 * dzMed / 0.019 * domeMed - 2.0 * dzLat / 0.018 * domeLat) * 0.0030;
+            bump.y -= (-2.0 * dyMed / 0.017 * domeMed - 2.0 * dyLat / 0.016 * domeLat) * 0.0024;
+            albedo *= mix(vec3(1.0), vec3(1.05, 0.94, 0.92), mal * 0.30);
+            bonyMask = max(bonyMask, mal * 0.85);
+
+            float achBack = smoothstep(-0.32, -0.78, Nr.z);
+            float achBand = smoothstep(-0.02, 0.015, ay) * (1.0 - smoothstep(0.095, 0.145, ay)) * achBack * legGate;
+            float axA = lx / 0.0085;
+            float achCord = exp(-axA * axA) * achBand;
+            float achHollow = exp(-pow((abs(lx) - 0.020) / 0.012, 2.0)) * achBand;
+            bump.x -= (-2.0 * axA / 0.0085) * achCord * 0.0024;
+            albedo *= (1.0 + 0.045 * achCord) * (1.0 - 0.11 * achHollow);
+            specAO *= 1.0 - 0.28 * achHollow;
+            bonyMask = max(bonyMask, achCord * 0.45);
+        }
+
+        // 4. Subtle thigh quadriceps / IT-band & warm inner-thigh capillary tint
+        float tThigh = (p.y - kneeY) / thighLen;
+        float thighBand = smoothstep(0.10, 0.28, tThigh) * (1.0 - smoothstep(0.82, 0.98, tThigh)) * legGate;
+        if (thighBand > 0.005) {
+            float innerT = smoothstep(0.25, 0.78, -s * Nr.x) * thighBand;
+            albedo *= mix(vec3(1.0), vec3(1.04, 0.94, 0.93), innerT * 0.32);
+            float quadGroove = exp(-pow((abs(lx) - 0.046) / 0.018, 2.0)) * smoothstep(0.15, 0.65, Nr.z) * thighBand * (0.35 + 0.65 * musc);
+            albedo *= 1.0 - 0.040 * quadGroove;
+            specAO *= 1.0 - 0.10 * quadGroove;
+        }
+    }
+
+    // 5. Clavicle ridge, supra/infra-clavicular hollows & central sternum/linea alba
+    float shY = uGarmentJ1.y, neckY = uGarmentJ0.x;
+    float frontTorso = smoothstep(0.18, 0.68, Nr.z);
+    if (frontTorso > 0.01) {
+        float clavY = mix(shY, neckY, 0.42) - 0.015 + 0.012 * smoothstep(0.03, 0.13, abs(p.x));
+        float clavSpan = smoothstep(0.018, 0.040, abs(p.x)) * (1.0 - smoothstep(0.12, 0.17, abs(p.x)));
+        float cd = (p.y - clavY) / 0.012;
+        float clavRidge = exp(-cd * cd) * clavSpan * frontTorso;
+        float clavHollow = (exp(-pow((p.y - clavY - 0.022) / 0.014, 2.0)) * 0.85
+                          + exp(-pow((p.y - clavY + 0.020) / 0.013, 2.0)) * 0.55) * clavSpan * frontTorso;
+        bump.y -= (-2.0 * cd / 0.012) * clavRidge * 0.0022;
+        albedo *= mix(vec3(1.0), vec3(1.04, 0.96, 0.94), clavRidge * 0.25);
+        albedo *= 1.0 - 0.065 * clavHollow;
+        specAO *= 1.0 - 0.18 * clavHollow;
+        bonyMask = max(bonyMask, clavRidge * 0.72);
+
+        float sternumBand = smoothstep(uGarmentJ0.z + 0.04, uGarmentJ1.w + 0.06, p.y) * (1.0 - smoothstep(neckY - 0.08, neckY - 0.03, p.y));
+        float midGroove = exp(-pow(p.x / 0.016, 2.0)) * sternumBand * frontTorso * (0.4 + 0.6 * musc);
+        albedo *= 1.0 - 0.042 * midGroove;
+        specAO *= 1.0 - 0.12 * midGroove;
+    }
+}
+#endif
 
 void main() {
     vec3 N = normalize(vNrm);
@@ -259,7 +466,7 @@ void main() {
     vec3 w = pow(abs(Nr), vec3(4.0));
     w /= max(w.x + w.y + w.z, 1e-5);
 
-    // 1. Rest-space triplanar micro-relief (Langer's furrows + pores) transported by LBS rotation
+    // 1. Rest-space multi-scale triplanar micro-relief (Langer's furrows + pores + meso grain) transported by LBS rotation
     vec3 Nd = N;
     float cavity = 0.0;
     float toks = 0.0;
@@ -269,9 +476,15 @@ void main() {
             : ((w.y > w.z) ? texture(uDetailTex, vRestPos.xz * sc) : texture(uDetailTex, vRestPos.xy * sc));
     vec4 sy = sx, sz = sx;
 #else
-    vec4 sx = texture(uDetailTex, vRestPos.zy * sc);
-    vec4 sy = texture(uDetailTex, vRestPos.xz * sc);
-    vec4 sz = texture(uDetailTex, vRestPos.xy * sc);
+    vec2 dJit = vec2(bNoise3(vRestPos * 9.0), bNoise3(vRestPos * 9.0 + 4.7)) * 0.08;
+    vec4 sx = texture(uDetailTex, vRestPos.zy * sc + dJit);
+    vec4 sy = texture(uDetailTex, vRestPos.xz * sc + dJit);
+    vec4 sz = texture(uDetailTex, vRestPos.xy * sc + dJit);
+    // Medium-scale rotated skin grain (~88 mm tile) keeps torso, thighs, shins, calves & arms tactile at 1-2.5 m
+    float scM = sc * 0.27;
+    vec4 mx = texture(uDetailTex, bRot2(vRestPos.zy * scM, 0.7986, 0.6018) + vec2(0.19, 0.43));
+    vec4 my = texture(uDetailTex, bRot2(vRestPos.xz * scM, 0.7986, 0.6018) + vec2(0.19, 0.43));
+    vec4 mz = texture(uDetailTex, bRot2(vRestPos.xy * scM, 0.7986, 0.6018) + vec2(0.19, 0.43));
 #endif
     vec3 tx = sx.xyz * 2.0 - 1.0;
     vec3 ty = sy.xyz * 2.0 - 1.0;
@@ -282,9 +495,19 @@ void main() {
     // Areal deformation coupling: compressed skin deepens micro-wrinkles & triggers slight dermal flush
     float stretchGain = mix(1.0, clamp(1.0 / max(vStretch * vStretch, 1e-3), 0.5, 2.5), uSkinCtrlB.y);
     float compFlush = clamp(1.0 - vStretch, 0.0, 0.45) * uSkinCtrlB.y;
+#ifdef BODY_FAST
     float dg = uSkinCtrlB.x * stretchGain;
+#else
+    float dg = uSkinCtrlB.x * 1.45 * stretchGain;
+    float dgM = uSkinCtrlB.x * 0.38;
+    tx.xy = tx.xy * dg + (mx.xy * 2.0 - 1.0) * dgM;
+    ty.xy = ty.xy * dg + (my.xy * 2.0 - 1.0) * dgM;
+    tz.xy = tz.xy * dg + (mz.xy * 2.0 - 1.0) * dgM;
+#endif
     if (dg > 1e-3) {
+#ifdef BODY_FAST
         tx.xy *= dg; ty.xy *= dg; tz.xy *= dg;
+#endif
         vec3 bx = vec3(tx.xy + Nr.zy, abs(tx.z) * Nr.x);
         vec3 by = vec3(ty.xy + Nr.xz, abs(ty.z) * Nr.y);
         vec3 bz = vec3(tz.xy + Nr.xy, abs(tz.z) * Nr.z);
@@ -292,7 +515,11 @@ void main() {
         vec3 dlt = nRestDetail - Nr;
         Nd = normalize(N + vec3(dot(vR0, dlt), dot(vR1, dlt), dot(vR2, dlt)));
     }
+#ifdef BODY_FAST
     cavity = (sx.a * w.x + sy.a * w.y + sz.a * w.z) * uSkinCtrlB.x;
+#else
+    cavity = ((sx.a * w.x + sy.a * w.y + sz.a * w.z) * 0.78 + (mx.a * w.x + my.a * w.y + mz.a * w.z) * 0.22) * uSkinCtrlB.x;
+#endif
 
     // Subtle muscle definition micro-shading along convexity & arm/torso/thigh zones
     float muscMask = clamp(vRegionMask.x + vRegionMask.y + 0.8 * vRegionMask.z + 0.9 * vRegionMask.w, 0.0, 1.0);
@@ -300,13 +527,20 @@ void main() {
     ao *= muscleAO;
 
     // 2. Donner & Jensen Spectral Chromophore Albedo + Mottling, Freckles, Veins, Moles & Scars
+    // Domain-warp & rotate pigment lookup to prevent visible periodic dot grids across torso/arms/legs.
 #ifdef BODY_FAST
-    vec2 puv = (w.x > w.y && w.x > w.z) ? vRestPos.zy : ((w.y > w.z) ? vRestPos.xz : vRestPos.xy);
+    vec2 puvBase = (w.x > w.y && w.x > w.z) ? vRestPos.zy : ((w.y > w.z) ? vRestPos.xz : vRestPos.xy);
+    vec2 fastWarp = sin(puvBase.yx * 27.0 + vec2(0.7, 1.9)) * 0.018;
+    vec2 puv = puvBase + fastWarp;
+    vec2 puvR = bRot2(puv, 0.7986, 0.6018);
     vec4 pg = texture(uPigmentTex, puv * (1.0 / 0.28));
-    vec4 pf = texture(uPigmentTex, puv * (1.0 / 0.11));
+    vec4 pf = texture(uPigmentTex, puvR * (1.0 / 0.145) + vec2(0.31, 0.19));
 #else
-    vec4 pg = triplanar(uPigmentTex, vRestPos, w, 1.0 / 0.28);
-    vec4 pf = triplanar(uPigmentTex, vRestPos, w, 1.0 / 0.11);
+    vec3 pwWarp = vec3(bNoise3(vRestPos * 5.5), bNoise3(vRestPos * 5.5 + 7.1), bNoise3(vRestPos * 5.5 + 13.3)) * 0.045;
+    vec3 pRestW = vRestPos + pwWarp;
+    vec4 pg = triplanar(uPigmentTex, pRestW, w, 1.0 / 0.28);
+    vec3 pRotW = vec3(bRot2(pRestW.xz, 0.7986, 0.6018), pRestW.y).xzy + vec3(0.11, 0.07, 0.19);
+    vec4 pf = triplanar(uPigmentTex, pRotW, w, 1.0 / 0.145);
 #endif
 
     float lnCh = vAttr.z + uSkinCtrlA.y * 0.9 + compFlush * 0.55 + uSkinCtrlC.y * 1.15 * (pg.r - 0.45);
@@ -341,32 +575,54 @@ void main() {
         }
         albedo = mix(albedo, albedo * ratio, clamp(uSkinCtrlA.w, 0.0, 1.0));
     }
-    // photographic micro-variation from the subject's own neck skin, tiled at its physical scale
+    // photographic micro-variation from the subject's own neck skin, tiled with domain-warped dual rotation
+    // so zero diamond/X wallpaper grid appears across torso, arms, hands, legs, or feet.
     if (uHasPhotoDetail == 1 && uPhotoDetailStrength > 1e-3) {
         float ps = 1.0 / max(uPhotoTileM, 0.005);
 #ifdef BODY_FAST
-        vec3 pd = texture(uPhotoDetail, puv * ps).rgb;
+        vec2 duv = bRot2(puv * ps, 0.7986, 0.6018) + fastWarp * 6.0;
+        vec3 pd = texture(uPhotoDetail, duv).rgb;
 #else
-        vec3 pd = texture(uPhotoDetail, vRestPos.zy * ps).rgb * w.x + texture(uPhotoDetail, vRestPos.xz * ps).rgb * w.y
-                + texture(uPhotoDetail, vRestPos.xy * ps).rgb * w.z;
+        vec2 warp = vec2(bNoise3(vRestPos * 14.0), bNoise3(vRestPos * 14.0 + 11.7)) * 0.22;
+        vec2 wz = bRot2(vRestPos.zy * ps, 0.7986, 0.6018) + warp;
+        vec2 wy = bRot2(vRestPos.xz * ps, 0.7986, 0.6018) + warp;
+        vec2 wx = bRot2(vRestPos.xy * ps, 0.7986, 0.6018) + warp;
+        vec3 pdA = texture(uPhotoDetail, wz).rgb * w.x + texture(uPhotoDetail, wy).rgb * w.y + texture(uPhotoDetail, wx).rgb * w.z;
+        vec2 wz2 = bRot2(vRestPos.zy * (ps * 0.73), 0.6018, -0.7986) + vec2(0.41, 0.67) - warp * 0.7;
+        vec2 wy2 = bRot2(vRestPos.xz * (ps * 0.73), 0.6018, -0.7986) + vec2(0.41, 0.67) - warp * 0.7;
+        vec2 wx2 = bRot2(vRestPos.xy * (ps * 0.73), 0.6018, -0.7986) + vec2(0.41, 0.67) - warp * 0.7;
+        vec3 pdB = texture(uPhotoDetail, wz2).rgb * w.x + texture(uPhotoDetail, wy2).rgb * w.y + texture(uPhotoDetail, wx2).rgb * w.z;
+        vec3 pd = mix(pdA, pdB, 0.5);
 #endif
-        albedo *= mix(vec3(1.0), pd * 2.0, uPhotoDetailStrength);
+        albedo *= mix(vec3(1.0), pd * 2.0, uPhotoDetailStrength * 0.72);
     }
 
-    // Subcutaneous veins (blue-green venous branching weighted toward forearms, wrists, calves, ankles)
-    float veinDistal = clamp(vRegionMask.x * 0.85 + vRegionMask.y * 0.65 + 0.25, 0.0, 1.0);
+    // Subtle anatomical regional blush, bony-prominence sheen & landmark relief (patella, shin, calf, malleoli, Achilles, clavicle)
+    float bonyMask = 0.0;
+    float anatRough = 1.0;
+    float limbSpecAO = 1.0;
+    vec3 anatBump = vec3(0.0);
+#ifndef BODY_FAST
+    bodyAnatDetail(vRestPos, Nr, anatBump, albedo, anatRough, limbSpecAO, bonyMask);
+#endif
+
+    // Subcutaneous veins (blue-green venous branching weighted toward forearms, wrists, shins, calves, ankles)
+    float veinDistal = clamp(vRegionMask.x * 0.85 + vRegionMask.y * 0.72 + 0.25, 0.0, 1.0);
     float veinAmt = clamp(pg.b * uSkinCtrlC.w * veinDistal, 0.0, 0.55);
     albedo = mix(albedo, albedo * vec3(0.68, 0.80, 0.89), veinAmt);
 
-    float limbRough = 1.0;
+    float limbRough = anatRough;
+    float limbDistalMask = 0.0;
+    float palmBlush = 0.0;
     {
-        vec3 bump = vec3(0.0);
-        limbDetail(vRestPos, Nr, bump, albedo, limbRough);
+        vec3 bump = anatBump;
+        limbDetail(vRestPos, Nr, bump, albedo, limbRough, limbSpecAO, limbDistalMask, palmBlush);
         if (dot(bump, bump) > 1e-8) Nd = normalize(Nd + vec3(dot(vR0, bump), dot(vR1, bump), dot(vR2, bump)));
     }
 
-    // Melanocytic nevi (scattered discrete moles)
-    float moleAmt = clamp((pf.a - 0.35) * 1.55 * uSkinCtrlC.z, 0.0, 0.85);
+    // Melanocytic nevi (scattered discrete moles gated by sparse organic hash so they never repeat on a grid)
+    float moleSparse = smoothstep(0.55, 0.88, bHash3(floor(vRestPos * 9.5) + 3.1));
+    float moleAmt = clamp((pf.a - 0.42) * 1.65 * uSkinCtrlC.z * moleSparse, 0.0, 0.82);
     albedo = mix(albedo, albedo * vec3(0.28, 0.19, 0.15), moleAmt);
 
     // Subtle hypertrophic scar / stretch-mark striae
@@ -380,11 +636,11 @@ void main() {
     }
 
     // the SMPL AO was baked with the (hidden) SMPL head and chin in place, which shades the neck base the head covers;
-    // keep body AO gentle so chest/shoulders/limbs stay consistent with the head lighting.
+    // soften deep finger/armpit crevices slightly so bent fingers and limbs keep readable warm skin tone.
     {
         float seamNear = smoothstep(uGarmentJ0.x - 0.22, uGarmentJ0.x - 0.06, vRestPos.y)
                        * (1.0 - smoothstep(0.11, 0.18, length(vRestPos.xz - uSeamAxis)));
-        ao = mix(1.0, ao, 0.58);
+        ao = mix(1.0, ao, mix(0.54, 0.44, limbDistalMask));
         ao = mix(ao, max(ao, 0.97), seamNear);
         cavity *= 1.0 - 0.65 * seamNear;
     }
@@ -429,28 +685,48 @@ void main() {
     vec3 surfAlbedo = mix(albedo, clothColor, clothMask);
     float sssMul = clamp(uSkinCtrlD.z, 0.0, 2.0) * (1.0 - clothMask);
 
-    // 5+6. Lighting: the face's studio model (face_pbr_fast evalLightStudio + fill/rim wrap + sheen + hemispheric ambient),
-    // term for term, so equal albedo and normal shade identically on both sides of the neck seam.
+    // 5+6. Lighting: HumanPro-matched dual-normal chromatic SSS, dual-lobe sebum/dermal specular,
+    // Toksvig micro-plateau glint preservation, Karis 2014 studio softbox IBL, fingertip/toe translucency & vellus rim sheen.
     vec3 dirs[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
+#ifdef BODY_FAST
+    float mesoRough = fastWarp.x * 1.4;
+#else
+    float mesoRough = bNoise3(vRestPos * 26.0) * 0.042 + bNoise3(vRestPos * 120.0 + 5.3) * 0.018;
+#endif
     float rScale = clamp(uSkinCtrlB.z * roughMod * limbRough, 0.4, 1.8);
-    float roughness = mix(clamp(0.60 * rScale, 0.25, 0.92), clothRough, clothMask);
+#ifdef BODY_FAST
+    float baseBodyR = 0.56 * rScale + mesoRough * (1.0 - clothMask) - bonyMask * 0.04 * (1.0 - clothMask);
+    float roughness = mix(clamp(baseBodyR, 0.26, 0.92), clothRough, clothMask);
     float ra = roughness * roughness;
     float a2 = ra * ra + leadrVar * (1.0 - clothMask);
     float a2Oil = max(0.0020, a2 * 0.28);
+    float specScale = 0.30 * (1.0 - 0.80 * clothMask);
+    float oilMix = clamp(0.06 + uSkinCtrlB.w * 0.30, 0.05, 0.34) * (1.0 - clothMask);
+    float bodySpecAO = (1.0 - 0.55 * clamp(cavity, 0.0, 1.0)) * limbSpecAO;
+#else
+    float baseBodyR = 0.60 * rScale + mesoRough * (1.0 - clothMask) - bonyMask * 0.045 * (1.0 - clothMask);
+    float roughness = mix(clamp(baseBodyR, 0.28, 0.92), clothRough, clothMask);
+    float ra = roughness * roughness;
+    float a2 = ra * ra + (leadrVar + toks * 0.06) * (1.0 - clothMask);
+    float rOil = clamp(roughness * 0.56, 0.24, 0.42);
+    float a2Oil = rOil * rOil * rOil * rOil + leadrVar * 0.25 * (1.0 - clothMask);
+    float specScale = 0.28 * (1.0 - 0.80 * clothMask);
+    float oilMix = clamp(0.05 + uSkinCtrlB.w * 0.26 + bonyMask * 0.05, 0.04, 0.22) * (1.0 - clothMask);
+    float bodySpecAO = (1.0 - 0.65 * clamp(cavity, 0.0, 1.0)) * limbSpecAO;
+#endif
     float rr1 = roughness + 1.0;
     float kG = rr1 * rr1 * 0.125;
     float NdotV = max(dot(Nd, V), 0.0);
-    float specScale = 0.21 * (1.0 - 0.80 * clothMask);
     float F0 = 0.04 * specScale;
-    float wrapSSS = 0.32 * sssMul;
-    float oilMix = clamp(uSkinCtrlB.w * 0.5, 0.0, 0.6) * (1.0 - clothMask);
+    float wrapSSS = 0.34 * sssMul;
     float keyVis = ccKeyShadow(vPos, N, dirs[0]);
+    gSoftN = N;
     gSkinLut = uSkinModel == 1 && clothMask < 0.5;
-    gSkinCurvMm = max(vAttr.y, 0.0);
+    gSkinCurvMm = max(vAttr.y, 0.0) * (1.0 + 0.35 * sssMul) + limbDistalMask * 0.018 + (vRegionMask.x + vRegionMask.y) * 0.004 * sssMul;
     gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
     gLightShadowSpec = keyVis;
     vec3 Lo = evalLightStudio(dirs[0], uKeyColor, Nd, V, surfAlbedo, a2, a2Oil, kG, NdotV, F0, wrapSSS, oilMix,
-                              1.0 - 0.55 * cavity, 0.20);
+                              bodySpecAO, 0.30);
     vec3 diffTerm = surfAlbedo * 0.318309886;
     vec3 sssTint = vec3(1.0, 0.35, 0.22) * (wrapSSS * 0.48);
     vec2 rawFR = vec2(dot(Nd, dirs[1]), dot(Nd, dirs[2]));
@@ -459,17 +735,67 @@ void main() {
     float omV = 1.0 - NdotV;
     float sheen = F0 * 1.8 + omV * omV * omV * omV * 0.03 * specScale;
     if (gSkinLut) {
+#ifdef BODY_FAST
         Lo += diffTerm * ccSkinDiffuse(rawFR.x, gSkinCurvMm) * uFillColor
             + (diffTerm * ccSkinDiffuse(rawFR.y, gSkinCurvMm) + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+#else
+        vec3 sFill = mix(ccSkinDiffuse(rawFR.x, gSkinCurvMm), ccSkinDiffuse(dot(gSoftN, dirs[1]), gSkinCurvMm), vec3(0.72, 0.42, 0.28));
+        vec3 sRim  = mix(ccSkinDiffuse(rawFR.y, gSkinCurvMm), ccSkinDiffuse(dot(gSoftN, dirs[2]), gSkinCurvMm), vec3(0.72, 0.42, 0.28));
+        Lo += diffTerm * sFill * uFillColor
+            + (diffTerm * sRim + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
+#endif
     } else {
         Lo += (diffTerm * wrapFR.x + sssTint * surfAlbedo * sssFR.x) * uFillColor
             + (diffTerm * wrapFR.y + sssTint * surfAlbedo * sssFR.y + vec3(sheen * max(rawFR.y, 0.0))) * uRimColor;
     }
+    // Thin-tissue warm subsurface transmission on fingers, finger webs, and toes
+    if (limbDistalMask > 1e-3 && clothMask < 0.5 && sssMul > 1e-3) {
+        float tMask = limbDistalMask * 0.26 * sssMul * mix(0.4, 1.0, ao);
+        vec3 tTint = vec3(0.76, 0.30, 0.18) * surfAlbedo;
+        vec3 Hk = normalize(dirs[0] + Nd * 0.45), Hr = normalize(dirs[2] + Nd * 0.45);
+        float vhK = clamp(dot(V, -Hk), 0.0, 1.0), vhR = clamp(dot(V, -Hr), 0.0, 1.0);
+        Lo += tTint * uKeyColor * ((vhK * vhK * vhK * 0.5 + clamp(0.40 - dot(Nd, dirs[0]) * 0.35, 0.0, 1.0) * 0.16) * tMask * keyVis);
+        Lo += tTint * uRimColor * ((vhR * vhR * vhR * 0.5 + clamp(0.40 - dot(Nd, dirs[2]) * 0.35, 0.0, 1.0) * 0.18) * tMask);
+    }
     float hemi = 0.5 * Nd.y + 0.5;
-    vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * surfAlbedo * uAmbientStrength * ao;
-    vec3 color = ambient + Lo * ao;
+#ifdef BODY_FAST
+    vec3 occ = vec3(ao);
+    vec3 sky = (clothMask < 0.5) ? vec3(0.35, 0.335, 0.325) : vec3(0.32, 0.34, 0.38);
+    vec3 ground = (clothMask < 0.5) ? vec3(0.20, 0.16, 0.14) : vec3(0.18, 0.16, 0.16);
+#else
+    vec3 occ = (clothMask < 0.5) ? ccSkinOcclusion(ao, surfAlbedo) : vec3(ao);
+    vec3 sky = (clothMask < 0.5) ? vec3(0.32, 0.305, 0.295) : vec3(0.32, 0.34, 0.38);
+    vec3 ground = (clothMask < 0.5) ? vec3(0.145, 0.110, 0.100) : vec3(0.18, 0.16, 0.16);
+#endif
+    vec3 ambient = mix(ground, sky, hemi) * surfAlbedo * uAmbientStrength * occ;
+    vec3 color = ambient + Lo * occ;
     vec3 spec = vec3(0.0);
     float ndv = max(NdotV, 1e-4);
+
+#ifndef BODY_FAST
+    // Karis 2014 analytic studio room + key softbox reflection for natural shoulder/arm/thigh/knee/shin/hand sheen
+    if (clothMask < 0.5 && specScale > 1e-3) {
+        vec3 R = reflect(-V, Nd);
+        vec4 q = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+        float a004 = min(q.x * q.x, exp2(-9.28 * NdotV)) * q.x + q.y;
+        vec2 ab = vec2(-1.04, 1.04) * a004 + q.zw;
+        vec3 room = mix(vec3(0.09, 0.08, 0.08), vec3(0.62, 0.66, 0.74), smoothstep(-0.35, 0.85, R.y));
+        float softbox = pow(max(dot(R, dirs[0]), 0.0), 14.0) * keyVis;
+        color += (room + uKeyColor * (softbox * 0.18)) * (0.040 * specScale * ab.x + min(ab.y, 0.32) * specScale) * uAmbientStrength * bodySpecAO * ao * ao;
+    }
+
+    // Warm skin-matched body vellus/peach-fuzz grazing backscatter (suppressed on palms/soles/cloth)
+    if (clothMask < 0.5 && uBodyHairB.y > 1e-3) {
+        float rimPow = pow(1.0 - ndv, 3.4);
+        float fwdRim = 0.35 + 0.65 * pow(clamp(dot(-V, dirs[2]) * 0.5 + 0.5, 0.0, 1.0), 1.4);
+        float fwdKey = 0.25 + 0.75 * pow(clamp(dot(-V, dirs[0]) * 0.5 + 0.5, 0.0, 1.0), 1.6);
+        vec3 vTint = mix(vec3(0.95, 0.86, 0.78), surfAlbedo * 1.3 + vec3(0.14), 0.45);
+        vec3 vLight = uKeyColor * (fwdKey * smoothstep(-0.2, 0.55, dot(N, dirs[0])) * keyVis)
+                    + uRimColor * (fwdRim * smoothstep(-0.2, 0.55, dot(N, dirs[2])) * 1.15)
+                    + sky * (0.25 * uAmbientStrength);
+        spec += vTint * vLight * (rimPow * clamp(uBodyHairB.y, 0.0, 1.5) * 0.16 * (1.0 - palmBlush * 0.75));
+    }
+#endif
 
     // Kajiya-Kay body hair / vellus grazing sheen (optimized for both Full and BODY_FAST)
     if (hairSpecBoost > 1e-4 && clothMask < 0.5) {

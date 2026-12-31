@@ -37,6 +37,7 @@ struct RenderVertex {
     float subunitId;
     float research = 0.0f; // N1.4: per-vertex research scalar (identity displacement mm or evidence confidence)
     float ao = 1.0f;       // baked geometric ambient occlusion (HeadModel::computeVertexAO), 1 = open
+    float strain = 1.0f;   // real-time local areal strain sqrt(curArea / restArea): <1 compressed, >1 stretched
 };
 
 struct FaceCorner {
@@ -61,6 +62,7 @@ public:
     std::vector<float> vertexResearch; // N1.4: optional, size == restPositions.size()
     std::vector<float> vertexAO;       // baked ambient occlusion per OBJ vertex (empty = none)
     std::vector<float> vertexThin;     // how thin the auricle is at each OBJ vertex, 0 thick .. 1 thin (empty = not measured)
+    std::vector<float> vertexStrain;   // real-time areal strain per OBJ vertex (1.0 = rest, <1 compressed, >1 stretched)
     std::vector<SourceFace> sourceFaces;
 
     // Materials
