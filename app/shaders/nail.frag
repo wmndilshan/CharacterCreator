@@ -16,18 +16,24 @@ void main() {
     bool under = dot(N, V) < 0.0;
     if (under) N = -N;
     float u = vUv.x, v = vUv.y;
-    // fine ridges from cuticle to tip
-    float ridge = sin(u * 34.0) * 0.5 + sin(u * 57.0 + 1.3) * 0.5;
-    vec3 bed = mix(uSkin, vec3(0.62, 0.33, 0.29) * (0.55 + dot(uSkin, vec3(0.6))), 0.45) * (1.0 + 0.012 * ridge);
-    float moon = (1.0 - smoothstep(0.10, 0.17, v + 0.10 * u * u)) * 0.45;
-    vec3 a = mix(bed, vec3(0.74, 0.66, 0.60), moon);
-    float smile = 1.0 + 0.10 * u * u;                                   // the free edge starts in a curve
-    float freeE = smoothstep(smile - 0.05, smile + 0.03, v);
-    a = mix(a, mix(vec3(0.66, 0.57, 0.48), vec3(0.88, 0.86, 0.82), look.y), freeE * (0.55 + 0.45 * look.y));
-    a *= mix(0.62, 1.0, smoothstep(0.0, 0.07, v)) * mix(0.72, 1.0, smoothstep(0.0, 0.10, 1.0 - abs(u)));   // edge under the skin fold
-    float paint = under ? 0.0 : col.a * smoothstep(0.015, 0.05, v) * smoothstep(0.0, 0.05, 1.0 - abs(u));
+    // Longitudinal keratin micro-ridges (subtle surface normal perturbation + tiny tonal variation)
+    float ridge = sin(u * 38.0) * 0.5 + sin(u * 67.0 + 1.3) * 0.5;
+    float dRidge = cos(u * 38.0) * 0.5 + cos(u * 67.0 + 1.3) * 0.5;
+    vec3 bed = mix(uSkin, uSkin * vec3(1.03, 0.86, 0.84), 0.72) * (1.0 + 0.012 * ridge);
+    float moonAmt = (k == 1) ? 0.08 : 0.18;
+    float moon = (1.0 - smoothstep(0.09, 0.18, v + 0.11 * u * u)) * moonAmt;
+    vec3 a = mix(bed, mix(bed, vec3(0.76, 0.70, 0.65), 0.55), moon);
+    float smile = 0.98 + 0.11 * u * u;                                   // natural curved onychodermal band
+    float freeE = smoothstep(smile - 0.06, smile + 0.04, v);
+    vec3 tipCol = mix(uSkin * vec3(1.18, 1.12, 1.05), vec3(0.84, 0.81, 0.76), clamp(0.30 + 0.70 * look.y, 0.0, 1.0));
+    a = mix(a, tipCol, freeE * (0.48 + 0.42 * look.y));
+    // Soft cuticle & lateral nail-fold contact AO so the plate seats cleanly in the finger/toe bed
+    a *= mix(0.56, 1.0, smoothstep(0.0, 0.15, v)) * mix(0.60, 1.0, smoothstep(0.0, 0.22, 1.0 - abs(u)));
+    float paint = under ? 0.0 : col.a * smoothstep(0.02, 0.07, v) * smoothstep(0.0, 0.07, 1.0 - abs(u));
     a = mix(a, col.rgb, paint);
-    float rough = mix(0.62, 0.13, look.x) * mix(1.15, 1.0, paint);
+    vec3 T = normalize(cross(abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
+    N = normalize(N + T * (0.018 * dRidge * (1.0 - 0.6 * paint)));
+    float rough = mix(0.46, 0.11, look.x) * mix(1.12, 0.92, paint);
     float a2 = max(rough * rough * rough * rough, 4e-4);
     vec3 dir[3] = vec3[3](normalize(uKeyDir), normalize(uFillDir), normalize(uRimDir));
     vec3 lc[3] = vec3[3](uKeyColor, uFillColor, uRimColor);
@@ -37,12 +43,20 @@ void main() {
         float nl = dot(N, dir[i]);
         vec3 H = normalize(dir[i] + V);
         float nh = max(dot(N, H), 0.0), d = nh * nh * (a2 - 1.0) + 1.0;
-        float F = 0.045 + 0.955 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+        float F = 0.042 + 0.958 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
         float spec = a2 / (3.14159 * d * d) * F * 0.25 / max(ndv * 0.6 + 0.1, 0.1) * max(nl, 0.0);
-        float wrap = clamp((nl + 0.25) / 1.25, 0.0, 1.0);
+        float wrap = clamp((nl + 0.28) / 1.28, 0.0, 1.0);
         c += (a / 3.14159 * wrap + vec3(min(spec, 3.0))) * lc[i] * (i == 0 ? vis : 1.0);
     }
-    c += a * 0.02 + vec3(0.05) * look.x * pow(1.0 - ndv, 4.0);
+    // Karis 2014 studio room + softbox wet keratin clearcoat reflection (replaces fake emissive floor)
+    vec3 R = reflect(-V, N);
+    vec4 q = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    float a004 = min(q.x * q.x, exp2(-9.28 * ndv)) * q.x + q.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + q.zw;
+    vec3 room = mix(vec3(0.10, 0.09, 0.09), vec3(0.62, 0.66, 0.74), smoothstep(-0.35, 0.85, R.y));
+    float softbox = pow(max(dot(R, dir[0]), 0.0), 22.0) * vis;
+    float foldAO = mix(0.45, 1.0, smoothstep(0.0, 0.16, v)) * mix(0.55, 1.0, smoothstep(0.0, 0.20, 1.0 - abs(u)));
+    c += (room * 1.15 + uKeyColor * (softbox * 0.75)) * (0.045 * ab.x + min(ab.y, 0.55)) * uAmbientStrength * (0.55 + 0.45 * look.x) * foldAO;
     c = ccToneMap(c);
     vec3 s = sqrt(clamp(c, 0.0, 1.0));
     FragColor = vec4(uOutputSrgb != 0 ? ccLinearToSrgb(c) : s * (1.135 - 0.135 * s), 1.0);
