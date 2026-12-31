@@ -438,6 +438,7 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
                                  const HandFootState& s) const {
     NailMesh out;
     if (!ready()) return out;
+    out.place.assign(4 * kDigits, {});
     constexpr int NU = 9, NV = 12, BED = 7;   // rows 0..BED on the finger, the rest is the free edge
     for (int li = 0; li < 4; ++li) {
         const Limb& l = limb_[size_t(li)];
@@ -472,50 +473,91 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
                 h = best;
                 return best > -1e8f;
             };
-            const glm::vec3 lat0 = unit(glm::cross(a0, up0));
-            // width of the finger half way between joint and tip
-            const glm::vec3 mid = glm::mix(g.q[2], g.q[3], 0.55f);
-            float half = 0.0f, hc = 0.0f;
-            if (!drop(mid, up0, hc)) continue;
-            for (float x = 0.001f; x < 0.018f; x += 0.0004f) { float h; if (!drop(mid + lat0 * x, up0, h) || !drop(mid - lat0 * x, up0, h)) break; half = x; }
+            // the finger's own middle and width at two places: the tip vertex and the joint need not lie on its middle line
             const bool big = l.foot && d == 0;
-            half = std::max(half, big ? 0.0060f : l.foot ? 0.0034f : 0.0038f);
-            const float w = half * (big ? 0.76f : l.foot ? 0.72f : 0.64f) * (1.0f + 0.01f * st.widthPct);
-            const float bedLen = std::min(endLen * (l.foot ? 0.70f : 0.58f), w * (l.foot ? 1.22f : 2.05f));
+            glm::vec3 lat0 = unit(glm::cross(a0, up0)), org = g.q[2];
+            float half = 0.0f, hc = 0.0f, off[2] = {0.0f, 0.0f};
+            const float where[2] = {0.35f, 0.70f};
+            bool found = false;
+            for (int k = 0; k < 2; ++k) {
+                const glm::vec3 o = g.q[2] + a0 * (endLen * where[k]);
+                float h0c, edge[2] = {0.0f, 0.0f};
+                if (!drop(o, up0, h0c)) continue;
+                for (int e = 0; e < 2; ++e) {
+                    float last = h0c;
+                    for (float x = 0.0004f; x < (big ? 0.0125f : l.foot ? 0.0065f : 0.0105f); x += 0.0004f) {
+                        float h;
+                        // over the side, or already on the next toe
+                        if (!drop(o + lat0 * (e ? x : -x), up0, h) || std::abs(h - last) > 0.0016f || h < h0c - (big ? 0.008f : 0.0055f)) break;
+                        last = h;
+                        edge[e] = x;
+                    }
+                }
+                off[k] = 0.5f * (edge[1] - edge[0]);
+                half = std::max(half, 0.5f * (edge[0] + edge[1]));
+                hc = h0c;
+                found = true;
+            }
+            if (!found) continue;
+            half = std::max(half, big ? 0.0070f : l.foot ? 0.0036f : 0.0042f);
+            const float skew = l.foot ? 0.0f : std::clamp((off[1] - off[0]) / ((where[1] - where[0]) * endLen), -0.15f, 0.15f);
+            const float reach = l.foot && !big ? 0.0010f : 0.004f;                       // next to a small toe lies the next one
+            org += lat0 * std::clamp(off[1] - skew * where[1] * endLen, -reach, reach);
+            const glm::vec3 a1 = unit(a0 + lat0 * skew);
+            lat0 = unit(glm::cross(a1, up0));
+            const float w = half * (l.foot ? 0.76f : 0.77f) * (1.0f + 0.01f * st.widthPct);
+            const float bedLen = std::min(endLen * (l.foot ? 0.78f : 0.66f), w * (big ? 1.7f : l.foot ? 1.5f : 2.35f));
             const float bedEnd = endLen - (l.foot ? 0.0010f : 0.0014f);                   // stops cleanly before the rounded tip
             const float freeLen = st.lengthMm * 1e-3f;
-            // the centre line of the plate on the skin, straightened
-            std::array<float, BED + 1> hh{};
-            float sag = 1e9f;
-            for (int j = 0; j <= BED; ++j) {
-                const float t = bedEnd - bedLen * (1.0f - float(j) / BED);
-                float h, hl, hr;
-                hh[size_t(j)] = drop(g.q[2] + a0 * t, up0, h) ? h : (j ? hh[size_t(j - 1)] : hc);
-                if (drop(g.q[2] + a0 * t + lat0 * w * 0.7f, up0, hl) && drop(g.q[2] + a0 * t - lat0 * w * 0.7f, up0, hr)) sag = std::min(sag, hh[size_t(j)] - std::max(hl, hr));
+            // The plate is stiff: along the finger every column is a straight line through the skin below its first half, across it
+            // takes the skin's own arch, evened out. What the skin does at the tip does not bend it.
+            std::array<float, NU> h0{}, sl{};
+            for (int i = 0; i < NU; ++i) {
+                const float wu = w * (-1.0f + 2.0f * float(i) / float(NU - 1));
+                float sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
+                for (int j = 0; j <= 8; ++j) {
+                    const float x = 0.70f * float(j) / 8.0f;
+                    float h;
+                    if (!drop(org + a1 * (bedEnd - bedLen * (1.0f - x)) + lat0 * wu, up0, h) || h < hc - 0.8f * w) continue;
+                    sx += x; sy += h; sxx += x * x; sxy += x * h; n += 1.0f;
+                }
+                const float det = n * sxx - sx * sx;
+                sl[size_t(i)] = n >= 3.0f && det > 1e-6f ? std::clamp((n * sxy - sx * sy) / det, -0.35f * bedLen, 0.15f * bedLen) : 0.0f;
+                h0[size_t(i)] = n >= 1.0f ? (sy - sl[size_t(i)] * sx) / n : hc - 0.5f * w;
             }
-            // least squares line plus a slight bow: a nail is stiff and does not follow the pad down at the tip
-            float sx = 0, sy = 0, sxx = 0, sxy = 0;
-            constexpr int fit = 5;
-            for (int j = 0; j < fit; ++j) { const float x = float(j) / BED; sx += x; sy += hh[size_t(j)]; sxx += x * x; sxy += x * hh[size_t(j)]; }
-            const float slope = std::clamp((fit * sxy - sx * sy) / (fit * sxx - sx * sx), -0.55f * bedLen, 0.25f * bedLen), line0 = (sy - slope * sx) / fit;
-            float over = 0.0f;                                                       // skin that would come through the plate
-            for (int j = 0; j < BED; ++j) over = std::max(over, hh[size_t(j)] - line0 - slope * float(j) / BED);
-            const float h0 = line0 + std::min(over, 0.0012f);
-            sag = sag < 1e8f ? std::clamp(sag, 0.0004f, 0.45f * w) : 0.25f * w;
-            const float roll = sag * (l.foot && !big ? (0.55f + 0.35f * st.curve) : (0.82f + 0.52f * st.curve)) / 0.49f;             // gentler roll on small toes so plates stay visible
+            {   // even arch: height and slope as c0 + c1 u + c2 u^2
+                auto arch = [&](std::array<float, NU>& q, float lo, float hi) {
+                    float m = 0.0f, t1 = 0.0f, u2 = 0.0f, u4 = 0.0f, t2 = 0.0f;
+                    for (int i = 0; i < NU; ++i) { const float u = -1.0f + 2.0f * float(i) / float(NU - 1), y = q[size_t(i)]; m += y; t1 += y * u; t2 += y * u * u; u2 += u * u; u4 += u * u * u * u; }
+                    const float c2 = std::clamp((t2 - m * u2 / NU) / (u4 - u2 * u2 / NU), lo, hi), c1 = t1 / u2, c0 = (m - c2 * u2) / NU;
+                    for (int i = 0; i < NU; ++i) { const float u = -1.0f + 2.0f * float(i) / float(NU - 1); q[size_t(i)] = c0 + c1 * u + c2 * u * u; }
+                };
+                arch(h0, -(0.34f + 0.30f * st.curve) * w, -(0.12f + 0.20f * st.curve) * w);
+                arch(sl, 0.0f, 0.0f);
+            }
+            // lift it, more towards the tip, until the skin stays under its middle
+            float push = 0.0f;
+            for (int j = 1; j <= 8; ++j)
+                for (int i = 2; i < NU - 2; ++i) {
+                    const float x = 0.10f * float(j) + 0.15f, u = -1.0f + 2.0f * float(i) / float(NU - 1);
+                    float h;
+                    if (drop(org + a1 * (bedEnd - bedLen * (1.0f - x)) + lat0 * (w * u), up0, h)) push = std::max(push, (h - h0[size_t(i)] - sl[size_t(i)] * x + 0.10f * bedLen * std::max(0.0f, x - 0.55f) * std::max(0.0f, x - 0.55f)) / (0.35f + 0.65f * ss(0.0f, 0.9f, x)));
+                }
+            push = std::min(push, 0.0022f);
             // the body vertex on the back of the end joint carries the plate
             uint32_t anc = g.tip;
             float bd = 1e9f;
-            const glm::vec3 want = g.q[2] + a0 * (bedEnd - 0.5f * bedLen) + up0 * h0;
+            const glm::vec3 want = org + a1 * (bedEnd - 0.5f * bedLen) + up0 * hc;
             for (size_t k = 0; k < g.v.size(); ++k) if (g.shaft[k]) { const float q = glm::length(at(base, g.v[k]) - want); if (q < bd && glm::dot(at(base, g.v[k]) - g.q[2], a0) > (l.foot ? 0.55f : 0.35f) * endLen) { bd = q; anc = g.v[k]; } }
+            out.place[size_t(li * kDigits + d)] = {org + a1 * (bedEnd - bedLen) + up0 * hc, a1, w, bedLen};
             const uint32_t first = uint32_t(out.rest.size());
             for (int j = 0; j < NV; ++j) {
-                const float vv = j <= BED ? float(j) / BED : 1.0f + float(j - BED) / float(NV - 1 - BED);
+                const float vv = j <= BED ? std::pow(float(j) / BED, 1.4f) : 1.0f + float(j - BED) / float(NV - 1 - BED);
                 const float t = bedEnd - bedLen + (vv <= 1.0f ? bedLen * vv : bedLen + freeLen * (vv - 1.0f));
                 const float x = (t - (bedEnd - bedLen)) / bedLen;                    // in bed lengths
                 // outline: rounded cuticle, then the chosen shape of the free edge
                 float o = 1.0f;
-                if (vv < 0.35f) { const float c = 1.0f - vv / 0.35f; o = std::sqrt(std::max(0.0f, 1.0f - 0.72f * c * c)); }
+                if (vv < 0.35f) { const float c = 1.0f - vv / 0.35f; o = std::sqrt(std::max(0.0f, 1.0f - 0.88f * c * c)); }
                 const float e = std::clamp(vv - 1.0f, 0.0f, 1.0f), longer = std::clamp(freeLen / std::max(w, 1e-4f), 0.0f, 3.0f);
                 float cut = 0.0f;                                                     // how far the corner runs back
                 switch (NailShape(st.shape)) {
@@ -524,27 +566,21 @@ NailMesh HandFootRig::buildNails(const std::vector<float>& surf, const std::vect
                     case NailShape::Almond: o *= 1.0f - std::min(0.74f, 0.34f * longer + 0.12f) * std::pow(e, 1.4f); cut = 0.80f; break;
                     case NailShape::Stiletto: o *= 1.0f - std::min(0.95f, 0.55f * longer + 0.1f) * std::pow(e, 1.05f); cut = 0.55f; break;
                     case NailShape::Coffin: o *= 1.0f - std::min(0.55f, 0.30f * longer) * std::pow(e, 1.1f); cut = 0.02f; break;
-                    default: o *= 1.0f - 0.10f * e * e; cut = 0.45f; break;
+                    default: o *= 1.0f - 0.12f * e * e; cut = 0.80f; break;
                 }
                 for (int i = 0; i < NU; ++i) {
                     const float u = -1.0f + 2.0f * float(i) / float(NU - 1), wu = w * o * u;
                     const float back = cut * std::min(w * o, freeLen + 0.0012f) * (1.0f - std::sqrt(std::max(0.0f, 1.0f - u * u))) * (vv > 1.0f ? e : 0.0f);
                     const float tt = t - back;
-                    const float lift = (l.foot ? (big ? 0.00032f : 0.00042f) : 0.00020f) + 0.00018f * ss(0.0f, 0.45f, vv);
                     const float bow = -0.10f * bedLen * std::max(0.0f, x - 0.55f) * std::max(0.0f, x - 0.55f) * (freeLen > 0.004f ? 0.45f : 1.0f);
-                    const float cutTuck = (vv < 0.18f ? (l.foot ? 0.00032f : 0.00050f) * (1.0f - vv / 0.18f) : 0.0f);
-                    const float sideTuck = (l.foot ? 0.00022f : 0.00048f) * std::pow(std::abs(u), 3.0f) * (vv <= 1.0f ? 1.0f : 0.45f);
-                    float hgt = h0 + slope * (x - back / bedLen) + bow + lift - cutTuck - sideTuck - roll * u * u * o * o;
-                    if (vv <= 1.0f) {
-                        float hSkin = 0.0f;
-                        if (drop(g.q[2] + a0 * tt + lat0 * wu, up0, hSkin)) {
-                            const float centerMask = ss(0.04f, 0.22f, vv) * (1.0f - 0.85f * std::pow(std::abs(u), 3.0f));
-                            const float minClear = (l.foot ? (big ? 0.00026f : 0.00036f) : 0.00020f) * centerMask - 0.00015f * (1.0f - centerMask);
-                            hgt = std::max(hgt, hSkin + minClear);
-                            if (vv <= 0.92f) hgt = std::min(hgt, hSkin + (l.foot ? 0.0011f : 0.0009f));
-                        }
-                    }
-                    out.rest.push_back({g.q[2] + a0 * tt + lat0 * wu + up0 * hgt, up0, glm::vec2(u, vv)});
+                    // the root and the sides dive under the skin, the middle lies a little above it
+                    const float tuck = 0.0006f * (1.0f - ss(0.0f, 0.14f, vv)) + 0.0003f * u * u * u * u;
+                    // the arch belongs to the place on the plate, so a narrower end is also flatter
+                    const float iu = 0.5f * (o * u + 1.0f) * float(NU - 1);
+                    const int i0 = std::clamp(int(iu), 0, NU - 2);
+                    const float f = iu - float(i0), h = glm::mix(h0[size_t(i0)], h0[size_t(i0 + 1)], f), k = glm::mix(sl[size_t(i0)], sl[size_t(i0 + 1)], f);
+                    const float hgt = h + k * (x - back / bedLen) + push * (0.35f + 0.65f * ss(0.0f, 0.9f, x)) + bow + 0.0003f - tuck;
+                    out.rest.push_back({org + a1 * tt + lat0 * wu + up0 * hgt, up0, glm::vec2(u, vv)});
                     out.anchor.push_back(anc);
                     out.toe.push_back(l.foot ? 1 : 0);
                 }

@@ -659,6 +659,11 @@ static void drawRenderTab(CharacterCreatorContext& ctx, CharacterCreatorActions&
             if (ImGui::Checkbox("Physical skin diffusion", &phys)) F.skin.model = phys ? 1 : 0;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pre-integrated scattering (d'Eon-Luebke skin profile) on face and body; off = legacy wrap shading");
             if (phys) studioSlider("Penumbra scatter", &F.skin.penumbraScatter, 0.0f, 2.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+            if (phys && F.blurProg) {
+                ImGui::Checkbox("Light spreads under the skin", &F.skin.scatter);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Red glow along shadow edges, as in a photograph with one lamp. Not in the interactive tier while moving");
+                if (F.skin.scatter) studioSlider("Spread width", &F.skin.scatterWidth, 0.2f, 3.0f, 1.0f, "%.2f", nullptr, ctx.fontMono);
+            }
             ImGui::Checkbox("Exact sRGB output", &F.colour.exactSrgb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("One sRGB encoding for face, eyes, body and garments (off = legacy per-shader curves)");
         }

@@ -4,6 +4,7 @@
 //  * Base albedo from a CIELAB skin colour (colorimetric measurements; default L*=63, a*=13, b*=16, ITA ~ 39 deg = "intermediate").
 //  * Procedural, tileable micro-relief (pores + criss-cross skin lines) - an artistic model at physical scale, not measured data.
 //  * Per-vertex mean curvature, ray-traced ambient occlusion and anatomical region weights from SMPL skinning weights.
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,6 +38,9 @@ inline uint64_t preintegratedLutKey(int res_ndl, int res_curv) {
     k = fnv1a(SkinProfile::var, sizeof(SkinProfile::var), k);
     return fnv1a(SkinProfile::w, sizeof(SkinProfile::w), k);
 }
+// One direction of the separable screen-space blur (Jimenez et al. 2015) of the same profile: 8 x (r, g, b weight, distance in m);
+// the first is the middle, the others count on both sides. width scales the distances.
+std::array<float, 32> scatterKernel(float width);
 // Tileable micro-relief: RGBA8 normal map (xyz in [0,1], a = cavity 0..1) of size res^2 covering tile_mm x tile_mm
 std::vector<uint8_t> buildMicroReliefNormalMap(int res, float tile_mm, uint32_t seed);
 // Tileable RGBA8 pigment map: r = hemoglobin mottling, g = melanin blotches/freckles, b,a = unused (0.5)

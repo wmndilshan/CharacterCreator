@@ -1326,7 +1326,7 @@
             H << camera.viewMatrix() << camera.projectionMatrix(float(vw) / float(std::max(vh, 1))) << vx << vy << vw << vh << fbw << fbh
               << light << matTuning << gResearch.skinGrade << gResearch.eyeGrade << gResearch.lipDental << gResearch.makeup << gResearch.headModel << gResearch.lashSerial
               << istate.showHair << ccUi.backdropMode << ccUi.renderTier << gSceneSerial << fb::studioHistoryVersion()
-              << R.shadow.enabled << R.shadow.lightSize << R.shadow.maxPenumbraMm << R.shadow.strength << R.skin.model << R.skin.penumbraScatter
+              << R.shadow.enabled << R.shadow.lightSize << R.shadow.maxPenumbraMm << R.shadow.strength << R.skin.model << R.skin.penumbraScatter << R.skin.scatter << R.skin.scatterWidth
               << R.colour.exactSrgb << R.colour.toneMap;
             if (gFBH) H << gFBH->renderer().contentSerial() << gFBH->quality();
             if (gBody) H << gBody->enabled << gBody->showFloor;

@@ -118,6 +118,16 @@ int main(int argc, char** argv) {
     double up = 0.0;
     for (const auto& q : nm.rest) up += q.n.y > 0.0f;
     check(up / double(std::max<size_t>(nm.rest.size(), 1)) > 0.8, "nails face up in the rest pose", up / double(nm.rest.size()));
+    // no torn edges: across every row a plate turns gently (plates pressed onto the skin point by point reached 147 degrees)
+    check(nm.place.size() == 20 && nm.place[1].halfWidth > 0.0035f && nm.place[1].halfWidth < 0.008f, "the skin knows where the plates lie", nm.place.size() > 1 ? nm.place[1].halfWidth * 1000.0 : 0.0);
+    float bend = 0.0f;
+    for (size_t n = 0; n < nm.rest.size(); n += 108)
+        for (int j = 0; j < 12; ++j)
+            for (int i = 1; i < 8; ++i) {
+                const glm::vec3 a = nm.rest[n + size_t(j * 9 + i - 1)].p, b = nm.rest[n + size_t(j * 9 + i)].p, c = nm.rest[n + size_t(j * 9 + i + 1)].p;
+                bend = std::max(bend, glm::degrees(std::acos(glm::clamp(glm::dot(glm::normalize(b - a), glm::normalize(c - b)), -1.0f, 1.0f))));
+            }
+    check(bend < 40.0f, "the plates are smooth (degrees between neighbours)", bend);
     std::printf("%d failed\n", fails);
     return fails ? 1 : 0;
 }

@@ -2056,6 +2056,13 @@
                                 if (!(ps >= 0.0f && ps <= 2.0f)) { bad("INVALID_ARGUMENTS", "penumbra_scatter must be in [0, 2]"); return; }
                                 F.skin.penumbraScatter = ps;
                             }
+                            if ((v.contains("scatter") || v.contains("scatter_width")) && !F.blurProg) { bad("UNAVAILABLE", "start the editor with CC_SKIN_SPREAD=1"); return; }
+                            if (v.contains("scatter")) F.skin.scatter = v["scatter"].get<bool>();
+                            if (v.contains("scatter_width")) {
+                                const float sw = v["scatter_width"].get<float>();
+                                if (!(sw >= 0.2f && sw <= 3.0f)) { bad("INVALID_ARGUMENTS", "scatter_width must be in [0.2, 3]"); return; }
+                                F.skin.scatterWidth = sw;
+                            }
                         }
                         cc::rendering::pollShadowTimer();
                         res["available"] = F.ready;
@@ -2070,7 +2077,7 @@
                         res["render_mode"] = istate.renderMode;
                         res["colour"] = {{"output", F.colour.exactSrgb ? "srgb" : "legacy"}, {"tone_map", F.colour.toneMap == 1 ? "calibrated (ACES on a hue-preserving norm)" : "legacy (per-channel ACES)"},
                                          {"albedo_decode", "GL_SRGB8_ALPHA8 (hardware)"}};
-                        res["skin"] = {{"model", F.skin.model == 1 ? "preintegrated" : "legacy"}, {"penumbra_scatter", F.skin.penumbraScatter},
+                        res["skin"] = {{"model", F.skin.model == 1 ? "preintegrated" : "legacy"}, {"penumbra_scatter", F.skin.penumbraScatter}, {"scatter", F.skin.scatter && F.blurProg}, {"scatter_width", F.skin.scatterWidth},
                                        {"lut", "Penner-Borshukov sphere LUT 256x128 RGBA16F, d'Eon-Luebke 6-Gaussian profile"}};
                         if (op == "render.features") {
                             res["path"] = "read";

@@ -4,7 +4,8 @@
 1. legacy parity: shadows off + legacy skin reproduces the frozen baseline binary (d52e2b1) on matched cameras;
 2. the key-light shadow darkens the shadowed side of the face and nothing else goes black;
 3. the physical skin model changes skin shading only where the face is lit;
-4. argument validation, GPU timing and capability reporting.
+4. light spreading under the skin (render.skin_model scatter) carries red into the shadows;
+5. argument validation, GPU timing and capability reporting.
 
     python tests/test_render_features.py [OUT]
 Needs the baseline binary build/windows-mingw-release/bin/character-creator-baseline-d52e2b1.exe and its shaders in
@@ -22,6 +23,7 @@ from render_matrix import launch, VIEWS, hide_feature_handles
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_EXE = os.path.join(ROOT, "build", "windows-mingw-release", "bin", "character-creator-baseline-d52e2b1.exe")
 BASE_SHADERS = os.path.join(ROOT, "build", "baseline_d52e2b1", "shaders")
+SPREAD = os.environ.get("CC_SKIN_SPREAD") == "1"   # never switched on here: it froze a PC with an HD 2000 (docs/rendering/skin_sss.md)
 results = []
 
 
@@ -85,7 +87,7 @@ def main():
         for args, op in [({"resolution": 3000}, "render.shadows"), ({"light_size": 2.0}, "render.shadows"),
                          ({"strength": -1}, "render.shadows"), ({"max_penumbra_mm": 50}, "render.shadows"),
                          ({"model": "glowing"}, "render.skin_model"),
-                         ({"penumbra_scatter": 9}, "render.skin_model")]:
+                         ({"penumbra_scatter": 9}, "render.skin_model")] + SPREAD * [({"scatter_width": 9}, "render.skin_model")]:
             try:
                 b.call("cmd.apply", op=op, args=args)
                 check(f"rejects {op} {args}", "FAIL", "accepted")
@@ -93,9 +95,9 @@ def main():
                 check(f"rejects {op} {args}", "PASS" if "INVALID_ARGUMENTS" in str(e) else "FAIL", str(e)[:80])
 
         for mode, sh, skin, col in [("legacy", False, "legacy", "legacy"), ("shadow", True, "legacy", "legacy"),
-                                    ("full", True, "preintegrated", "srgb")]:
+                                    ("lut", True, "preintegrated", "srgb"), ("full", True, "preintegrated", "srgb")]:
             b.call("cmd.apply", op="render.shadows", args={"enabled": sh})
-            b.call("cmd.apply", op="render.skin_model", args={"model": skin})
+            b.call("cmd.apply", op="render.skin_model", args={"model": skin, **({"scatter": mode != "lut"} if SPREAD else {})})
             # tone_map is pinned to legacy in every mode: check 1 compares against the frozen d52e2b1 binary, which predates
             # the calibrated (hue-preserving) mapping that is now the default; checks 2-3 isolate shadows / skin model.
             # The calibrated mapping has its own tests (tests/test_appearance.py, tests/test_appearance_editor.py).
@@ -150,6 +152,16 @@ def main():
         d = np.abs(a - c).max(axis=2)
         check(f"physical skin changes skin shading ({v})", "PASS" if (d > 2).mean() > 0.01 else "FAIL",
               f"changed >2: {100 * (d > 2).mean():.2f} %, mean |d| {d.mean():.3f}")
+    # 4. light spreading under the skin: red reaches into the shadows, and the lit face keeps its brightness
+    if not SPREAD:
+        check("light spreads redder into the shadow", "SKIPPED", "start with CC_SKIN_SPREAD=1")
+    for v in views if SPREAD else []:
+        d = img(caps[("full", v)]) - img(caps[("lut", v)])
+        up = d[..., 0] > 6
+        red, blue = (d[up][:, 0].mean(), d[up][:, 2].mean()) if up.any() else (0.0, 0.0)
+        ok = up.mean() > 0.0005 and red > 1.5 * max(blue, 0.0) and abs(d.mean()) < 2.0
+        check(f"light spreads redder into the shadow ({v})", "PASS" if ok else "FAIL",
+              f"brighter {100 * up.mean():.2f} %, there red {red:+.1f} blue {blue:+.1f}, whole picture {d.mean():+.2f}")
     for (mode, v), path in caps.items():
         Image.open(path).save(os.path.join(out, f"{mode}__{v}.png"))
     json.dump(results, open(os.path.join(out, "results.json"), "w"), indent=1)

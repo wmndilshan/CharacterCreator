@@ -40,10 +40,35 @@ Isolation on Girl, front, Studio Key (legacy / shadows only / LUT only / both), 
   the strongest scatter the LUT holds. This is within what thin cartilage does, but a separate ear transmission term
   would be more faithful than clamping.
 
+## Light spreading on screen (`render.skin_model scatter`, off unless the editor starts with `CC_SKIN_SPREAD=1`)
+
+On 2026-12-31 a PC with an Intel HD 2000 froze on the first High frame with this effect. The cause is not known; the blur was then
+rewritten without branches and has run only on the software renderer (`LIBGL_ALWAYS_SOFTWARE=1`). Its speed on a real GPU is not measured.
+Without the variable the skin shaders compile to what they were before.
+
+The LUT knows a sphere in full light. It cannot carry light sideways into a cast shadow, so a hard lamp left the shadow edge
+black. `cc::rendering::renderSkinScatter` adds that for the key light, before the main draw:
+
+1. Head, eyes, body and worn things are drawn at half size (a quarter of the pixels). Skin writes `N.L x soft shadow`; the rest only hides.
+2. Two blur passes (separable subsurface scattering, Jimenez et al. 2015) with 15 taps each. The weights are the same d'Eon &
+   Luebke profile, integrated per tap (`zdskin::scatterKernel`), so red spreads about 1.2 mm (RMS) and blue 0.2 mm. The step is in
+   millimetres at any distance; a depth jump stops it.
+3. `face_pbr.frag` and `body_skin.frag` read the result. Pores, folds and wrinkles return as the ratio of the detailed LUT to the
+   smooth one, stronger in blue than in red. The highlight uses the unblurred shadow from the same picture.
+
+The soft shadow (32 taps) is then computed at half size instead of at full size. Fill and rim light keep the LUT.
+`scatter_width` scales the distances. The interactive tier's head shader does not use it.
+
+## Hands, feet and nails
+
+- Nail plates (`HandFootRig::buildNails`) are centred on the finger's measured width, straight along the finger and evenly arched
+  across. The body shader gets their place (`uNail`) and draws the skin wall and groove round each plate.
+- Cords and veins on the back of hand and foot are laid out for the whole limb. Per-finger zones gave stripes.
+- Blood and pigment vary at about 4 cm and 8 mm (`mottling` scales both).
+
 ## Limits
 
-- No texture-space or screen-space diffusion: the LUT assumes locally spherical geometry and cannot blur albedo
-  detail. Pores stay as sharp as the albedo; real skin softens them slightly.
+- Neither the LUT nor the screen-space pass blurs albedo detail. Pores stay as sharp as the albedo; real skin softens them slightly.
 - No IBL. The only fill is the hemisphere ambient term, so regions facing away from all three lights (under the nose,
   inside the nostrils) get darker than in a real studio with bounce. The legacy wrap partly hid this.
 - The curvature ceiling (5 mm radius) under-represents nostril rims, ear helices and lid margins.

@@ -47,7 +47,10 @@ void main() {
     float sinK = sqrt(max(0.0, 1.0 - tk * tk)), sinF = sqrt(max(0.0, 1.0 - tf * tf));
     float th = dot(T, normalize(uKeyDir + V));
     float e = mix(90.0, 6.0, clamp(uRoughness, 0.0, 1.0));
-    float spec = pow(max(0.0, 1.0 - th * th), 0.5 * e) * mix(0.07, 0.012, uRoughness);
+    // a ribbon has no far side: only the part of the lash turned to the lamp mirrors it, and roots stand in the lid's shade. Without
+    // this a strong side lamp turned dark lashes white.
+    vec3 across = normalize(V - T * dot(V, T) + 1e-5);
+    float spec = pow(max(0.0, 1.0 - th * th), 0.5 * e) * mix(0.022, 0.005, uRoughness) * clamp(0.5 + 0.5 * dot(across, uKeyDir), 0.0, 1.0) * smoothstep(0.1, 0.7, u);
     float ao = mix(0.55, 1.0, smoothstep(0.0, 0.35, u));
     vec3 lin = (albedo * (uKeyColor * sinK * 0.30 + uFillColor * sinF * 0.20 + vec3(uAmbient * 0.36)) + uKeyColor * spec) * ao;
     vec3 s = sqrt(toneMap(lin));

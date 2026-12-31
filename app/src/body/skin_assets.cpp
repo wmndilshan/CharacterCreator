@@ -100,6 +100,28 @@ static float fbm(float x, float y, int period, int oct, uint32_t s) {
     return sum / norm;
 }
 
+std::array<float, 32> scatterKernel(float width) {
+    std::array<float, 32> k{};
+    auto at = [](float i) { return 7.0f * std::pow(i / 7.0f, 1.7f); };         // mm: dense near the middle
+    float total[3] = {0, 0, 0};
+    for (int i = 0; i < 8; ++i) {
+        const float lo = i == 0 ? 0.0f : 0.5f * (at(float(i - 1)) + at(float(i))), hi = i == 7 ? 20.0f : 0.5f * (at(float(i)) + at(float(i + 1)));
+        for (int c = 0; c < 3; ++c) {
+            float w = 0.0f;
+            for (int g = 0; g < SkinProfile::N; ++g) {
+                const float s = std::sqrt(2.0f * SkinProfile::var[g]);
+                w += SkinProfile::w[g][c] * 0.5f * (std::erf(hi / s) - std::erf(lo / s));
+            }
+            if (i == 0) w *= 2.0f;                                              // both halves of the middle
+            k[size_t(i * 4 + c)] = w;
+            total[c] += i == 0 ? w : 2.0f * w;
+        }
+        k[size_t(i * 4 + 3)] = at(float(i)) * 1e-3f * width;
+    }
+    for (int i = 0; i < 32; ++i) if (i % 4 != 3) k[size_t(i)] /= total[i % 4];
+    return k;
+}
+
 std::vector<uint8_t> buildMicroReliefNormalMap(int res, float tile_mm, uint32_t seed) {
     // Procedural skin micro-relief (artistic model at physical scale, not measured data):
     //  * furrow network: edges of a periodic Voronoi diagram (cell ~0.55 mm, stretched 1.5x along one axis like Langer lines),
@@ -350,10 +372,10 @@ std::vector<float> vertexArealStretch(const std::vector<float>& P, const std::ve
 
 std::vector<float> vertexRegionWeights(const SmplModel& m) {
     // per vertex: x = ln(blood-fraction ratio vs. inner arm), y = ln(melanin ratio vs. inner arm). Sources: fits of the spectral model to
-    // Xiao et al. 2017 (face blood x11, back-of-hand blood x3, sun-exposed melanin x1.5); knees/elbows x2 blood is an ASSUMPTION.
+    // Xiao et al. 2017 (face blood x11, back-of-hand blood x3, here x1.9: x3 against the neck colour gave salmon hands, sun-exposed melanin x1.5); knees/elbows x2 blood is an ASSUMPTION.
     // SMPL joints: 4,5 knees; 7,8 ankles; 10,11 feet; 12 neck; 15 head; 18,19 elbows; 20,21 wrists; 22,23 hands
     std::vector<float> out(size_t(kVerts) * 2, 0.0f);
-    const float lnFace = std::log(11.0f), lnHand = std::log(3.0f), lnJoint = std::log(2.0f), lnSun = std::log(1.5f);
+    const float lnFace = std::log(11.0f), lnHand = std::log(1.9f), lnJoint = std::log(2.0f), lnSun = std::log(1.5f);
     for (int v = 0; v < kVerts; ++v) {
         const float* w = &m.weights[size_t(v) * kJoints];
         float face = std::min(1.0f, w[15] * 1.2f);
