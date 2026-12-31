@@ -286,6 +286,23 @@ def detect_contacts(Pw, fps, h_tol=0.045, v_tol=0.35, min_len=3):
     return c, floor
 
 
+def long_air(planted, fps, max_s=1.0):
+    """[N] frames inside a no-contact stretch longer than max_s: longer than any jump, so the depth or the legs are wrong
+    there (a wide stance seen front-on came out 40 cm off the floor for 7 s). Pulling the feet down inside the fit broke
+    the match to the video (80 px), so only the root height is let down.
+    shortcut: a jump inside such a stretch is flattened too; per-jump detection if that shows up"""
+    out = np.zeros(len(planted), bool)
+    i = 0
+    while i < len(planted):
+        j = i
+        while j < len(planted) and planted[j] == planted[i]:
+            j += 1
+        if not planted[i] and j - i > max_s * fps:
+            out[i:j] = True
+        i = j
+    return out
+
+
 def slow_in_image(img, vis, scale_px, fps, Rc=None, f=None, size=None, thr=0.008):
     """[N, 4] heel / toe landmarks (29, 31, 30, 32) that barely move in the image: with a static camera a planted foot
     stays put in the video, and the 2D landmarks are accurate to a few pixels. A turning camera's own image motion is
@@ -653,7 +670,7 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
     lowest = Xw[:, [27, 28, 29, 30, 31, 32], 1].min(1)
     # where tracking flips the whole body, the depth of one camera can run away (metres a frame): faster than any
     # sprint, the travel and the height there are filled in from the frames around them
-    from scipy.ndimage import binary_dilation
+    from scipy.ndimage import binary_dilation, gaussian_filter1d
     fast = np.r_[0.0, np.linalg.norm(np.diff(pel, axis=0), axis=1)] * fps > 12.0
     lost = binary_dilation(fast, iterations=max(1, int(fps / 2))) if fast.any() else fast
     if lost.any() and not lost.all():
@@ -666,6 +683,8 @@ def solve_take(tr: dict, body=None, focal: float | None = None, iters=(100, 200,
         air = air * t * t * (3.0 - 2.0 * t)
     else:
         air[air < 0.03] = 0.0
+    if contacts and con.any():   # ramped over half a second so the body settles instead of dropping
+        air = air * (1.0 - np.clip(gaussian_filter1d(long_air(con.any(1), fps).astype(float), fps / 6.0) * 1.5, 0.0, 1.0))
     root = np.stack([pel[:, 0] - pel[0, 0], air, pel[:, 2] - pel[0, 2]], 1)
     if Wt["lock_travel"] > 0 and con.any():
         from .retarget import locked_travel, planted_lr
