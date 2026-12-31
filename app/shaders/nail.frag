@@ -19,8 +19,8 @@ void main() {
     // Longitudinal keratin micro-ridges (subtle surface normal perturbation + tiny tonal variation)
     float ridge = sin(u * 38.0) * 0.5 + sin(u * 67.0 + 1.3) * 0.5;
     float dRidge = cos(u * 38.0) * 0.5 + cos(u * 67.0 + 1.3) * 0.5;
-    vec3 bed = mix(uSkin, uSkin * vec3(1.03, 0.86, 0.84), 0.72) * (1.0 + 0.012 * ridge);
-    float moonAmt = (k == 1) ? 0.08 : 0.18;
+    vec3 bed = uSkin * vec3(1.07, 0.98, 1.02) * mix(vec3(1.06, 1.05, 1.05), vec3(1.0, 0.93, 0.93), smoothstep(0.1, 0.8, v)) * (1.0 + 0.012 * ridge);
+    float moonAmt = (k == 1) ? 0.10 : 0.30;
     float moon = (1.0 - smoothstep(0.09, 0.18, v + 0.11 * u * u)) * moonAmt;
     vec3 a = mix(bed, mix(bed, vec3(0.76, 0.70, 0.65), 0.55), moon);
     float smile = 0.98 + 0.11 * u * u;                                   // natural curved onychodermal band
@@ -28,7 +28,7 @@ void main() {
     vec3 tipCol = mix(uSkin * vec3(1.18, 1.12, 1.05), vec3(0.84, 0.81, 0.76), clamp(0.30 + 0.70 * look.y, 0.0, 1.0));
     a = mix(a, tipCol, freeE * (0.48 + 0.42 * look.y));
     // Soft cuticle & lateral nail-fold contact AO so the plate seats cleanly in the finger/toe bed
-    a *= mix(0.56, 1.0, smoothstep(0.0, 0.15, v)) * mix(0.60, 1.0, smoothstep(0.0, 0.22, 1.0 - abs(u)));
+    a *= mix(0.50, 1.0, smoothstep(0.0, 0.09, v)) * mix(0.55, 1.0, smoothstep(0.0, 0.14, 1.0 - abs(u)));
     float paint = under ? 0.0 : col.a * smoothstep(0.02, 0.07, v) * smoothstep(0.0, 0.07, 1.0 - abs(u));
     a = mix(a, col.rgb, paint);
     vec3 T = normalize(cross(abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));

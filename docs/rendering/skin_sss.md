@@ -59,6 +59,13 @@ black. `cc::rendering::renderSkinScatter` adds that for the key light, before th
 The soft shadow (32 taps) is then computed at half size instead of at full size. Fill and rim light keep the LUT.
 `scatter_width` scales the distances. The interactive tier's head shader does not use it.
 
+## Hands, feet and nails
+
+- Nail plates (`HandFootRig::buildNails`) are centred on the finger's measured width, straight along the finger and evenly arched
+  across. The body shader gets their place (`uNail`) and draws the skin wall and groove round each plate.
+- Cords and veins on the back of hand and foot are laid out for the whole limb. Per-finger zones gave stripes.
+- Blood and pigment vary at about 4 cm and 8 mm (`mottling` scales both).
+
 ## Limits
 
 - Neither the LUT nor the screen-space pass blurs albedo detail. Pores stay as sharp as the albedo; real skin softens them slightly.

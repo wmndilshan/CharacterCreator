@@ -372,10 +372,10 @@ std::vector<float> vertexArealStretch(const std::vector<float>& P, const std::ve
 
 std::vector<float> vertexRegionWeights(const SmplModel& m) {
     // per vertex: x = ln(blood-fraction ratio vs. inner arm), y = ln(melanin ratio vs. inner arm). Sources: fits of the spectral model to
-    // Xiao et al. 2017 (face blood x11, back-of-hand blood x3, sun-exposed melanin x1.5); knees/elbows x2 blood is an ASSUMPTION.
+    // Xiao et al. 2017 (face blood x11, back-of-hand blood x3, here x1.9: x3 against the neck colour gave salmon hands, sun-exposed melanin x1.5); knees/elbows x2 blood is an ASSUMPTION.
     // SMPL joints: 4,5 knees; 7,8 ankles; 10,11 feet; 12 neck; 15 head; 18,19 elbows; 20,21 wrists; 22,23 hands
     std::vector<float> out(size_t(kVerts) * 2, 0.0f);
-    const float lnFace = std::log(11.0f), lnHand = std::log(3.0f), lnJoint = std::log(2.0f), lnSun = std::log(1.5f);
+    const float lnFace = std::log(11.0f), lnHand = std::log(1.9f), lnJoint = std::log(2.0f), lnSun = std::log(1.5f);
     for (int v = 0; v < kVerts; ++v) {
         const float* w = &m.weights[size_t(v) * kJoints];
         float face = std::min(1.0f, w[15] * 1.2f);

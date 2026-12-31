@@ -5420,6 +5420,13 @@ void BodySystem::setLimbUniforms(const Shader& sh) const {
     glUniform4fv(glGetUniformLocation(sh.id(), "uDigit"), 80, &q[0].x);
     glUniform4fv(glGetUniformLocation(sh.id(), "uLimbLook"), 4, &look[0].x);
     sh.setVec4("uLimbSheen", sheen);
+    glm::vec4 nail[40];
+    for (size_t k = 0; k < 20; ++k) {
+        const NailPlace n = k < nails_.place.size() ? nails_.place[k] : NailPlace{};
+        nail[k * 2] = glm::vec4(n.cuticle, n.halfWidth);
+        nail[k * 2 + 1] = glm::vec4(n.along, n.bed);
+    }
+    glUniform4fv(glGetUniformLocation(sh.id(), "uNail"), 40, &nail[0].x);
     sh.setVec2("uLimbGate", glm::vec2(limbRig_.ready() ? handX : 1e9f, limbRig_.ready() ? footY : -1e9f));
 }
 

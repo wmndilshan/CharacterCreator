@@ -69,8 +69,10 @@ struct HandFootState {     // [0] the character's left side (+x), [1] right
 };
 
 struct NailVertex { glm::vec3 p, n; glm::vec2 uv; };   // u across [-1, 1], v along: 0 cuticle, 1 finger tip, above 1 free edge
+struct NailPlace { glm::vec3 cuticle{0.0f}, along{1, 0, 0}; float halfWidth = 0.0f, bed = 0.0f; };   // rest pose, metres; halfWidth 0 = no nail
 struct NailMesh {
     std::vector<NailVertex> rest;
+    std::vector<NailPlace> place;    // limb x digit, for the skin around the plate
     std::vector<uint32_t> anchor;    // body vertex that carries the whole nail
     std::vector<uint16_t> idx;
     std::vector<uint8_t> toe;        // per vertex
