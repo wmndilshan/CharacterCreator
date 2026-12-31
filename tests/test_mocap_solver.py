@@ -23,7 +23,10 @@ def check(name, ok, detail=None):
 def main():
     import numpy as np
     from mocap import bench, metrics, track
-    from mocap.solve import E_JOINTS, _limits, mat_euler_np, solve_take
+    from mocap.solve import E_JOINTS, _limits, long_air, mat_euler_np, solve_take
+    planted = np.r_[np.ones(5), np.zeros(40), np.ones(3), np.zeros(10)].astype(bool)   # 1.3 s off the floor, then a 0.3 s hop
+    la = long_air(planted, 30.0)
+    check("only no-contact stretches longer than a jump count as impossible air", la[5:45].all() and la.sum() == 40, la.sum())
     if not all((bench.BENCH / c / "landmarks.npz").is_file() for c in CASES):
         print(f"skip: no benchmark at {bench.BENCH} (python -m mocap.bench make)")
         return 0

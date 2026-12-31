@@ -115,3 +115,26 @@ set FB_EDITOR_EXE=<path to exe>
 python tools\bench\gpu_bench.py --vsync 0 --require-gpu NVIDIA --skip head_only,ai_panel,hair_switch,capture --out <dir>\candidate_1
 python tools\bench\ab_summary.py <dir>
 ```
+
+## Video takes playing on the body (2026-12-31)
+
+Measured with the 22.7 s solo dance take (`dance_8929228`) on the bare body, with the Video capture tab open,
+on a GTX 950M laptop. nvidia-smi showed the GPU 11–15 % busy, so the frame was CPU-bound.
+
+| Step | FPS mean | 1 % low | Frame p50 / p99 |
+|---|---|---|---|
+| Before | 23.3 | 13.2 | 43 ms / - |
+| Body collider skipped while no garment is shown (`body.pose` 10.2 → 4.4 ms) | 31 | - | - |
+| Unsaved-changes check cached (it took a full snapshot every frame: 10 ms in the top bar) | 44.4 | 28.6 | - |
+| Head signature read once a frame (each preview card read four file times: 4.5 ms) | 49 | 12.5 | - / 58 ms |
+| Reference-video frames decoded off the UI thread (`stbi_load` caused 40–105 ms spikes) | 52.5 | 32.6 | 18.5 / 25 ms |
+| Final build, skin light spread on by default | 54.7 | 33.6 | 17.8 / 29.8 ms |
+
+The remaining time is in `body.sync` (about 7 ms), `hair.update` (4.5 ms) and `body.pose` (4.8 ms). The `ui.*` profiler
+stages name the panel that takes the time.
+
+With clothes on, the cloth step costs 11–14 ms and playback runs at 20–21 FPS (measured while capturing the viewport every
+0.4 s). Across the three take × outfit runs, penetration stayed between 0.04 % and 2 % of particles. It is about
+1.5 % already at the start of the take, so it is not caused by the motion. `tests/test_cloth_motion.py` has a check
+("at least three times closer than when only dragged") that sits near its threshold (ratio 2.98–3.02). Expect it
+to fail now and then because of frame timing.

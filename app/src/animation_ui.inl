@@ -218,6 +218,8 @@ struct VideoTabState {
     GLuint refTex = 0;
     int refW = 0, refH = 0;
     std::string refPath;
+    struct RefPixels { std::string path; int w = 0, h = 0; unsigned char* px = nullptr; };
+    std::future<RefPixels> refJob;   // the next frame, decoded off the UI thread
     std::string sel;                      // take shown in CORRECT
     float smooth = 1.0f, lock = 1.0f;     // re-solve settings, from the take shown (settingsOf) until edited
     std::string settingsOf;
@@ -244,22 +246,33 @@ static void refreshTakes(CharacterCreatorContext& ctx) {
     S.captured = capturedMotions(ctx.body);
 }
 
-// one texture re-uploaded when the frame changes: a long take has hundreds of preview frames
+// one texture re-uploaded when the frame changes: a long take has hundreds of preview frames. Each is decoded on a worker
+// (a cold disk read held whole frames up to 100 ms during playback); the panel shows the previous frame meanwhile
 static bool refFrame(const std::string& path) {
     VideoTabState& S = vtab();
-    if (path == S.refPath) return S.refTex != 0 && S.refW > 0;
-    S.refPath = path;
-    int w = 0, h = 0, n = 0;
-    unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
-    if (!px) { S.refW = 0; return false; }
-    if (!S.refTex) glGenTextures(1, &S.refTex);
-    glBindTexture(GL_TEXTURE_2D, S.refTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    stbi_image_free(px);
-    S.refW = w; S.refH = h;
-    return true;
+    using RP = VideoTabState::RefPixels;
+    if (S.refJob.valid() && S.refJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        RP r = S.refJob.get();
+        if (r.px) {
+            if (!S.refTex) glGenTextures(1, &S.refTex);
+            glBindTexture(GL_TEXTURE_2D, S.refTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, r.w, r.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, r.px);
+            stbi_image_free(r.px);
+            S.refW = r.w; S.refH = r.h;
+        }
+    }
+    if (path != S.refPath && !S.refJob.valid()) {
+        S.refPath = path;
+        S.refJob = std::async(std::launch::async, [path]() {
+            RP r; r.path = path;
+            int n = 0;
+            r.px = stbi_load(path.c_str(), &r.w, &r.h, &n, 4);
+            return r;
+        });
+    }
+    return S.refTex != 0 && S.refW > 0;
 }
 
 // the take playing under the playhead (top-most unmuted strip of a video motion) and the take time there

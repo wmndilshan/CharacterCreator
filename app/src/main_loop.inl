@@ -624,7 +624,11 @@
     constexpr const char* kPreviewRendererVer = "p20.preview.11";   // 8: lids of photo heads without the lining in front; makeup cards
     const int PW = 256, PH = 256;
     GLuint pvFbo = 0, pvCol = 0, pvDep = 0;
+    // once per frame: every preview card asks for it (four file times from disk each time: 4 ms a frame with the hair cards shown)
+    int headSigFrame = -1;
+    uint64_t headSigCached = 0;
     auto headSig = [&]() {
+        if (headSigFrame == frameCount) return headSigCached;
         uint64_t h = fb::hashStr(fb::kHashSeed, gHeadObjPath);
         h = fb::hashStr(h, (gFBH && gFBH->subject()) ? gFBH->subject()->id : std::string());
         h = fb::hashPod(h, meshData.restPositions.size());
@@ -638,6 +642,8 @@
             const auto t = fs::last_write_time(fs::path(gHeadObjPath).parent_path() / f, ec);
             if (!ec) h = fb::hashPod(h, (long long)(t.time_since_epoch().count()));
         }
+        headSigFrame = frameCount;
+        headSigCached = h;
         return h;
     };
     auto identitySig = [&](uint64_t h) {
@@ -2464,8 +2470,8 @@
                         }
                     }
                 }
-                bridgeCtxPump(ccCtx, ccAct);   // explicit bridge commands with the live context
-                fb::drawCharacterCreatorUI(ccCtx, ccAct, ccUi);
+                { CC_PERF_SCOPE("ui.bridge"); bridgeCtxPump(ccCtx, ccAct); }   // explicit bridge commands with the live context
+                { CC_PERF_SCOPE("ui.panels"); fb::drawCharacterCreatorUI(ccCtx, ccAct, ccUi); }
                 if (skinBuilder.dirty) bakeProceduralSkinNow();
                 if (eyeBuilder.dirty) bakeProceduralEyeNow();
                 if (ccCtx.dirtyAppearance) applySkinAtlasPreset(gResearch.skinGrade.skinAtlasPreset);
@@ -2486,7 +2492,7 @@
                     const fbh::HeadModel& hm = gFBH->head();
                     beardRenderer.setEarDistance([&hm](const glm::vec3& q) { return hm.onAuricle(q) ? std::min(-0.001f, hm.earMaskDist(q, true)) : hm.earMaskDist(q, true); }, hm.meshHash);
                 }
-                beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false);
+                { CC_PERF_SCOPE("ui.beard_sync"); beardRenderer.sync(meshData, controller.leftEyeCenter(), controller.rightEyeCenter(), gResearch.beardParams, false); }
             } else {
             ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(360, static_cast<float>(fbh - 24)), ImGuiCond_FirstUseEver);
@@ -3004,10 +3010,13 @@
             ImGui::End();
             }
 
-            ImGui::Render();
-            glDisable(GL_MULTISAMPLE);
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            glEnable(GL_MULTISAMPLE);
+            {
+                CC_PERF_SCOPE("ui.imgui_draw");
+                ImGui::Render();
+                glDisable(GL_MULTISAMPLE);
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                glEnable(GL_MULTISAMPLE);
+            }
             fbprof::mark("ui");
             lastUiMs = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tUi0).count();
         } else {
