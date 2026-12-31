@@ -1060,7 +1060,11 @@ void BodySystem::poseNow() {
     glm::mat4 A9(posed_.G[9]);   // upper chest
     A9[3] = glm::vec4(tj[9] + rootOffset_, 1.0f);
     torsoWorld_ = glm::translate(glm::mat4(1.0f), -headAlign_) * A9 * glm::translate(glm::mat4(1.0f), headAlign_);
-    if (bodyCollider_ && bodyCollider_->valid()) {
+    // only garments read the collider: with none showing it is not updated (5.7 ms a frame), and the next garment
+    // starts from a fresh snap instead of sweeping from a stale pose
+    const bool anyGarment = std::any_of(garments_.begin(), garments_.end(), [](const BodyGarment& g) { return g.visible; });
+    if (!anyGarment) bodyColliderFresh_ = true;
+    if (anyGarment && bodyCollider_ && bodyCollider_->valid()) {
         std::vector<clo3d::Vec3> wv(size_t(kV), clo3d::Vec3(0.0f));
         for (int v = 0; v < kV; ++v) {
             wv[size_t(v)] = clo3d::Vec3(posed_.pos[size_t(v) * 3] - headAlign_.x,

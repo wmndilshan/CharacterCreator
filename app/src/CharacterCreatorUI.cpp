@@ -1,3 +1,4 @@
+#include "cc/perf/CpuProfiler.hpp"
 #include "GarmentSewing.hpp"
 #include "CharacterCreatorUI.hpp"
 #include "fbhair/Melanin.hpp"
@@ -609,9 +610,21 @@ struct StudioHistory {
 
     bool canUndo() const { return initialized && !comparing && cursor > 0; }
     bool canRedo() const { return initialized && !comparing && (cursor + 1 < stack.size()); }
+    // the top bar's unsaved marker: a snapshot serialises the body and timeline (10 ms with a long take placed), so it
+    // is taken every 15th frame and not during playback (a hitch every half second), and at once after an undo, redo or
+    // new baseline (version changes)
+    mutable int dirtyFrame_ = -1000;
+    mutable uint64_t dirtyVersion_ = ~0ull;
+    mutable bool dirty_ = false;
     bool isDirty(const CharacterCreatorContext& ctx) const {
         if (!initialized) return false;
-        return !snapshotsEqual(comparing ? workingBeforeCompare : captureSnapshot(ctx), baseline);
+        const bool playing = (ctx.timeline && ctx.timeline->playing) || (ctx.body && ctx.body->motion.playing);
+        if ((!playing && (ctx.frameCount - dirtyFrame_ >= 15 || ctx.frameCount < dirtyFrame_)) || version != dirtyVersion_) {
+            dirty_ = !snapshotsEqual(comparing ? workingBeforeCompare : captureSnapshot(ctx), baseline);
+            dirtyFrame_ = ctx.frameCount;
+            dirtyVersion_ = version;
+        }
+        return dirty_;
     }
 
     void undo(CharacterCreatorContext& ctx, CharacterCreatorActions& act) {
@@ -4782,32 +4795,32 @@ static void drawCharacterCreatorUIImpl(CharacterCreatorContext& ctx, CharacterCr
 
     if (ui.pendingWorkspace >= 0) { applyWorkspace(ctx, act, ui, ui.pendingWorkspace); ui.pendingWorkspace = -1; vm = computeViewportMetrics(ctx.fbWidth, ctx.fbHeight, ui); }
     if (ui.openVideoTab && ui.animEditor != 0 && ui.animEditor != 3) ui.animEditor = 0;   // the library (Video tab) is shown there
-    drawDirectFaceHandles(ctx, act, ui, vm);
-    drawViewportHudOverlays(ctx, act, ui, vm);
-    drawBodyHudPill(ctx, act, ui, vm);
-    drawTransformGizmos(ctx, ui, vm);   // before the rig overlay (it must not start a joint drag on a gizmo handle)
-    drawRigOverlay(ctx, act, ui, vm);
-    drawMeshEditViewport(ctx, act, ui, vm);   // Phase 20
-    drawGroomViewport(ctx, ui, vm);           // manual groom guides / brushes
-    drawBeardViewport(ctx, ui, vm);           // beard brush
-    drawFaceZonesViewport(ctx, ui, vm);       // facial muscles on the face
+    { CC_PERF_SCOPE("ui.DirectFaceHandles"); drawDirectFaceHandles(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.ViewportHudOverlays"); drawViewportHudOverlays(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.BodyHudPill"); drawBodyHudPill(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.TransformGizmos"); drawTransformGizmos(ctx, ui, vm); }   // before the rig overlay (it must not start a joint drag on a gizmo handle)
+    { CC_PERF_SCOPE("ui.RigOverlay"); drawRigOverlay(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.MeshEditViewport"); drawMeshEditViewport(ctx, act, ui, vm); }   // Phase 20
+    { CC_PERF_SCOPE("ui.GroomViewport"); drawGroomViewport(ctx, ui, vm); }           // manual groom guides / brushes
+    { CC_PERF_SCOPE("ui.BeardViewport"); drawBeardViewport(ctx, ui, vm); }           // beard brush
+    { CC_PERF_SCOPE("ui.FaceZonesViewport"); drawFaceZonesViewport(ctx, ui, vm); }       // facial muscles on the face
     if (!ui.meshEdit) drawClothToolsViewport(ctx, vm);
-    drawViewportNav(ctx, act, ui, vm);
+    { CC_PERF_SCOPE("ui.ViewportNav"); drawViewportNav(ctx, act, ui, vm); }
     if (ui.rightTab == 0 || ui.rightTab == 1) drawFeatureHandles(ctx, ui, vm);
-    detail21::drawMarkers(ctx, ui, vm);
-    detail21::drawRuler(ctx, ui, vm);
-    drawPanelSplitters(ctx, ui, vm);
-    drawWorkspaceStrip(ctx, act, ui, vm);
+    { CC_PERF_SCOPE("ui.Markers"); detail21::drawMarkers(ctx, ui, vm); }
+    { CC_PERF_SCOPE("ui.Ruler"); detail21::drawRuler(ctx, ui, vm); }
+    { CC_PERF_SCOPE("ui.PanelSplitters"); drawPanelSplitters(ctx, ui, vm); }
+    { CC_PERF_SCOPE("ui.WorkspaceStrip"); drawWorkspaceStrip(ctx, act, ui, vm); }
     anim18::pumpVideoJob(ctx, ui);   // a finished video tracking job loads here, whichever workspace is open
-    drawAnimationDock(ctx, act, ui, vm);
-    drawTopBar(ctx, act, ui, vm);
-    drawLeftAssetBrowser(ctx, act, ui, vm);
-    drawRightInspector(ctx, act, ui, vm);
-    drawBottomTimelineAndPerf(ctx, ui, vm);
-    drawToolStrip(ctx, act, ui, vm);
-    drawAssistantPanel(ctx, ui, vm);
-    drawHelpWindows(ui);
-    drawStudioModals(ctx, act, ui);
+    { CC_PERF_SCOPE("ui.AnimationDock"); drawAnimationDock(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.TopBar"); drawTopBar(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.LeftAssetBrowser"); drawLeftAssetBrowser(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.RightInspector"); drawRightInspector(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.BottomTimelineAndPerf"); drawBottomTimelineAndPerf(ctx, ui, vm); }
+    { CC_PERF_SCOPE("ui.ToolStrip"); drawToolStrip(ctx, act, ui, vm); }
+    { CC_PERF_SCOPE("ui.AssistantPanel"); drawAssistantPanel(ctx, ui, vm); }
+    { CC_PERF_SCOPE("ui.HelpWindows"); drawHelpWindows(ui); }
+    { CC_PERF_SCOPE("ui.StudioModals"); drawStudioModals(ctx, act, ui); }
     gActiveUi = nullptr;
     gFilterMorphSliders = false;
 }
