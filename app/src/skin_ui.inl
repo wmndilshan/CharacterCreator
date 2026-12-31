@@ -336,6 +336,15 @@ static void drawSkinGenTab(CharacterCreatorContext& ctx, CharacterCreatorActions
                                   std::abs(sg.subsurfaceTranslucency - fp.subsurfaceTranslucency) < 0.01f;
                 if (studioTabBtn(fp.label, fSel, ImVec2(fw, 20.0f), ctx.fontSemibold)) {
                     applyRealisticSkinFinish(fp, sg);
+                    if (ctx.body) {
+                        auto& bl = ctx.body->look;
+                        bl.roughness = fp.roughnessScale * 0.92f;
+                        bl.oiliness = fp.oiliness;
+                        bl.sss = fp.sssStrength;
+                        bl.vellusSheen = fp.vellusSheen;
+                        bl.microRelief = std::clamp(fp.poreStrength * 1.65f, 0.35f, 1.5f);
+                        bl.stretchWrinkle = std::clamp(fp.strainWrinkleGain, 0.3f, 1.5f);
+                    }
                     anyCommit = true;
                     setStudioToast(ui, (std::string("Skin finish: ") + fp.label).c_str());
                 }

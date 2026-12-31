@@ -70,12 +70,12 @@ struct BodyLook {
     int tonePreset = 0;            // index into zdskin::skinTonePresets
     float melanin = 0.0f, hemoglobin = 0.0f, suntan = 0.04f, syncToFace = 1.0f;
     float photoDetail = 0.85f;      // high-pass photo skin from the head atlas neck, tiled on the body
-    float microRelief = 0.45f, stretchWrinkle = 0.6f, roughness = 0.98f, oiliness = 0.12f;
-    float freckles = 0.15f, mottling = 0.45f, moles = 0.35f, veins = 0.35f;
-    float striae = 0.0f, muscleDef = 0.35f, sss = 1.0f, euPheo = 0.0f;
+    float microRelief = 0.78f, stretchWrinkle = 0.6f, roughness = 0.98f, oiliness = 0.16f;
+    float freckles = 0.15f, mottling = 0.50f, moles = 0.35f, veins = 0.42f;
+    float striae = 0.0f, muscleDef = 0.55f, sss = 1.0f, euPheo = 0.0f;
     // body hair
     float hairDensity = 0.35f, armHair = 0.6f, legHair = 0.7f, chestHair = 0.15f, backHair = 0.05f;
-    float vellusSheen = 0.35f, hairMelanin = 0.55f, hairCoarse = 0.3f;
+    float vellusSheen = 0.48f, hairMelanin = 0.55f, hairCoarse = 0.3f;
     // apparel: 0 activewear, 1 swimwear, 2 bare (pure skin under 3D clothes), 3 shorts/trunks only
     int apparel = 2;
     glm::vec3 apparelColor{0.10f, 0.12f, 0.16f};
