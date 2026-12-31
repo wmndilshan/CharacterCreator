@@ -110,9 +110,25 @@ static void testSkinLut() {
     CHECK(old == zdskin::preintegratedLutKey(256, 128), "LUT cache key changed");
 }
 
+static void testScatterKernel() {
+    const auto k = zdskin::scatterKernel(1.0f), wide = zdskin::scatterKernel(2.0f);
+    double sum[3] = {0, 0, 0}, var[3] = {0, 0, 0};
+    for (int i = 0; i < 8; ++i)
+        for (int c = 0; c < 3; ++c) {
+            const double w = k[i * 4 + c] * (i ? 2.0 : 1.0), mm = k[i * 4 + 3] * 1e3;
+            sum[c] += w;
+            var[c] += w * mm * mm;
+        }
+    for (int c = 0; c < 3; ++c) CHECK(std::fabs(sum[c] - 1.0) < 1e-4, "channel %d sums to %g", c, sum[c]);
+    CHECK(var[0] > 5 * var[1] && var[1] > var[2], "spread r %g g %g b %g mm2", var[0], var[1], var[2]);
+    CHECK(std::fabs(var[0] - 1.38) < 0.25, "red variance %g, the profile has 1.38 mm2", var[0]);
+    CHECK(std::fabs(wide[31] - 2.0f * k[31]) < 1e-7f && wide[0] == k[0], "width scales distances only");
+}
+
 int main() {
     testShadowFit();
     testSkinLut();
+    testScatterKernel();
     if (gFails) { std::printf("render_features_test: %d failure(s)\n", gFails); return 1; }
     std::printf("render_features_test: all checks passed\n");
     return 0;

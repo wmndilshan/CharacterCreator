@@ -24,6 +24,13 @@ uniform float uPenumbraScatter;
 uniform int uOutputSrgb;           // 1 = exact sRGB OETF in every character shader; 0 = each shader's legacy curve
 uniform int uToneMap;              // 1 = calibrated hue-preserving ACES (default), 0 = legacy per-channel ACES
 
+// The key light after it has spread through the skin (rgb, times N.L and shadow) and the plain shadow (a), from
+// cc::rendering::renderSkinScatter. The LUT knows only a sphere in full light; this also carries red into cast shadows.
+uniform int uSkinScatterOn;
+uniform sampler2D uSkinScatter;
+uniform vec4 uSkinScatterRect;     // viewport origin, 1 / viewport size
+vec4 ccSkinScatter() { return texture(uSkinScatter, (gl_FragCoord.xy - uSkinScatterRect.xy) * uSkinScatterRect.zw); }
+
 // Narkowicz ACES fit, per channel (legacy)
 vec3 ccAcesChannel(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -100,6 +107,11 @@ float ccKeyShadow(vec3 P, vec3 Ng, vec3 L) {
 vec3 ccSkinDiffuse(float ndlRaw, float curvPerMm) {
     vec2 uv = vec2(clamp(ndlRaw * 0.5 + 0.5, 0.0, 1.0), clamp(curvPerMm / max(uSkinLutMaxCurv, 1e-4), 0.0, 1.0));
     return texture(uSkinLut, uv).rgb;
+}
+
+// what folds and pores add to the spread light, which was computed without them: red blurs them, blue shows them
+vec3 ccSkinRelief(vec3 detailed, float ndlSmooth, float curvPerMm) {
+    return clamp((detailed + 0.04) / (ccSkinDiffuse(ndlSmooth, curvPerMm) + 0.04), 0.0, 2.0);
 }
 
 // shadow penumbra on skin: red light's mean free path is several times green's and blue's, so partial shadow keeps more

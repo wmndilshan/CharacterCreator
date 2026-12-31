@@ -29,6 +29,8 @@ struct ShadowSettings {
 struct SkinSettings {
     int model = 1;               // 0 = legacy wrap diffuse + terminator tint, 1 = pre-integrated diffusion LUT
     float penumbraScatter = 1.0f;// red light diffusing into the shadow penumbra (0 = grey penumbra)
+    bool scatter = true;         // the key light spreads through the skin on screen (renderSkinScatter), where it was compiled in
+    float scatterWidth = 1.0f;   // times the measured skin profile
 };
 
 struct ColourSettings {
@@ -54,6 +56,10 @@ struct RenderFeatures {
     // GL objects
     GLuint fbo = 0, depthTex = 0, samplerCmp = 0, samplerRaw = 0, depthProg = 0, skinLut = 0;
     GLint locVP = -1, locModel = -1;
+    GLuint scatterFbo[3] = {0, 0, 0}, scatterTex[3] = {0, 0, 0}, scatterDepth = 0, lightProg = 0, blurProg = 0, blurVao = 0;
+    int scatterW = 0, scatterH = 0;
+    bool scatterValid = false;        // from renderSkinScatter to the end of drawScene
+    glm::vec4 scatterRect{0.0f};      // viewport origin, 1 / viewport size
     int allocatedRes = 0;
     GLuint timer[4] = {0, 0, 0, 0};   // two frame slots x (start, end) timestamps: GL_TIME_ELAPSED cannot nest
                                       // inside drawScene's own head/hair timing query
@@ -74,6 +80,14 @@ void destroyRenderFeatures();
 // caster's draw (its VAO must have the position in attribute 0). Restores the caller's framebuffer and viewport.
 void renderShadowPass(const glm::vec3& toLight, const glm::vec3& center, float radius,
                       const std::function<void(const std::function<void(const glm::mat4&)>&)>& drawCasters);
+// For the skin shaders. CC_SKIN_SPREAD=1 at start compiles the spreading in; without it they are what they were before.
+// shortcut: opt-in, because a PC with an HD 2000 froze on the first frame that used it; make it the default once it ran on that GPU
+const char* skinScatterDefines();
+// The key light on the skin at half resolution, spread in two passes; the skin shaders then read light and shadow from it instead
+// of computing the soft shadow per full-size sample. Needs the frame's shadow map. draw receives setModel(matrix, isSkin); the VAOs
+// have position and normal in attributes 0 and 1.
+void renderSkinScatter(const glm::vec3& toLight, const glm::mat4& view, const glm::mat4& proj, const glm::ivec4& viewport,
+                       const std::function<void(const std::function<void(const glm::mat4&, bool)>&)>& draw);
 void invalidateShadow();   // end of frame / passes without a shadow map
 
 // Binds the uniforms of cc_lighting.glsl on the program currently in use. Texture units: shadow 13 (compare) and

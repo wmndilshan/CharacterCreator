@@ -249,9 +249,9 @@ bool BodySystem::init(const std::string& assetDir, const std::string& shaderDir,
     motionGraph.loadPreset("Locomotion & Dance");
 
     shader_ = std::make_unique<Shader>();
-    if (!shader_->loadFromFiles(shaderDir + "/body_skin.vert", shaderDir + "/body_skin.frag", err)) { err = "body_skin: " + err; return false; }
+    if (!shader_->loadFromFiles(shaderDir + "/body_skin.vert", shaderDir + "/body_skin.frag", err, cc::rendering::skinScatterDefines())) { err = "body_skin: " + err; return false; }
     shaderFast_ = std::make_unique<Shader>();
-    if (!shaderFast_->loadFromFiles(shaderDir + "/body_skin.vert", shaderDir + "/body_skin.frag", err, "#define BODY_FAST\n")) {
+    if (!shaderFast_->loadFromFiles(shaderDir + "/body_skin.vert", shaderDir + "/body_skin.frag", err, std::string("#define BODY_FAST\n") + cc::rendering::skinScatterDefines())) {
         err = "body_skin (BODY_FAST): " + err;
         return false;
     }

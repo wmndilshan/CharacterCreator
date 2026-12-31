@@ -720,6 +720,20 @@ void drawScene(
             }
             if (gBody && gBody->enabled && gBody->ready()) gBody->drawShadowCasters(setModel, model, showHead);
         });
+        // the interactive tier's head shader has no use for it; the still view that follows it has
+        if (!gResearch.useFastHeadShader) cc::rendering::renderSkinScatter(keyDir, view, proj, glm::ivec4(vpX, vpY, fbWidth, fbHeight), [&](const std::function<void(const glm::mat4&, bool)>& setModel) {
+            if (showHead && gpuMesh.isUploaded())
+                for (const auto& grp : meshData.drawGroups) {
+                    if (isOralMaterial(grp.materialName) || isLashMaterial(grp.materialName) || isScalpCapMaterial(grp.materialName) || isHairTieMaterial(grp.materialName)) continue;
+                    setModel(model, !isEyeMaterial(grp.materialName));
+                    gpuMesh.drawGroup(grp);
+                }
+            if (gBody && gBody->enabled && gBody->ready()) {
+                int part = 0;                                   // the body itself first, then what is worn
+                gBody->drawShadowCasters([&](const glm::mat4& m) { setModel(m, part++ == 0); }, model, showHead);
+            }
+        });
+        fbprof::mark("skin_scatter");
     } else {
         cc::rendering::invalidateShadow();
     }
@@ -1604,7 +1618,7 @@ int main(int argc, char** argv) {
     fb::Shader ccBackdropShader;
     std::string err;
     if (!faceShader.loadFromFiles((fs::path(cfg.shaderDir) / "face_pbr.vert").string(),
-                                  (fs::path(cfg.shaderDir) / "face_pbr.frag").string(), err)) {
+                                  (fs::path(cfg.shaderDir) / "face_pbr.frag").string(), err, cc::rendering::skinScatterDefines())) {
         std::cerr << "Face shader load failure: " << err << "\n";
         glfwDestroyWindow(window);
         glfwTerminate();

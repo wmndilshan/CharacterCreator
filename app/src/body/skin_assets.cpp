@@ -100,6 +100,28 @@ static float fbm(float x, float y, int period, int oct, uint32_t s) {
     return sum / norm;
 }
 
+std::array<float, 32> scatterKernel(float width) {
+    std::array<float, 32> k{};
+    auto at = [](float i) { return 7.0f * std::pow(i / 7.0f, 1.7f); };         // mm: dense near the middle
+    float total[3] = {0, 0, 0};
+    for (int i = 0; i < 8; ++i) {
+        const float lo = i == 0 ? 0.0f : 0.5f * (at(float(i - 1)) + at(float(i))), hi = i == 7 ? 20.0f : 0.5f * (at(float(i)) + at(float(i + 1)));
+        for (int c = 0; c < 3; ++c) {
+            float w = 0.0f;
+            for (int g = 0; g < SkinProfile::N; ++g) {
+                const float s = std::sqrt(2.0f * SkinProfile::var[g]);
+                w += SkinProfile::w[g][c] * 0.5f * (std::erf(hi / s) - std::erf(lo / s));
+            }
+            if (i == 0) w *= 2.0f;                                              // both halves of the middle
+            k[size_t(i * 4 + c)] = w;
+            total[c] += i == 0 ? w : 2.0f * w;
+        }
+        k[size_t(i * 4 + 3)] = at(float(i)) * 1e-3f * width;
+    }
+    for (int i = 0; i < 32; ++i) if (i % 4 != 3) k[size_t(i)] /= total[i % 4];
+    return k;
+}
+
 std::vector<uint8_t> buildMicroReliefNormalMap(int res, float tile_mm, uint32_t seed) {
     // Procedural skin micro-relief (artistic model at physical scale, not measured data):
     //  * furrow network: edges of a periodic Voronoi diagram (cell ~0.55 mm, stretched 1.5x along one axis like Langer lines),

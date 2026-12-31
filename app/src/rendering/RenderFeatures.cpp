@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -81,6 +83,50 @@ bool allocateShadow(int res) {
     return true;
 }
 
+GLuint link(const std::string& vs, const std::string& fs, std::string& err) {
+    const GLuint v = vs.empty() ? 0 : compile(GL_VERTEX_SHADER, vs, err), f = fs.empty() ? 0 : compile(GL_FRAGMENT_SHADER, fs, err);
+    GLuint p = 0;
+    if (v && f) {
+        p = glCreateProgram();
+        glAttachShader(p, v);
+        glAttachShader(p, f);
+        glLinkProgram(p);
+        GLint ok = 0;
+        glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (!ok) { err = "link failed"; glDeleteProgram(p); p = 0; }
+    } else if (err.empty()) err = "shader file missing";
+    if (v) glDeleteShader(v);
+    if (f) glDeleteShader(f);
+    return p;
+}
+
+bool allocateScatter(int w, int h) {
+    RenderFeatures& F = gFeatures;
+    if (F.scatterW == w && F.scatterH == h) return true;
+    if (!F.scatterFbo[0]) { glGenFramebuffers(3, F.scatterFbo); glGenTextures(3, F.scatterTex); glGenRenderbuffers(1, &F.scatterDepth); }
+    glBindRenderbuffer(GL_RENDERBUFFER, F.scatterDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, F.scatterTex[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        const GLint filter = i == 2 ? GL_LINEAR : GL_NEAREST;      // depths must not mix; the result is read at full size
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, F.scatterFbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, F.scatterTex[i], 0);
+        if (i == 0) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, F.scatterDepth);
+        ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    F.scatterW = ok ? w : 0;
+    F.scatterH = ok ? h : 0;
+    return ok;
+}
+
 }  // namespace
 
 RenderFeatures& features() { return gFeatures; }
@@ -106,6 +152,17 @@ bool initRenderFeatures(const std::string& shaderDir, const std::string& cacheDi
     if (!ok) { err = "shadow_depth link failed"; F.error = err; return false; }
     F.locVP = glGetUniformLocation(F.depthProg, "uLightVP");
     F.locModel = glGetUniformLocation(F.depthProg, "uModel");
+
+    // light spreading under the skin. Its absence is no error: the LUT does the work then
+    if (*skinScatterDefines()) {
+        std::string e, lit = readText(shaderDir + "/skin_light.frag");
+        const std::string inc = "#include \"cc_lighting.glsl\"";
+        if (const size_t at = lit.find(inc); at != std::string::npos) lit.replace(at, inc.size(), readText(shaderDir + "/cc_lighting.glsl"));
+        F.lightProg = link(readText(shaderDir + "/skin_light.vert"), lit, e);
+        F.blurProg = F.lightProg ? link(readText(shaderDir + "/skin_blur.vert"), readText(shaderDir + "/skin_blur.frag"), e) : 0;
+        if (!F.blurProg) std::fprintf(stderr, "[skin] no light spreading: %s\n", e.c_str());
+        glGenVertexArrays(1, &F.blurVao);
+    }
 
     // two samplers on one depth texture: hardware 2x2 PCF comparison, and raw depth for the PCSS blocker search
     glGenSamplers(1, &F.samplerCmp);
@@ -157,6 +214,10 @@ void destroyRenderFeatures() {
     if (F.samplerRaw) glDeleteSamplers(1, &F.samplerRaw);
     if (F.depthProg) glDeleteProgram(F.depthProg);
     if (F.timer[0]) glDeleteQueries(4, F.timer);
+    if (F.lightProg) glDeleteProgram(F.lightProg);
+    if (F.blurProg) glDeleteProgram(F.blurProg);
+    if (F.blurVao) glDeleteVertexArrays(1, &F.blurVao);
+    if (F.scatterFbo[0]) { glDeleteFramebuffers(3, F.scatterFbo); glDeleteTextures(3, F.scatterTex); glDeleteRenderbuffers(1, &F.scatterDepth); }
     F = RenderFeatures{};
 }
 
@@ -236,8 +297,82 @@ void renderShadowPass(const glm::vec3& toLight, const glm::vec3& center, float r
     F.lastShadowCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+const char* skinScatterDefines() {
+    const char* e = std::getenv("CC_SKIN_SPREAD");
+    return e && e[0] == '1' ? "#define SKIN_SPREAD\n" : "";
+}
+
+void renderSkinScatter(const glm::vec3& toLight, const glm::mat4& view, const glm::mat4& proj, const glm::ivec4& vp,
+                       const std::function<void(const std::function<void(const glm::mat4&, bool)>&)>& draw) {
+    RenderFeatures& F = gFeatures;
+    F.scatterValid = false;
+    if (!F.ready || !F.shadowValid || !F.blurProg || !F.skin.scatter || F.skin.model != 1 || vp.z < 16 || vp.w < 16) return;
+    GLint prevFbo = 0, prevVp[4] = {0, 0, 0, 0}, prevProg = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST), cull = glIsEnabled(GL_CULL_FACE), blend = glIsEnabled(GL_BLEND);
+    const int w = (vp.z + 1) / 2, h = (vp.w + 1) / 2;
+    if (allocateScatter(w, h)) {
+        glBindFramebuffer(GL_FRAMEBUFFER, F.scatterFbo[0]);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glUseProgram(F.lightProg);
+        bindLightingUniforms(F.lightProg);
+        const glm::mat4 viewProj = proj * view;
+        glUniformMatrix4fv(glGetUniformLocation(F.lightProg, "uViewProj"), 1, GL_FALSE, &viewProj[0][0]);
+        const glm::vec3 L = glm::normalize(toLight);
+        glUniform3fv(glGetUniformLocation(F.lightProg, "uToLight"), 1, &L[0]);
+        const GLint locModel = glGetUniformLocation(F.lightProg, "uModel"), locSkin = glGetUniformLocation(F.lightProg, "uSkin");
+        draw([&](const glm::mat4& model, bool skin) {
+            glUseProgram(F.lightProg);
+            glUniformMatrix4fv(locModel, 1, GL_FALSE, &model[0][0]);
+            glUniform1i(locSkin, skin ? 1 : 0);
+        });
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(F.blurProg);
+        glBindVertexArray(F.blurVao);
+        const auto kernel = zdskin::scatterKernel(F.skin.scatterWidth);
+        auto loc = [&](const char* n) { return glGetUniformLocation(F.blurProg, n); };
+        glUniform4fv(loc("uKernel"), 8, kernel.data());
+        glUniform2f(loc("uTexel"), 1.0f / float(w), 1.0f / float(h));
+        glUniform1i(loc("uSrc"), 0);
+        glUniform1i(loc("uLight"), 1);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, F.scatterTex[0]);
+        glActiveTexture(GL_TEXTURE0);
+        for (int pass = 0; pass < 2; ++pass) {
+            glBindFramebuffer(GL_FRAMEBUFFER, F.scatterFbo[pass + 1]);
+            glBindTexture(GL_TEXTURE_2D, F.scatterTex[pass]);
+            glUniform1f(loc("uFirst"), pass == 0 ? 1.0f : 0.0f);
+            glUniform2f(loc("uDir"), pass == 0 ? 0.5f * proj[0][0] : 0.0f, pass == 0 ? 0.0f : 0.5f * proj[1][1]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindVertexArray(0);
+        glEnable(GL_DEPTH_TEST);
+        F.scatterValid = true;
+        F.scatterRect = glm::vec4(float(vp.x), float(vp.y), 1.0f / float(vp.z), 1.0f / float(vp.w));
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (cull) glEnable(GL_CULL_FACE);
+    if (blend) glEnable(GL_BLEND);
+    glUseProgram(GLuint(prevProg));
+}
+
 void invalidateShadow() {
     gFeatures.shadowValid = false;
+    gFeatures.scatterValid = false;
     if (!gFeatures.ready) return;
     // units 13/14 must not keep the depth samplers: later passes bind ordinary textures there
     glBindSampler(13, 0);
@@ -281,6 +416,15 @@ void bindLightingUniforms(GLuint program) {
         glUniform1i(loc("uSkinLut"), 15);
         glUniform1f(loc("uSkinLutMaxCurv"), zdskin::kLutMaxCurvaturePerMm);
         glUniform1f(loc("uPenumbraScatter"), F.skin.penumbraScatter);
+    }
+    const bool spread = shadowOn && lut && F.scatterValid;
+    glUniform1i(loc("uSkinScatterOn"), spread ? 1 : 0);
+    if (const GLint l = loc("uSkinScatter"); l >= 0) {
+        glUniform1i(l, 7);
+        glActiveTexture(GL_TEXTURE7);
+        glBindTexture(GL_TEXTURE_2D, spread ? F.scatterTex[2] : 0);
+        glActiveTexture(GL_TEXTURE0);
+        glUniform4fv(loc("uSkinScatterRect"), 1, &F.scatterRect[0]);
     }
 }
 

@@ -1372,8 +1372,8 @@ const renderTools: ToolDef[] = [
   }),
   defineTool({
     name: "render.set_skin_model", risk: "edit", scopes: ["Scene"],
-    description: "Skin diffuse model: preintegrated (d'Eon-Luebke profile LUT, curvature-aware) or legacy (wrap). penumbra_scatter = red bleed into shadow edges (0 = grey).",
-    schema: z.object({ model: z.enum(["preintegrated", "legacy"]).optional(), penumbra_scatter: z.number().min(0).max(2).optional() }),
+    description: "Skin diffuse model: preintegrated (d'Eon-Luebke profile LUT, curvature-aware) or legacy (wrap). penumbra_scatter = red bleed into shadow edges (0 = grey). scatter = the key light spreads under the skin on screen (red glow along shadow edges), scatter_width = times real skin; both only when the editor was started with CC_SKIN_SPREAD=1.",
+    schema: z.object({ model: z.enum(["preintegrated", "legacy"]).optional(), penumbra_scatter: z.number().min(0).max(2).optional(), scatter: z.boolean().optional(), scatter_width: z.number().min(0.2).max(3).optional() }),
     run: (a, ctx) => guard(ctx, async () => {
       const r = await apply(ctx, "render.skin_model", a);
       return ok(`skin ${r.skin?.model} penumbra_scatter ${r.skin?.penumbra_scatter}`, ctx, "command", { data: r });

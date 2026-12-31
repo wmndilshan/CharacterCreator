@@ -76,6 +76,8 @@ float gLightShadowSpec = 1.0;
 bool gSkinLut = false;
 float gSkinCurvMm = 0.0;
 vec3 gSoftN = vec3(0.0, 1.0, 0.0);
+vec4 gSpread = vec4(0.0, 0.0, 0.0, -1.0);   // a >= 0: this light has been spread already (ccSkinScatter)
+vec3 gFlatN = vec3(0.0, 1.0, 0.0);
 
 const float INV_PI = 0.318309886;
 vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
@@ -100,10 +102,15 @@ vec3 evalLightStudio(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo,
     if (uShadowOn == 0 && !gSkinLut) return (diff + vec3(spec) + sss) * lightColor;   // baseline expression
     if (gSkinLut) {   // physical skin: dual-normal pre-integrated diffusion matching face_pbr.frag
 #ifdef BODY_FAST
-        diff = (1.0 - F) * (albedo * INV_PI) * ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+        vec3 lit = ccSkinDiffuse(rawNdotL, gSkinCurvMm);
+        diff = (1.0 - F) * (albedo * INV_PI) * lit;
 #else
         vec3 sharp = ccSkinDiffuse(rawNdotL, gSkinCurvMm), soft = ccSkinDiffuse(dot(gSoftN, L), gSkinCurvMm);
-        diff = (1.0 - F) * (albedo * INV_PI) * mix(sharp, soft, vec3(0.72, 0.42, 0.28));
+        vec3 lit = mix(sharp, soft, vec3(0.72, 0.42, 0.28));
+        diff = (1.0 - F) * (albedo * INV_PI) * lit;
+#endif
+#ifdef SKIN_SPREAD
+        if (gSpread.a >= 0.0) return ((1.0 - F) * (albedo * INV_PI) * gSpread.rgb * ccSkinRelief(lit, dot(gFlatN, L), gSkinCurvMm) + vec3(spec) * gSpread.a) * lightColor;
 #endif
         sss = vec3(0.0);
     }
@@ -719,7 +726,13 @@ void main() {
     float NdotV = max(dot(Nd, V), 0.0);
     float F0 = 0.04 * specScale;
     float wrapSSS = 0.34 * sssMul;
+#ifdef SKIN_SPREAD
+    bool spread = uSkinScatterOn == 1 && uSkinModel == 1 && clothMask < 0.5;
+    if (spread) { gSpread = ccSkinScatter(); gFlatN = N; }
+    float keyVis = spread ? gSpread.a : ccKeyShadow(vPos, N, dirs[0]);
+#else
     float keyVis = ccKeyShadow(vPos, N, dirs[0]);
+#endif
     gSoftN = N;
     gSkinLut = uSkinModel == 1 && clothMask < 0.5;
     gSkinCurvMm = max(vAttr.y, 0.0) * (1.0 + 0.35 * sssMul) + limbDistalMask * 0.018 + (vRegionMask.x + vRegionMask.y) * 0.004 * sssMul;

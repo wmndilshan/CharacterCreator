@@ -138,6 +138,8 @@ vec3 ACESFilm(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+vec4 gSpread = vec4(0.0, 0.0, 0.0, -1.0);   // a >= 0: this light has been spread already (ccSkinScatter)
+vec3 gFlatN = vec3(0.0);
 vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float roughness, float metallic, float wrapSSS, float specScale) {
     L = normalize(L);
     vec3 H = normalize(V + L);
@@ -181,7 +183,11 @@ vec3 evalLight(vec3 L, vec3 lightColor, vec3 N, vec3 V, vec3 albedo, float rough
         // physical skin: pre-integrated diffusion replaces the wrap term and the terminator tint
         // red travels millimetres and leaves the skin smooth, blue hardly any and shows every pore
         vec3 sharp = ccSkinDiffuse(rawNdotL, gSkinCurvMm), soft = ccSkinDiffuse(dot(gSoftN, L), gSkinCurvMm);
-        diffuse = kD * (albedo / PI) * mix(sharp, soft, vec3(0.72, 0.42, 0.28));
+        vec3 lit = mix(sharp, soft, vec3(0.72, 0.42, 0.28));
+#ifdef SKIN_SPREAD
+        if (gSpread.a >= 0.0) return (kD * (albedo / PI) * gSpread.rgb * ccSkinRelief(lit, dot(gFlatN, L), gSkinCurvMm) + specular * gSpread.a) * lightColor;
+#endif
+        diffuse = kD * (albedo / PI) * lit;
         scatterTint = vec3(0.0);
     }
     return ((diffuse + scatterTint) * gLightShadowRGB + specular * gLightShadowSpec) * lightColor;
@@ -595,7 +601,7 @@ void main() {
                 oil *= 0.25 + 0.75 * smoothstep(0.4, 1.3, length((fUV - vec2(0.0, 0.330)) / vec2(0.075, 0.032)));
                 float lipOilMix = mix(0.30, clamp(0.45 + 0.40 * uLipSurface.z, 0.35, 0.85), lipWetZone);
                 gOilMix = mix(0.05 + 0.40 * oil, lipOilMix, lipMask);
-                gOilRough = mix(mix(0.72, 0.54, oil), mix(0.48, 0.34, lipWetZone), lipMask);
+                gOilRough = mix(mix(0.64, 0.46, oil), mix(0.40, 0.26, lipWetZone), lipMask);
                 roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
                 specScale = mix(uSkinDetail.z * 1.35, uSkinDetail.z * 0.72 * (1.05 + 0.45 * uLipSurface.z * (0.4 + 0.6 * lipWetZone)), lipMask);
                 gMaxFresnel = mix(0.28, 0.50, lipMask * lipWetZone);
@@ -1009,7 +1015,14 @@ void main() {
         shadeAlbedo = clamp(shadeAlbedo, vec3(0.0), vec3(1.5));
     }
     if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.06 + 0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
+#ifdef SKIN_SPREAD
+    bool spread = uSkinScatterOn == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
+    vec4 under = spread ? ccSkinScatter() : vec4(0.0);
+    float keyVis = spread ? under.a : ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
+    if (spread) { gSpread = under; gFlatN = Ngeo; }
+#else
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
+#endif
     // Upper lip naturally casts a soft shadow onto the top of the teeth
     if (isPbrFamily && uMaterialId == 3) keyVis = mix(0.35, 1.0, keyVis);
     gSkinLut = uSkinModel == 1 && isPbrFamily && (uMaterialId == 1 || uMaterialId == 12);
@@ -1017,6 +1030,7 @@ void main() {
     gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
     gLightShadowSpec = keyVis;
     Lo += evalLight(uKeyDir,  uKeyColor,  N, V, shadeAlbedo, roughness, metallic, wrapSSS, specScale) * (hairKeyShadow * vestDirect);
+    gSpread.a = -1.0;
     gLightShadowRGB = vec3(1.0);
     gLightShadowSpec = 1.0;
     Lo += evalLight(uFillDir, uFillColor, N, V, shadeAlbedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
