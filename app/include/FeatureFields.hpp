@@ -159,7 +159,11 @@ inline const std::vector<SkinField>& skinFields() {
         {"oiliness", 0.0f, 1.0f, "T-zone oil", &S::oiliness}, {"scatter", 0.0f, 2.0f, "Subsurface scatter", &S::sssStrength},
         {"under_eye", 0.0f, 1.0f, "Under-eye concealer", &S::underEyeConcealer}, {"blush", 0.0f, 1.0f, "Cheek blush", &S::blushStrength},
         {"nose_redness", -0.5f, 1.0f, "Nose redness", &S::noseRedness}, {"ear_tone", 0.0f, 1.0f, "Ear tone match", &S::earToneMatch},
-        {"ear_translucency", 0.0f, 2.0f, "Ear translucency", &S::earTranslucency}};
+        {"ear_translucency", 0.0f, 2.0f, "Ear translucency", &S::earTranslucency},
+        {"vellus_sheen", 0.0f, 1.5f, "Vellus peach-fuzz sheen", &S::vellusSheen},
+        {"strain_wrinkles", 0.0f, 2.0f, "Elasticity wrinkle coupling", &S::strainWrinkleGain},
+        {"micro_breakup", 0.0f, 1.5f, "Micro-roughness breakup", &S::microRoughnessBreakup},
+        {"thin_translucency", 0.0f, 2.0f, "Thin-tissue translucency", &S::subsurfaceTranslucency}};
     return f;
 }
 

@@ -9,6 +9,7 @@ in float vResearch;
 in float vAO;
 in vec4 vRest;    // position on the head at rest (m); w: ear thinness, -1 when not measured
 in vec3 vRestN;
+in float vStrain;  // real-time local areal strain (1.0 = rest, <1 compressed, >1 stretched)
 uniform int uBakedAO; // 1 = per-vertex geometric AO replaces the world-space ear / ala / nostril boxes
 
 out vec4 FragColor;
@@ -29,6 +30,9 @@ uniform sampler2D uWrinkleTex;      // expression wrinkles: tangent slopes in rg
 uniform int uHasWrinkles;
 uniform vec4 uFaceDetailParams;     // x: idStrength, y: exprWeight, z: hasLayeredExpr (0/1), w: legacyStrength
 uniform int uHasHeadNormal;
+uniform sampler2D uHeadRoughTex;    // per-head roughness / specular maps (scan detail), relative to their medians
+uniform sampler2D uHeadSpecTex;
+uniform int uHasHeadRoughSpec;
 uniform sampler2D uProvenanceTex;
 uniform int uHasProvenanceTex;
 uniform float uPoreStrength;
@@ -40,6 +44,7 @@ uniform int uStudioHD;
 uniform vec4 uSkinGradeA;
 uniform vec4 uSkinGradeB;
 uniform vec4 uSkinDetail;
+uniform vec4 uSkinReal;    // x: vellusSheen, y: strainWrinkleGain, z: microRoughnessBreakup, w: subsurfaceTranslucency
 uniform vec4 uRegionCtrl;
 uniform vec3 uBlushColor;
 uniform vec4 uLipColor;
@@ -292,6 +297,28 @@ vec3 ccSkinOcclusion(float ao, vec3 albedo) {
     float o = pow(clamp(ao, 0.0, 1.0), 1.7);
     return vec3(o) / (vec3(1.0) - (1.0 - o) * clamp(albedo, 0.0, 0.85));
 }
+
+// Fast zero-mean 3D value noise in resting head space for organic sebum/roughness breakup & subtle subdermal mottling
+float skinHash3(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+float skinValueNoise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = skinHash3(i), n100 = skinHash3(i + vec3(1, 0, 0));
+    float n010 = skinHash3(i + vec3(0, 1, 0)), n110 = skinHash3(i + vec3(1, 1, 0));
+    float n001 = skinHash3(i + vec3(0, 0, 1)), n101 = skinHash3(i + vec3(1, 0, 1));
+    float n011 = skinHash3(i + vec3(0, 1, 1)), n111 = skinHash3(i + vec3(1, 1, 1));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+               mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z) * 2.0 - 1.0;
+}
+vec2 skinMicroNoise(vec3 restPos) {
+    float meso = skinValueNoise(restPos * 85.0);                // ~12 mm dermal/sebum patch variation
+    float fine = skinValueNoise(restPos * 380.0 + 13.7);        // ~2.6 mm fine grain breakup
+    return vec2(meso, fine);
+}
 void main() {
     if (!gl_FrontFacing && uMaterialId == 1 && uRenderMode == 0) {   // the inside of the head, seen past the teeth
         FragColor = vec4(0.045, 0.018, 0.018, 1.0);
@@ -395,6 +422,22 @@ void main() {
     float wrapSSS = uWrapSSS;
     float specScale = uSpecularStrength;
     float thinTransMask = 0.0;
+    float vellusMask = 0.0;
+    float skinComp = 0.0;
+    float skinStretch = 0.0;
+    float skinMesoNoise = 0.0;
+    float skinFineNoise = 0.0;
+    float effWrinkle = vResearch;
+    float strainGain = (uStudioHD != 0) ? clamp(uSkinReal.y, 0.0, 2.0) : 0.0;
+    float microBreakup = (uStudioHD != 0 && uSkinModel == 1) ? clamp(uSkinReal.z, 0.0, 1.5) : 0.0;
+    float skinUpperLidRim = 0.0;
+    float skinLipMask = 0.0;
+    float skinEarMask = 0.0;
+    float skinNeckMask = 0.0;
+    float skinAlaMask = 0.0;
+    float wrGroove = 0.0;
+    vec3 wrSample = vec3(0.5, 0.5, 0.0);
+    bool wrSampled = false;
 
     bool isPbrFamily = (uRenderMode == 0 || (uRenderMode >= 7 && uRenderMode <= 12) || (uRenderMode >= 30 && uRenderMode <= 32));
     if (uRenderMode == 1 || uRenderMode == 6) {
@@ -424,11 +467,20 @@ void main() {
                 texSample *= uEarToneScale;
             }
             albedo = mix(texSample, texSample * uBaseColor, 0.12);
-            if (uHasWrinkles == 1 && uMaterialId == 1 && vResearch > 0.01) albedo *= vec3(1.0) - texture(uWrinkleTex, vTexCoord).z * min(vResearch, 1.0) * vec3(0.34, 0.44, 0.46);
+            float sVal = clamp(vStrain, 0.65, 1.45);
+            skinComp = clamp(1.0 - sVal, 0.0, 0.35);
+            skinStretch = clamp(sVal - 1.0, 0.0, 0.35);
+            effWrinkle = max(vResearch, clamp(skinComp * 4.5 * strainGain, 0.0, 1.15));
             if (uRenderMode == 7) {
                 // Mode 7: Raw Texture Unlit (encode linear back to sRGB without lighting/AO/normals/SSS)
                 FragColor = vec4(pow(clamp(texSample, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
                 return;
+            }
+            if (uHasWrinkles == 1 && uMaterialId == 1 && effWrinkle > 0.01) {
+                wrSample = texture(uWrinkleTex, vTexCoord).xyz;
+                wrSampled = true;
+                wrGroove = wrSample.z * min(effWrinkle, 1.0);
+                albedo *= vec3(1.0) - wrGroove * vec3(0.34, 0.44, 0.46);
             }
             if (uMaterialId == 1 && uStudioHD != 0) {
                 vec4 rmask = (uHasRegionMask == 1) ? texture(uRegionMaskTex, vTexCoord) : vec4(0.0);
@@ -509,6 +561,11 @@ void main() {
             float upperLidRim = (1.0 - smoothstep(0.014, 0.022, abs(abs(vWorldPos.x) - 0.0315)))
                               * smoothstep(0.020, 0.0245, vWorldPos.y) * (1.0 - smoothstep(0.0275, 0.034, vWorldPos.y))
                               * smoothstep(0.029, 0.035, vWorldPos.z);
+            skinUpperLidRim = upperLidRim;
+            skinLipMask = lipMask;
+            skinEarMask = earMask;
+            skinNeckMask = neckMask;
+            skinAlaMask = alaTipMask;
             roughness = mix(mix(baseSkinR, 0.365, lipMask * 0.90), 0.64, upperLidRim * (uSkinMode >= 2 ? 0.90 : 0.0));
             if (uStudioHD != 0) {
                 roughness = clamp(mix(baseSkinR * uSkinGradeB.z, clamp(uLipSurface.x, 0.12, 0.78), lipMask * 0.90), 0.12, 0.88);
@@ -527,6 +584,21 @@ void main() {
                 gOilRough = mix(0.72, 0.54, oil);
                 roughness = clamp(roughness - 0.05 * oil * (1.0 - lipMask) + 0.03 * slow, 0.12, 0.88);
                 specScale = mix(uSkinDetail.z * 1.35, uSkinDetail.z * 0.62 * (1.1 + 0.4 * uLipSurface.z), lipMask);
+                if (uHasHeadRoughSpec == 1) {
+                    // match face_pbr_fast.frag: median-normalized scan roughness/specular breakup
+                    float rM = texture(uHeadRoughTex, vTexCoord).r;
+                    float sM = texture(uHeadSpecTex, vTexCoord).r;
+                    roughness = clamp(roughness * clamp(rM / 0.51, 0.75, 1.25), 0.12, 0.90);
+                    specScale *= clamp(sM / 0.29, 0.6, 1.6);
+                }
+                if (microBreakup > 1e-3) {
+                    vec2 mn = skinMicroNoise(vRest.xyz);
+                    skinMesoNoise = mn.x;
+                    skinFineNoise = mn.y;
+                    roughness = clamp(roughness + (0.055 * mn.x + 0.025 * mn.y) * microBreakup * (1.0 - 0.7 * lipMask), 0.12, 0.90);
+                    gOilMix = clamp(gOilMix * (1.0 + 0.42 * mn.x * microBreakup), 0.02, 0.65);
+                }
+                roughness = clamp(roughness + (skinComp * 0.07 - skinStretch * 0.04) * strainGain, 0.12, 0.90);
             } else {
                 specScale = mix(mix(0.41, 0.40, max(tZoneMask * 0.5, noseMask * 0.6)), 0.44, lipMask);
             }
@@ -560,7 +632,17 @@ void main() {
                 float nostrilAO = 1.0 - ((uSkinMode == 2) ? 0.38 : 0.52) * nostrilOpening;
                 float earThin = (vRest.w < 0.0) ? earMask * mix(0.22, 0.56, pinnaOuter) : 0.50 * vRest.w;
                 if (uStudioHD != 0) earThin *= uEarCtrl.z;
-                thinTransMask = max(earThin, alaTipMask * 0.38) * sssMul;
+                if (uStudioHD != 0 && uSkinModel == 1) {
+                    // Omit upper eyelid rim: solid eyeball/orbit behind it causes false red glow in shadow.
+                    float lipThin = lipMask * 0.08;
+                    thinTransMask = max(max(earThin, alaTipMask * 0.38), lipThin) * sssMul * clamp(uSkinReal.w, 0.0, 2.0);
+                    float vellusFuzz = 0.75 + 0.25 * skinFineNoise;
+                    vellusMask = (1.0 - lipMask) * (1.0 - upperLidRim) * (1.0 - alaTipMask * 0.90)
+                               * mix(1.0, 0.22, earMask) * mix(1.0, 0.55, neckMask)
+                               * (1.0 - paintCover * 0.75) * vellusFuzz;
+                } else {
+                    thinTransMask = max(earThin, alaTipMask * 0.38) * sssMul;
+                }
                 // baked geometric occlusion (concha, scapha, helix fold, alar crease, nostril rim, lid crease) from the
                 // head's own geometry; the fixed world-space boxes were tuned for one head and one pose
                 // Subtle inner oral pouch mucosal darkening on recessed inner-mouth wall behind lips
@@ -710,9 +792,14 @@ void main() {
         }
 
         // a scanned base head's own detail normal map (pores, wrinkles, ear folds) or layered face detail at the mesh UVs
-        if (uRenderMode != 10 && uHasWrinkles == 1 && uMaterialId == 1 && vResearch > 0.01) {
-            vec3 wr = texture(uWrinkleTex, vTexCoord).xyz;
-            N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * vResearch * 2.3, 1.0)), 1.0);
+        if (uRenderMode != 10 && uHasWrinkles == 1 && uMaterialId == 1 && effWrinkle > 0.01) {
+            vec3 wr = wrSampled ? wrSample : texture(uWrinkleTex, vTexCoord).xyz;
+            wrGroove = wr.z * min(effWrinkle, 1.0);
+            N = perturbNormalFromPoreMap(N, vWorldPos, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * effWrinkle * 2.3, 1.0)), 1.0);
+            if (uStudioHD != 0) {
+                gSpecAO *= mix(1.0, 0.42, clamp(wrGroove * 1.45, 0.0, 1.0));
+                roughness = clamp(roughness + wrGroove * 0.14, 0.12, 0.90);
+            }
         }
         if (uRenderMode != 10 && uHasHeadNormal == 1 && uMaterialId == 1) {
             vec3 hn = evalHeadDetailNormal(vTexCoord);
@@ -753,6 +840,7 @@ void main() {
                 if (uStudioHD != 0) {     // open pores on the nose and the inner cheeks, fine ones elsewhere
                     vec2 ck = (vec2(abs(vTexCoord.x - 0.4985), vTexCoord.y) - vec2(0.100, 0.520)) / vec2(0.080, 0.065);
                     regionScale *= 0.75 + 0.75 * max(noseMask, 1.0 - smoothstep(0.35, 1.2, length(ck)));
+                    pEff *= clamp(1.0 + skinComp * 1.35 * strainGain - skinStretch * 0.60 * strainGain, 0.65, 1.65);
                 }
                 regionScale *= mix(1.0, 0.85, earMask);
                 regionScale *= mix(ownRelief / 0.9, 1.0, wideOn);
@@ -761,7 +849,7 @@ void main() {
                     ao *= mix(0.45, 1.0, mapSample.a);
                     float pit = (1.0 - wide.a) * clamp(uSkinDetail.x * 2.4, 0.0, 2.0) * regionScale;
                     albedo *= exp(-pit * vec3(0.55, 0.85, 1.0));          // what sits in a pore is darker and browner than the skin
-                    gSpecAO = mix(1.0, smoothstep(0.55, 1.0, mapSample.a), 0.75 * clamp(pEff * 1.6, 0.0, 1.0));
+                    gSpecAO *= mix(1.0, smoothstep(0.55, 1.0, mapSample.a), 0.75 * clamp(pEff * 1.6, 0.0, 1.0));
                     // seen from afar the pores average out of the normal map; what they did to the highlight stays, as roughness
                     float len = clamp(reliefLen, 0.70, 1.0);
                     roughness = clamp(sqrt(roughness * roughness + (1.0 - len) * 0.55 * pEff * regionScale), 0.12, 0.90);
@@ -850,6 +938,16 @@ void main() {
         FragColor = vec4(ccLinearToSrgb(clamp(albedo, 0.0, 1.0)), 1.0);
         return;
     }
+    vec3 shadeAlbedo = albedo;
+    if (isPbrFamily && uMaterialId == 1 && uStudioHD != 0 && uSkinModel == 1) {
+        if (skinComp > 1e-4 && strainGain > 1e-4) {
+            shadeAlbedo *= mix(vec3(1.0), vec3(1.07, 0.95, 0.93), clamp(skinComp * 0.55 * strainGain, 0.0, 0.35));
+        }
+        if (microBreakup > 1e-3) {
+            shadeAlbedo *= vec3(1.0) + vec3(0.032, -0.012, -0.016) * skinMesoNoise * microBreakup * (1.0 - skinLipMask);
+        }
+        shadeAlbedo = clamp(shadeAlbedo, vec3(0.0), vec3(1.5));
+    }
     if (isPbrFamily && (uMaterialId == 1 || uMaterialId == 12) && uShadowOn != 0) gLampAlpha = clamp(0.06 + 0.45 * (uShadowLightSize - 0.10), 0.0, 0.2);
     float keyVis = ccKeyShadow(vWorldPos, Ngeo, normalize(uKeyDir));
     // enamel lets light through and the wet mouth passes it on: the shadow of the upper lip on the teeth is never deep
@@ -858,15 +956,15 @@ void main() {
     gSkinCurvMm = skinCurvMm;
     gLightShadowRGB = gSkinLut ? ccPenumbraRGB(keyVis) : vec3(keyVis);
     gLightShadowSpec = keyVis;
-    Lo += evalLight(uKeyDir,  uKeyColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * (hairKeyShadow * vestDirect);
+    Lo += evalLight(uKeyDir,  uKeyColor,  N, V, shadeAlbedo, roughness, metallic, wrapSSS, specScale) * (hairKeyShadow * vestDirect);
     gLightShadowRGB = vec3(1.0);
     gLightShadowSpec = 1.0;
-    Lo += evalLight(uFillDir, uFillColor, N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
-    Lo += evalLight(uRimDir,  uRimColor,  N, V, albedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
+    Lo += evalLight(uFillDir, uFillColor, N, V, shadeAlbedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
+    Lo += evalLight(uRimDir,  uRimColor,  N, V, shadeAlbedo, roughness, metallic, wrapSSS, specScale) * vestDirect;
     gSkinLut = false;
 
     if (thinTransMask > 1e-4) {
-        vec3 transTint = vec3(0.74, 0.31, 0.19) * albedo;
+        vec3 transTint = (uSkinModel == 1 ? vec3(0.76, 0.30, 0.18) : vec3(0.74, 0.31, 0.19)) * shadeAlbedo;
         Lo += evalThinTransmission(uKeyDir, uKeyColor, N, V, thinTransMask, transTint) * hairKeyShadow;
         Lo += evalThinTransmission(uRimDir, uRimColor, N, V, thinTransMask, transTint);
     }
@@ -874,11 +972,11 @@ void main() {
     // Subtle hemisphere sky/ground ambient modulated by cavity AO and hair-cast scalp AO
     float hemi = 0.5 * N.y + 0.5;
     vec3 occ = vec3(ao);
-    if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) occ = ccSkinOcclusion(ao, albedo);
+    if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) occ = ccSkinOcclusion(ao, shadeAlbedo);
     vec3 sky = vec3(0.32, 0.34, 0.38), ground = vec3(0.18, 0.16, 0.16);
     // skin in shade is lit by the skin and hair around it as much as by the room: warm, not grey
     if (isPbrFamily && uStudioHD != 0 && (uMaterialId == 1 || uMaterialId == 12)) { sky = vec3(0.35, 0.335, 0.325); ground = vec3(0.20, 0.16, 0.14); }
-    vec3 ambient = mix(ground, sky, hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
+    vec3 ambient = mix(ground, sky, hemi) * shadeAlbedo * uAmbientStrength * (occ * hairSkinAO);
     if (uRenderMode == 6) {
         ambient = vec3(0.18) * albedo * uAmbientStrength;
     }
@@ -894,6 +992,19 @@ void main() {
         vec2 ab = vec2(-1.04, 1.04) * a004 + q.zw;
         vec3 room = mix(vec3(0.10, 0.09, 0.09), vec3(0.62, 0.66, 0.74), smoothstep(-0.35, 0.85, R.y));
         color += room * (0.040 * specScale * ab.x + min(ab.y, 0.35) * specScale) * uAmbientStrength * gSpecAO * ao * ao * hairSkinAO;
+        if (uMaterialId == 1 && uSkinModel == 1 && vellusMask > 1e-3 && uSkinReal.x > 1e-3) {
+            float rimPow = pow(1.0 - nv, 3.6);
+            vec3 vellusCol = mix(vec3(0.96, 0.87, 0.79), shadeAlbedo * 1.35 + vec3(0.14), 0.45);
+            vec3 LkN = normalize(uKeyDir), LrN = normalize(uRimDir);
+            float fwdKey = 0.25 + 0.75 * pow(clamp(dot(-V, LkN) * 0.5 + 0.5, 0.0, 1.0), 1.6);
+            float fwdRim = 0.35 + 0.65 * pow(clamp(dot(-V, LrN) * 0.5 + 0.5, 0.0, 1.0), 1.4);
+            float keyWrap = smoothstep(-0.25, 0.55, dot(Ngeo, LkN));
+            float rimWrap = smoothstep(-0.25, 0.55, dot(Ngeo, LrN));
+            vec3 vellusLight = uKeyColor * (fwdKey * keyWrap * hairKeyShadow * keyVis)
+                             + uRimColor * (fwdRim * rimWrap * 1.15)
+                             + sky * (0.28 * uAmbientStrength);
+            color += vellusCol * vellusLight * (rimPow * vellusMask * clamp(uSkinReal.x, 0.0, 1.5) * 0.22 * ao * hairSkinAO);
+        }
     }
     if (uRenderMode == 31 && isPbrFamily) {
         // colour calibration: diffuse irradiance on a white Lambertian (same lights, shadow, AO, no specular), x0.5

@@ -1747,6 +1747,9 @@
                             {"noseRedness", sg.noseRedness}, {"bakedBrowShadow", sg.bakedBrowShadow},
                             {"earToneMatch", sg.earToneMatch}, {"earRedness", sg.earRedness},
                             {"earTranslucency", sg.earTranslucency}, {"earCavityAO", sg.earCavityAO},
+                            {"vellusSheen", sg.vellusSheen}, {"strainWrinkleGain", sg.strainWrinkleGain},
+                            {"microRoughnessBreakup", sg.microRoughnessBreakup},
+                            {"subsurfaceTranslucency", sg.subsurfaceTranslucency},
                             {"photoMarks", sg.photoMarks}, {"photoSkin", sg.photoSkin}
                         }},
                         {"eye", {
@@ -1968,6 +1971,10 @@
                         sg.earRedness = s.value("earRedness", sg.earRedness);
                         sg.earTranslucency = s.value("earTranslucency", sg.earTranslucency);
                         sg.earCavityAO = s.value("earCavityAO", sg.earCavityAO);
+                        sg.vellusSheen = s.value("vellusSheen", sg.vellusSheen);
+                        sg.strainWrinkleGain = s.value("strainWrinkleGain", sg.strainWrinkleGain);
+                        sg.microRoughnessBreakup = s.value("microRoughnessBreakup", sg.microRoughnessBreakup);
+                        sg.subsurfaceTranslucency = s.value("subsurfaceTranslucency", sg.subsurfaceTranslucency);
                         sg.photoMarks = s.value("photoMarks", sg.photoMarks);
                         sg.photoSkin = s.value("photoSkin", sg.photoSkin);
                     }

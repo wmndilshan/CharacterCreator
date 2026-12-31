@@ -407,6 +407,45 @@ inline constexpr std::array<SkinPresetDef, 6> kSkinPresets{{
     {"Deep Bronze",    "skin/skin_0.png", 0,  0.30f, 0.08f,  0.06f, 0.18f},
 }};
 
+// 1-click realistic skin finish presets (does not overwrite identity tone/melanin).
+struct RealisticSkinFinishPreset {
+    const char* id;
+    const char* label;
+    const char* tooltip;
+    float roughnessScale;
+    float oiliness;
+    float poreStrength;
+    float specScale;
+    float sssStrength;
+    float vellusSheen;
+    float strainWrinkleGain;
+    float microRoughnessBreakup;
+    float subsurfaceTranslucency;
+};
+inline constexpr std::array<RealisticSkinFinishPreset, 5> kRealisticSkinFinishes{{
+    {"natural_studio",    "Natural Studio",    "Balanced photographic studio skin finish",
+     1.06f, 0.14f, 0.45f, 0.74f, 1.10f, 0.45f, 0.75f, 0.45f, 1.00f},
+    {"cinematic_sss",     "Cinematic SSS",     "Richer dermal translucency and warm vellus peach-fuzz rim",
+     1.02f, 0.18f, 0.48f, 0.80f, 1.35f, 0.68f, 0.85f, 0.55f, 1.45f},
+    {"dewy_hydrated",     "Dewy Hydrated",     "Hydrated epidermal sebum sheen and refined grain",
+     0.90f, 0.38f, 0.34f, 0.96f, 1.18f, 0.35f, 0.60f, 0.62f, 1.15f},
+    {"matte_editorial",   "Matte Editorial",   "Velvety matte finish with visible grazing peach-fuzz",
+     1.22f, 0.05f, 0.52f, 0.56f, 0.98f, 0.62f, 0.70f, 0.42f, 0.88f},
+    {"expressive_mature", "Expressive Mature", "Deeper elasticity-driven creases and pronounced micro-relief",
+     1.14f, 0.12f, 0.76f, 0.66f, 1.04f, 0.55f, 1.35f, 0.78f, 0.95f},
+}};
+inline void applyRealisticSkinFinish(const RealisticSkinFinishPreset& p, SkinGradingParams& sg) {
+    sg.roughnessScale = p.roughnessScale;
+    sg.oiliness = p.oiliness;
+    sg.poreStrength = p.poreStrength;
+    sg.specScale = p.specScale;
+    sg.sssStrength = p.sssStrength;
+    sg.vellusSheen = p.vellusSheen;
+    sg.strainWrinkleGain = p.strainWrinkleGain;
+    sg.microRoughnessBreakup = p.microRoughnessBreakup;
+    sg.subsurfaceTranslucency = p.subsurfaceTranslucency;
+}
+
 inline constexpr std::array<HDEyeDef, 12> kHDEyePresets{{
     {"hd_eye_0",  "Natural Hazel",    "eyes/hd_eye_0.png",  {1.00f, 1.00f, 1.00f}, 0.82f, 1.22f,  0.05f, 1.00f, 0.96f},
     {"hd_eye_1",  "Warm Chestnut",    "eyes/hd_eye_1.png",  {0.94f, 0.74f, 0.50f}, 0.80f, 1.22f,  0.05f, 1.00f, 0.96f},

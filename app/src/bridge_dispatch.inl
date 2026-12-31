@@ -710,7 +710,7 @@
                              "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
-                             "skin.layer", "skin.look", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
+                             "skin.layer", "skin.look", "skin.finish", "hair.new", "hair.layout", "hair.ties", "garment.new_blank",
                              "render.lighting", "render.backdrop", "render.quality", "render.still_view", "face.look_at", "render.shadows", "render.skin_model", "render.colour", "render.light", "render.light_rig", "render.features", "render.debug_view", "timeline.save_clip", "history.undo", "history.redo"};
                         n.insert(n.end(), fb::detailOpNames().begin(), fb::detailOpNames().end());
                         return n;
@@ -2397,6 +2397,26 @@
                         }
                         *ctx.skin = next;
                         res["applied"] = applied;
+                    } else if (op == "skin.finish") {   // 1-click realistic skin finish presets
+                        if (!ctx.skin) { bad("UNAVAILABLE", "Skin grading unavailable"); return; }
+                        const std::string want = apply19::lc(v.value("name", std::string()));
+                        if (want.empty()) { bad("INVALID_ARGUMENTS", "skin.finish needs name"); return; }
+                        const fb::RealisticSkinFinishPreset* fp = nullptr;
+                        for (const auto& p : fb::kRealisticSkinFinishes) {
+                            if (want == apply19::lc(p.id) || want == apply19::lc(p.label)) { fp = &p; break; }
+                        }
+                        if (!fp) { bad("INVALID_ARGUMENTS", "unknown skin finish '" + want + "'"); return; }
+                        fb::applyRealisticSkinFinish(*fp, *ctx.skin);
+                        res["preset"] = fp->id;
+                        res["label"] = fp->label;
+                        res["values"] = {
+                            {"roughness", ctx.skin->roughnessScale}, {"oiliness", ctx.skin->oiliness},
+                            {"pores", ctx.skin->poreStrength}, {"specular", ctx.skin->specScale},
+                            {"scatter", ctx.skin->sssStrength}, {"vellus_sheen", ctx.skin->vellusSheen},
+                            {"strain_wrinkles", ctx.skin->strainWrinkleGain},
+                            {"micro_breakup", ctx.skin->microRoughnessBreakup},
+                            {"thin_translucency", ctx.skin->subsurfaceTranslucency}
+                        };
                     } else if (op == "skin.layer") {
                         if (!ctx.skinBuilder) { bad("UNAVAILABLE", "SkinGen builder unavailable"); return; }
                         auto& sb = *ctx.skinBuilder;

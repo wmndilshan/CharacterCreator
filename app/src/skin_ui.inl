@@ -325,6 +325,22 @@ static void drawSkinGenTab(CharacterCreatorContext& ctx, CharacterCreatorActions
             if (ctx.enablePoreNormal) ImGui::Checkbox("Micro-Pore Relief", ctx.enablePoreNormal);
             ImGui::SameLine(0.0f, 12.0f);
             if (ctx.enableSSS) ImGui::Checkbox("Subsurface", ctx.enableSSS);
+            ImGui::TextColored(kColTextMuted, "Realistic Skin Finish");
+            const float fw = std::max(54.0f, std::floor((ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f));
+            for (size_t fi = 0; fi < kRealisticSkinFinishes.size(); ++fi) {
+                const auto& fp = kRealisticSkinFinishes[fi];
+                if (fi % 3 != 0) ImGui::SameLine(0.0f, 4.0f);
+                const bool fSel = std::abs(sg.roughnessScale - fp.roughnessScale) < 0.01f &&
+                                  std::abs(sg.vellusSheen - fp.vellusSheen) < 0.01f &&
+                                  std::abs(sg.strainWrinkleGain - fp.strainWrinkleGain) < 0.01f &&
+                                  std::abs(sg.subsurfaceTranslucency - fp.subsurfaceTranslucency) < 0.01f;
+                if (studioTabBtn(fp.label, fSel, ImVec2(fw, 20.0f), ctx.fontSemibold)) {
+                    applyRealisticSkinFinish(fp, sg);
+                    anyCommit = true;
+                    setStudioToast(ui, (std::string("Skin finish: ") + fp.label).c_str());
+                }
+                ui20::tip(fp.label, nullptr, fp.tooltip);
+            }
         }
         if (ctx.generatedSkin) {
             trackSkin("Photo Marks",          &sg.photoMarks,         0.0f, 2.0f, 1.0f,  "%.2f");
@@ -348,6 +364,10 @@ static void drawSkinGenTab(CharacterCreatorContext& ctx, CharacterCreatorActions
         trackSkin("Ear Tone Harmonize",       &sg.earToneMatch,       0.0f, 1.0f, 0.38f, "%.2f");
         trackSkin("Ear Translucency",         &sg.earTranslucency,    0.0f, 2.0f, 1.05f, "%.2f");
         trackSkin("Ear Cavity AO",            &sg.earCavityAO,        0.2f, 1.8f, 1.24f, "%.2f");
+        trackSkin("Vellus Peach-Fuzz",        &sg.vellusSheen,        0.0f, 1.5f, 0.45f, "%.2f");
+        trackSkin("Elasticity Wrinkles",      &sg.strainWrinkleGain,  0.0f, 2.0f, 0.75f, "%.2f");
+        trackSkin("Micro-Roughness Breakup",  &sg.microRoughnessBreakup, 0.0f, 1.5f, 0.45f, "%.2f");
+        trackSkin("Thin-Tissue Translucency", &sg.subsurfaceTranslucency, 0.0f, 2.0f, 1.00f, "%.2f");
     }
 
     if (ctx.body && (searching || ImGui::CollapsingHeader("Full-Body Skin Continuity"))) {

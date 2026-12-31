@@ -7,6 +7,7 @@ in vec3 vNormal;
 in vec2 vTexCoord;
 in float vAO;
 in float vWrinkle;
+in float vStrain;
 in vec3 vRelC;
 in vec3 vHairUvw;
 in vec3 vLocalPos;
@@ -43,6 +44,7 @@ uniform float uMakeup;      // 1: the skin picture carries makeup, its alpha the
 uniform vec4 uSkinGradeA;   // x: melaninShift, y: hemoglobinWarmth, z: undertoneShift, w: contrast
 uniform vec4 uSkinGradeB;   // x: brightness, y: shadowLift, z: roughnessScale, w: oiliness
 uniform vec4 uSkinDetail;   // x: poreStrength, y: poreScale, z: specScale, w: freckleContrast
+uniform vec4 uSkinReal;     // x: vellusSheen, y: strainWrinkleGain, z: microRoughnessBreakup, w: subsurfaceTranslucency
 uniform vec4 uRegionCtrl;   // x: underEyeConcealer, y: blushStrength, z: noseRedness, w: teethGloss
 uniform vec3 uBlushColor;
 uniform vec4 uLipColor;     // rgb: tint, w: strength
@@ -202,10 +204,19 @@ void main() {
 #ifdef FAST_SKIN_ONLY
     if (uHasHeadNormal == 1) N = perturbByUvNormalMap(N, vRelC, vTexCoord, evalHeadDetailNormal(vTexCoord));
     float groove = 0.0;
-    if (uHasWrinkles == 1 && vWrinkle > 0.01) {
+    float fComp = clamp(1.0 - vStrain, 0.0, 0.35);
+#ifdef FAST_SKIN_LEAN
+    const float fStrainGain = 0.75;
+    const float fVellusGain = 0.45;
+#else
+    float fStrainGain = (uStudioHD != 0) ? clamp(uSkinReal.y, 0.0, 2.0) : 0.0;
+    float fVellusGain = (uStudioHD != 0) ? clamp(uSkinReal.x, 0.0, 1.5) : 0.0;
+#endif
+    float effWrinkle = max(vWrinkle, clamp(fComp * 4.2 * fStrainGain, 0.0, 1.15));
+    if (uHasWrinkles == 1 && effWrinkle > 0.01) {
         vec3 wr = texture(uWrinkleTex, vTexCoord).xyz;
-        N = perturbByUvNormalMap(N, vRelC, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * vWrinkle * 2.3, 1.0)));
-        groove = wr.z * min(vWrinkle, 1.0);
+        N = perturbByUvNormalMap(N, vRelC, vTexCoord, normalize(vec3((wr.xy * 2.0 - 1.004) * effWrinkle * 2.3, 1.0)));
+        groove = wr.z * min(effWrinkle, 1.0);
     }
 #endif
     vec3 V = normalize(vToCam);
@@ -258,7 +269,7 @@ void main() {
     float ao = ((uBakedAO == 1) ? mix(1.0, vAO, 0.85) : 1.0) * earCavAO;
     const float vestDirect = 1.0;
     const float outAlpha = 1.0;
-    const float poreSpecAO = 1.0;
+    float poreSpecAO = 1.0 - groove * 0.55;
 #else
     float neckMask = smoothstep(-0.115, -0.160, vRelC.y);
     float noseMask = clamp(smoothstep(-0.022, -0.005, vRelC.y) * (1.0 - smoothstep(0.015, 0.032, vRelC.y))
@@ -339,8 +350,9 @@ void main() {
                    : 1.0;
     float thinTransMask = earMask * (0.36 * (hdOn ? uEarCtrl.z : 1.0)) * sssMul;
     float ao = ((uBakedAO == 1) ? mix(1.0, vAO, 0.85) : 1.0) * earCavAO;
-    const float vestDirect = 1.0;
+    float vestDirect = 1.0;
     const float outAlpha = 1.0;
+    poreSpecAO *= 1.0 - groove * 0.55;
 #endif
 #else
     vec3 albedo = uBaseColor;
@@ -559,6 +571,14 @@ void main() {
     vec3 occ = (uMaterialId == 1 || uMaterialId == 12) ? ccSkinOcclusion(ao, albedo) : vec3(ao);
 #endif
     vec3 ambient = mix(vec3(0.18, 0.16, 0.16), vec3(0.32, 0.34, 0.38), hemi) * albedo * uAmbientStrength * (occ * hairSkinAO);
+#ifdef FAST_SKIN_ONLY
+    if (hdOn && fVellusGain > 1e-3) {
+        float vRm = omV * omV;
+        float vMask = (1.0 - lipMask) * mix(1.0, 0.25, earMask) * mix(1.0, 0.55, neckMask);
+        Lo += (uRimColor + uKeyColor * (0.45 * hairKeyShadow)) * (albedo * 0.7 + vec3(0.28, 0.25, 0.22))
+            * (vRm * vRm * vMask * fVellusGain * 0.16);
+    }
+#endif
     vec3 color = ccToneMapFast(ambient + Lo * (occ * hairSkinAO));
 
     vec3 s1 = sqrt(clamp(color, 0.0, 1.0));

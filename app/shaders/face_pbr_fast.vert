@@ -8,6 +8,7 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexCoord;
 layout(location = 4) in float aResearch;   // how much of the expression wrinkles shows here
 layout(location = 5) in float aAO;
+layout(location = 8) in float aStrain;     // real-time local areal strain (1.0 = rest)
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -23,6 +24,7 @@ out vec3 vNormal;
 out vec2 vTexCoord;
 out float vAO;
 out float vWrinkle;
+out float vStrain;
 out vec3 vRelC;
 out vec3 vHairUvw;
 out vec3 vLocalPos;
@@ -35,6 +37,7 @@ void main() {
     vTexCoord = aTexCoord;
     vAO = aAO;
     vWrinkle = aResearch;
+    vStrain = (aStrain > 0.01) ? aStrain : 1.0;
     vRelC = worldPos.xyz - uHeadCenter;
     vHairUvw = (worldPos.xyz - uHairVolMin) * uHairVolInvSpan;
     gl_Position = uProj * (uView * worldPos);
