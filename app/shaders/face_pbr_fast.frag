@@ -196,9 +196,9 @@ void main() {
 #endif
     vec3 N = normalize(vNormal);
 #ifdef FAST_SKIN_ONLY
-    if (!gl_FrontFacing) { FragColor = vec4(0.045, 0.018, 0.018, 1.0); return; }   // the inside of the head, seen past the teeth
+    if (!gl_FrontFacing) { FragColor = vec4(0.055, 0.018, 0.020, 1.0); return; }   // the inside of the head, seen past the teeth
 #else
-    if (!gl_FrontFacing && uMaterialId == 1) { FragColor = vec4(0.045, 0.018, 0.018, 1.0); return; }
+    if (!gl_FrontFacing && uMaterialId == 1) { FragColor = vec4(0.055, 0.018, 0.020, 1.0); return; }
 #endif
     if (!gl_FrontFacing) N = -N;
 #ifdef FAST_SKIN_ONLY
@@ -237,8 +237,8 @@ void main() {
     vec2 dLip = (vTexCoord - vec2(0.50, 0.402)) * vec2(11.7647, 16.1290);
     float lipMask = 1.0 - smoothstep(0.4624, 1.21, dot(dLip, dLip));
     float earMask = 0.0;
-    if (abs(vRelC.x) > 0.058 && vRelC.z < 0.022 && (vTexCoord.x < 0.27 || vTexCoord.x > 0.72)) {
-        earMask = earMaskUV(vTexCoord) * smoothstep(0.058, 0.066, abs(vRelC.x));
+    if (abs(vRelC.x) > 0.054 && vRelC.z < 0.022 && (vTexCoord.x < 0.27 || vTexCoord.x > 0.72)) {
+        earMask = earMaskUV(vTexCoord) * smoothstep(0.054, 0.068, abs(vRelC.x));
     }
 #ifdef FAST_SKIN_LEAN
     float neckMask = clamp((-0.115 - vRelC.y) * 22.22, 0.0, 1.0);
@@ -266,7 +266,8 @@ void main() {
                    ? (1.0 - earMask * 0.24 * clamp(0.45 - 0.55 * abs(dot(N, vec3(sign(vRelC.x), 0.0, 0.0))), 0.0, 1.0))
                    : 1.0;
     float thinTransMask = earMask * 0.44 * sssMul;
-    float ao = ((uBakedAO == 1) ? mix(1.0, vAO, 0.85) : 1.0) * earCavAO;
+    float bakedAO = mix(vAO, mix(0.32, 1.0, pow(clamp(vAO, 0.0, 1.0), 0.72)), earMask);
+    float ao = ((uBakedAO == 1) ? mix(1.0, bakedAO, 0.85) : 1.0) * earCavAO;
     const float vestDirect = 1.0;
     const float outAlpha = 1.0;
     float poreSpecAO = 1.0 - groove * 0.55;
@@ -310,11 +311,11 @@ void main() {
                         * smoothstep(0.109, 0.100, vRelC.z)
                         * smoothstep(0.035, 0.024, abs(vRelC.x));
         albedo = mix(albedo, mix(albedo * 0.45 + uLipColor.rgb * 0.55, uLipColor.rgb, 0.45), lipMask * clamp(uLipColor.w, 0.0, 1.0) * (1.0 - oralPouch));
-        albedo = mix(albedo, vec3(0.055, 0.020, 0.024), oralPouch * 0.94);
+        albedo = mix(albedo, vec3(0.075, 0.024, 0.028), oralPouch * 0.86);
         if (earMask > 0.02) {
             float earL = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-            vec3 normEar = mix(albedo, vec3(earL) * cheekChroma(), clamp(uEarCtrl.x * 2.0, 0.0, 1.0));
-            normEar *= vec3(1.0 + 0.20 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
+            vec3 normEar = mix(albedo, vec3(earL) * cheekChroma(), clamp(uEarCtrl.x * 2.0, 0.0, 1.0)) * vec3(1.03, 0.985, 0.97);
+            normEar *= vec3(1.0 + 0.18 * uEarCtrl.y, 1.0 - 0.04 * uEarCtrl.y, 1.0 - 0.07 * uEarCtrl.y);
             albedo = mix(albedo, normEar, earMask);
         }
         albedo = clamp(albedo, vec3(0.0), vec3(1.5));
@@ -331,25 +332,28 @@ void main() {
             N = normalize(T * tN.x + B * tN.y + N * tN.z);
         }
         if (lipMask > 0.05 && uLipSurface.y > 1e-3) {
-            float sulc = sin(vRelC.x * 1380.0 + sin(vRelC.y * 420.0) * 1.4) * (0.032 * uLipSurface.y) * lipMask;
+            float rx = vRelC.x * (1.0 + 4.0 * abs(vRelC.y + 0.045));
+            float sulc = (sin(rx * 2200.0) * 0.034 + sin(rx * 5200.0) * 0.014) * uLipSurface.y * lipMask;
             N = normalize(N + vec3(sulc, 0.0, 0.0));
         }
     }
 
-    float baseR = mix(mix(0.545, 0.485, tZone), 0.555, earMask);
+    float lipWetZ = lipMask * (1.0 - smoothstep(0.008, 0.024, abs(vTexCoord.y - 0.402)));
+    float baseR = mix(mix(0.545, 0.485, tZone), 0.515, earMask);
     baseR = mix(baseR, 0.580, neckMask) * (hdOn ? clamp(uSkinGradeB.z, 0.55, 1.6) : 1.0);
-    float lipR = hdOn ? clamp(uLipSurface.x, 0.18, 0.78) : 0.420;
+    float lipR = hdOn ? mix(clamp(uLipSurface.x * 0.94, 0.18, 0.78), mix(0.26, 0.14, uLipSurface.z), lipWetZ) : 0.360;
     float paintShine = clamp((paint - 0.25) * 1.333, 0.0, 1.0);
-    float roughness = mix(clamp(mix(baseR, lipR, lipMask * 0.90), 0.16, 0.88), 0.24, paintShine * 0.85);
-    float specScale = (hdOn ? uSkinDetail.z * 0.42 : 0.34) * mix(1.0, 1.08 + 0.32 * uLipSurface.z, lipMask) * (1.0 + 1.8 * paintShine);
-    float oilMix = hdOn ? clamp(0.05 + 0.18 * (0.30 + uSkinGradeB.w) * max(tZone, 0.25), 0.03, 0.34) : 0.0;
-    float maxFresnel = mix(0.20, 0.34, lipMask);
+    float roughness = mix(clamp(mix(baseR, lipR, lipMask * 0.90), 0.14, 0.88), 0.24, paintShine * 0.85);
+    float specScale = (hdOn ? uSkinDetail.z * 0.42 : 0.34) * mix(1.0, 1.12 + 0.40 * uLipSurface.z * (0.4 + 0.6 * lipWetZ), lipMask) * (1.0 + 1.8 * paintShine);
+    float oilMix = hdOn ? mix(clamp(0.05 + 0.18 * (0.30 + uSkinGradeB.w) * max(tZone, 0.25), 0.03, 0.34), clamp(0.32 + 0.42 * uLipSurface.z * lipWetZ, 0.25, 0.75), lipMask) : 0.0;
+    float maxFresnel = mix(0.20, mix(0.34, 0.48, lipWetZ), lipMask);
     float wrapSSS = mix(mix(0.32, 0.36, noseMask), 0.42, lipMask) * sssMul;
     float earCavAO = (hdOn && earMask > 0.02)
-                   ? (1.0 - earMask * 0.20 * clamp(uEarCtrl.w, 0.0, 1.8) * clamp(0.45 - 0.55 * abs(dot(N, vec3(sign(vRelC.x), 0.0, 0.0))), 0.0, 1.0))
+                   ? (1.0 - earMask * 0.16 * clamp(uEarCtrl.w, 0.0, 1.8) * clamp(0.45 - 0.55 * abs(dot(N, vec3(sign(vRelC.x), 0.0, 0.0))), 0.0, 1.0))
                    : 1.0;
-    float thinTransMask = earMask * (0.36 * (hdOn ? uEarCtrl.z : 1.0)) * sssMul;
-    float ao = ((uBakedAO == 1) ? mix(1.0, vAO, 0.85) : 1.0) * earCavAO;
+    float bakedAO = mix(vAO, mix(0.32, 1.0, pow(clamp(vAO, 0.0, 1.0), 0.72)), earMask);
+    float ao = ((uBakedAO == 1) ? mix(1.0, bakedAO, 0.85) : 1.0) * earCavAO;
+    float thinTransMask = earMask * (0.36 * (hdOn ? uEarCtrl.z : 1.0)) * sssMul * mix(0.45, 1.0, ao);
     float vestDirect = 1.0;
     const float outAlpha = 1.0;
     poreSpecAO *= 1.0 - groove * 0.55;
@@ -456,46 +460,59 @@ void main() {
     } else if (uMaterialId == 3) {
         // High-speed physical teeth enamel in q0 + High Tiers!
         float sFrac = clamp(vTexCoord.y, 0.0, 1.0);
-        vec3 colCerv = vec3(1.08, 1.10, 1.18);
-        vec3 colBody = vec3(1.18, 1.27, 1.50);
-        vec3 colInc = vec3(1.10, 1.22, 1.50);
-        vec3 enamelGrad = (sFrac < 0.72) ? mix(colCerv, colBody, sFrac / 0.72) : mix(colBody, colInc, (sFrac - 0.72) / 0.28);
+        vec3 colCerv = vec3(1.04, 0.98, 0.92);
+        vec3 colBody = vec3(1.14, 1.18, 1.32);
+        vec3 colInc = vec3(0.90, 0.96, 1.14);
+        vec3 enamelGrad = (sFrac < 0.28) ? mix(colCerv, colBody, sFrac / 0.28)
+                        : (sFrac < 0.78) ? mix(colBody, colBody * vec3(1.0, 1.01, 1.03), (sFrac - 0.28) / 0.50)
+                                         : mix(colBody * vec3(1.0, 1.01, 1.03), colInc, (sFrac - 0.78) / 0.22);
         albedo *= enamelGrad * clamp(uLipSurface.w, 0.5, 1.6) * uTeethTint * mix(vec3(1.0), uPlaque.rgb, uPlaque.w * (1.0 - smoothstep(0.10, 0.30 + 0.45 * uPlaque.w, sFrac)));
-        float cornerAO = mix(0.70, 1.0, smoothstep(0.028, 0.011, abs(vRelC.x)));
-        albedo *= 1.25;
-        float upperLipShadow = mix(0.85, 1.0, smoothstep(-0.042, -0.052, vRelC.y));
-        ao *= cornerAO * upperLipShadow * mix(0.78, 1.0, smoothstep(0.0, 0.26, sFrac));
-        roughness = 0.155;
-        specScale = 1.20 * clamp(uRegionCtrl.w, 0.2, 2.0);
-        wrapSSS = 0.24 * sssMul;
+        float cornerAO = mix(0.62, 1.0, smoothstep(0.028, 0.011, abs(vRelC.x)));
+        float archDepth = smoothstep(0.012, 0.045, vLocalPos.z);
+        albedo *= 1.18;
+        float upperLipShadow = mix(0.84, 1.0, smoothstep(-0.042, -0.052, vRelC.y));
+        ao *= cornerAO * upperLipShadow * mix(0.68, 1.0, smoothstep(0.0, 0.28, sFrac)) * mix(0.32, 1.0, archDepth);
+        roughness = 0.14;
+        oilMix = 0.48;
+        specScale = 1.24 * clamp(uRegionCtrl.w, 0.2, 2.0);
+        wrapSSS = 0.26 * sssMul;
         maxFresnel = 0.85;
-        float perikym = sin(vRelC.x * 1650.0) * 0.016 + sin(vRelC.y * 2200.0) * 0.010;
+        float perikym = sin(vLocalPos.y * 3400.0) * 0.014 + sin(vTexCoord.x * 115.0) * 0.016;
         N = normalize(N + vec3(perikym, 0.0, 0.0));
     } else if (uMaterialId == 4) {
         // Gingiva
-        albedo *= uGumTint * vec3(0.98, 0.82, 0.84) * vec3(1.0 + 0.18 * (uGumPinkness - 1.0), 1.0 - 0.12 * (uGumPinkness - 1.0), 1.0);
+        float st = sin(vLocalPos.x * 1900.0) * cos(vLocalPos.y * 1900.0);
+        float margin = smoothstep(0.45, 1.0, clamp(vTexCoord.y, 0.0, 1.0));
+        albedo *= uGumTint * mix(vec3(1.02, 0.86, 0.88), vec3(0.94, 0.72, 0.74), margin) * (0.96 + 0.04 * st)
+                * vec3(1.0 + 0.18 * (uGumPinkness - 1.0), 1.0 - 0.12 * (uGumPinkness - 1.0), 1.0);
         float cornerAO = mix(0.42, 1.0, smoothstep(0.028, 0.012, abs(vRelC.x)));
         ao *= cornerAO * 0.82;
         roughness = 0.18;
-        specScale = 1.10;
-        wrapSSS = 0.48 * sssMul;
-        maxFresnel = 0.75;
+        oilMix = 0.52;
+        specScale = 1.15;
+        wrapSSS = 0.54 * sssMul;
+        maxFresnel = 0.85;
     } else if (uMaterialId == 5) {
-        // Tongue
-        float sulcusAO = mix(0.80, 1.0, smoothstep(0.0, 0.007, abs(vRelC.x)));
-        ao *= sulcusAO * 0.75;
-        roughness = 0.28;
-        specScale = 0.90;
-        wrapSSS = 0.36 * sssMul;
-        maxFresnel = 0.65;
+        // Tongue: 3D papillary variation & moist sheen
+        float sulcusAO = mix(0.76, 1.0, smoothstep(0.0, 0.007, abs(vLocalPos.x)));
+        float centerMask = 1.0 - smoothstep(0.002, 0.011, abs(vLocalPos.x));
+        float pap = sin(vLocalPos.x * 1200.0) * cos(vLocalPos.z * 1150.0);
+        albedo *= mix(vec3(1.06, 0.78, 0.80), vec3(1.04, 0.90, 0.88), centerMask * 0.6) * (0.93 + 0.07 * pap);
+        ao *= sulcusAO * 0.78;
+        roughness = 0.42;
+        oilMix = 0.38;
+        specScale = 0.95;
+        wrapSSS = 0.40 * sssMul;
+        maxFresnel = 0.80;
+        N = normalize(N + vec3(pap * 0.05, 0.0, pap * 0.04));
     } else if (uMaterialId == 6) {
-        // Oral cavity & cheeks: deep dark shadowed mucosa hides inner wall UV stretching
-        albedo = vec3(0.065, 0.024, 0.028);
-        ao *= mix(0.18, 0.55, smoothstep(0.035, 0.010, abs(vRelC.x))) * 0.45;
-        roughness = 0.52;
-        specScale = 0.25;
-        wrapSSS = 0.14 * sssMul;
-        maxFresnel = 0.22;
+        // Oral cavity & cheeks: warm moist dark mucosa
+        albedo = vec3(0.11, 0.036, 0.042);
+        ao *= mix(0.28, 0.72, smoothstep(0.035, 0.010, abs(vRelC.x))) * 0.55;
+        roughness = 0.38;
+        specScale = 0.35;
+        wrapSSS = 0.18 * sssMul;
+        maxFresnel = 0.45;
     }
     float vestDirect = (uMaterialId == 2) ? ((vTexCoord.y > 0.5) ? mix(0.84, 0.03, smoothstep(0.04, 0.58, vTexCoord.x)) : 0.36) : 1.0;
     float outAlpha = 1.0;
