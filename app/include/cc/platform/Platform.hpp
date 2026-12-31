@@ -6,6 +6,7 @@
 /// Paths are std::filesystem::path throughout. On Windows they are wide (UTF-16) internally, so a head or photo under
 /// a non-ASCII folder name loads correctly; convert to UTF-8 std::string only for JSON, logs and ImGui text
 /// (see toUtf8()).
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -98,8 +99,10 @@ struct ProcessSpec {
 
 /// Run to completion and return the exit code, or -1 if the program could not be started (err says why).
 /// On Windows the child is placed in a job object that is killed with the editor, so a pipeline step can never
-/// outlive the process that started it.
-int runProcess(const ProcessSpec& spec, std::string* err = nullptr);
+/// outlive the process that started it. When *cancel becomes true the child and everything it started are killed and
+/// kCancelled is returned.
+inline constexpr int kCancelled = -2;
+int runProcess(const ProcessSpec& spec, std::string* err = nullptr, const std::atomic<bool>* cancel = nullptr);
 
 /// Start without waiting; the child survives the editor (used for the AI agent daemon). Returns the child pid, or 0.
 int spawnDetached(const ProcessSpec& spec, std::string* err = nullptr);

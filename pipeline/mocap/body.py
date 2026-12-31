@@ -28,7 +28,7 @@ class Body:
         d = Path(smpl_dir or asset("body/smpl"))
         r = lambda n, t, *s: np.fromfile(d / n, t).reshape(*s)  # noqa: E731
         self.v_template = r("v_template_f32.bin", "<f4", 6890, 3).astype(np.float64)
-        self.shapedirs = r("shapedirs_10_f32.bin", "<f4", 6890, 3, 10).astype(np.float64)
+        self.shapedirs = r("shapedirs_10_f32.bin", "<f4", 10, 6890, 3).transpose(1, 2, 0).astype(np.float64)  # stored [10, V, 3] like the C++ loader
         self.J_reg = r("joint_regressor_f32.bin", "<f4", 24, 6890).astype(np.float64)
         self.weights = r("lbs_weights_f32.bin", "<f4", 6890, 24).astype(np.float64)
         self.faces = r("faces_u16.bin", "<u2", -1, 3).astype(np.int64)
@@ -69,6 +69,15 @@ class Body:
         A = np.einsum("vj,njab->nvab", self.weights, G)
         t = np.einsum("vj,nja->nva", self.weights, T)
         return np.einsum("nvab,vb->nva", A, self.v_rest) + t
+
+    def centre_of_mass(self, R: np.ndarray, root: np.ndarray | None = None, step: int = 7) -> np.ndarray:
+        """[N, 3] mean of every step-th posed vertex (SMPL vertices are close to evenly spread over the body's volume
+        surface, so this tracks the mass centre within a few cm; a subset keeps long takes cheap)"""
+        G, P = self.fk(R, root)
+        T = P - np.einsum("njab,jb->nja", G, self.J)
+        w = self.weights[::step]
+        A = np.einsum("vj,njab->nvab", w, G)
+        return (np.einsum("nvab,vb->nva", A, self.v_rest[::step]) + np.einsum("vj,nja->nva", w, T)).mean(1)
 
 
 @lru_cache(maxsize=1)

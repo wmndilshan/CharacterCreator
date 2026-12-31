@@ -108,7 +108,7 @@ struct Launched {
     bool ok = false;
 };
 
-Launched launch(const ProcessSpec& spec, bool detached, std::string* err) {
+Launched launch(const ProcessSpec& spec, bool detached, std::string* err, HANDLE runJob = nullptr) {
     Launched r;
     fs::path program = spec.program;
     if (!program.is_absolute() && !program.has_parent_path()) {
@@ -159,6 +159,7 @@ Launched launch(const ProcessSpec& spec, bool detached, std::string* err) {
     }
     if (!detached) {
         if (HANDLE job = childJob()) AssignProcessToJobObject(job, r.pi.hProcess);
+        if (runJob) AssignProcessToJobObject(runJob, r.pi.hProcess);   // nested (Windows 8+): this run alone can be killed
         ResumeThread(r.pi.hThread);
     }
     r.ok = true;
@@ -299,15 +300,28 @@ double threadCpuMs() {
 
 void lowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 
-int runProcess(const ProcessSpec& spec, std::string* err) {
-    Launched l = launch(spec, false, err);
-    if (!l.ok) return -1;
-    WaitForSingleObject(l.pi.hProcess, INFINITE);
+int runProcess(const ProcessSpec& spec, std::string* err, const std::atomic<bool>* cancel) {
+    HANDLE runJob = cancel ? CreateJobObjectW(nullptr, nullptr) : nullptr;
+    Launched l = launch(spec, false, err, runJob);
+    if (!l.ok) {
+        if (runJob) CloseHandle(runJob);
+        return -1;
+    }
+    bool cancelled = false;
+    while (WaitForSingleObject(l.pi.hProcess, cancel ? 100 : INFINITE) == WAIT_TIMEOUT)
+        if (cancel && cancel->load()) {
+            // the venv's python.exe is a launcher that starts the real interpreter: kill the whole run
+            if (!runJob || !TerminateJobObject(runJob, 1)) TerminateProcess(l.pi.hProcess, 1);
+            WaitForSingleObject(l.pi.hProcess, 5000);
+            cancelled = true;
+            break;
+        }
     DWORD code = DWORD(-1);
     GetExitCodeProcess(l.pi.hProcess, &code);
     CloseHandle(l.pi.hThread);
     CloseHandle(l.pi.hProcess);
-    return int(code);
+    if (runJob) CloseHandle(runJob);
+    return cancelled ? kCancelled : int(code);
 }
 
 int spawnDetached(const ProcessSpec& spec, std::string* err) {

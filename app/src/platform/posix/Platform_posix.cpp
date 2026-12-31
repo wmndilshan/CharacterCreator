@@ -163,10 +163,24 @@ double threadCpuMs() {
 
 void lowerCurrentThreadPriority() { ::setpriority(PRIO_PROCESS, pid_t(::syscall(SYS_gettid)), 10); }
 
-int runProcess(const ProcessSpec& spec, std::string* err) {
+int runProcess(const ProcessSpec& spec, std::string* err, const std::atomic<bool>* cancel) {
     const pid_t pid = launch(spec, false, err);
     if (pid < 0) return -1;
     int status = 0;
+    if (cancel) {
+        for (;;) {
+            const pid_t r = ::waitpid(pid, &status, WNOHANG);
+            if (r == pid) break;
+            if (r < 0 && errno != EINTR) return -1;
+            if (cancel->load()) {
+                ::kill(pid, SIGKILL);
+                while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                return kCancelled;
+            }
+            ::usleep(100000);
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
     while (::waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }

@@ -46,11 +46,19 @@ struct VideoTake {
     bool hasLandmarks = false;            // landmarks.npz: the take can be solved again without tracking
     // quality measures of the solve (-1: unknown, an older take)
     float reprojPx = -1.0f, skateCmS = -1.0f, cameraTiltDeg = 0.0f, solveS = 0.0f, trackS = 0.0f;
+    std::string gravityFrom, tracker;     // where "up" came from (solver estimate or the user's upright edit), tracking model
     float smooth = 1.0f, lock = 1.0f;     // solver settings it was solved with (scales of the defaults)
     float srcHeightM = 0.0f;              // height of the body it was solved on; travel is rescaled to the character's height
     // corrections applied when the motion loads (take.json "correct"); no re-solve needed
     float tiltDeg = 0.0f, rollDeg = 0.0f, travel = 1.0f;
     bool inPlace = false;
+    float srcLegFrac = 0.0f;              // leg / (leg + spine) of the solved body; travel follows the character's legs (0: by height)
+    // time-range corrections applied by the next re-solve (take.json "edits", pipeline/mocap/edits.py); delete one and
+    // solve again to undo it. type: ignore (part: head, left_arm, ..., legs, body), plant / free (part: left, right), hold
+    struct Edit { std::string type, part; float start = 0.0f, end = 0.0f; };
+    std::vector<Edit> edits;
+    std::vector<float> frameFitPx;        // per frame: median px between the solve and the video (-1: not seen)
+    std::vector<glm::vec2> contacts[2];   // left, right foot on the ground: [start, end] s
 };
 bool readVideoTake(const std::string& takeJson, VideoTake& out, std::string& err);
 std::vector<VideoTake> listVideoTakes(const std::string& takesDir);              // newest first
@@ -73,6 +81,7 @@ struct VideoJob {
 bool startVideoTrackJob(const std::string& video, const std::string& name, float start, float end, bool addAtPlayhead, std::string& err);
 bool startVideoResolveJob(const VideoTake& take, float smooth, float lock, std::string& err);
 const VideoJob& pollVideoJob();           // refreshes progress; never blocks
+bool cancelVideoJob();                    // kills a running job (it then finishes with stage "cancelled"); false if none
 // once per finished job: loads its take into the body and retires timeline clips baked from the old version. Returns true
 // (and the take) only the first time it is called for a successful job.
 bool finishVideoJob(BodySystem& body, Timeline* tl, VideoTake& out, std::string& err);

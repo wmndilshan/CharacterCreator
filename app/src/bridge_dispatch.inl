@@ -706,7 +706,7 @@
                              "body.motion_graph.add_edge", "body.motion_graph.update_edge", "body.motion_graph.remove_edge",
                              "body.motion_graph.set_param", "body.motion_graph.set_layer", "body.motion_graph.adjust",
                              "body.motion_graph.auto_connect", "body.motion_graph.build_sequence",
-                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video", "body.motion.track_video", "body.motion.track_status", "body.motion.resolve_take", "body.motion.correct_take",
+                             "body.motion_graph.save", "body.motion_graph.load", "body.motion_graph.import_video", "body.motion.track_video", "body.motion.track_status", "body.motion.cancel_job", "body.motion.resolve_take", "body.motion.correct_take",
                              "body.ik", "body.grab", "body.untangle", "body.enable", "accessory.wear", "accessory.fit", "footwear.set", "footwear.state", "wearable.add", "wearable.remove", "wearable.clear", "wearable.state", "body.region", "cloth.dynamics",
                              "body.cloth.config", "body.cloth.action", "body.cloth.stats",
                              "part.create_scratch", "part.save_asset", "part.list_assets", "part.fit_asset",
@@ -1746,6 +1746,8 @@
                                     res["camera_tilt_deg"] = take.cameraTiltDeg;
                                 }
                             }
+                        } else if (op == "body.motion.cancel_job") {
+                            res["cancelled"] = fb::cancelVideoJob();
                         } else if (op == "body.motion.resolve_take" || op == "body.motion.correct_take") {
                             const std::string nm = v.value("name", std::string());
                             fb::VideoTake take;
@@ -1762,8 +1764,22 @@
                                 take.rollDeg = std::clamp(float(num("roll_deg", take.rollDeg)), -30.0f, 30.0f);
                                 take.travel = std::clamp(float(num("travel", take.travel)), 0.0f, 3.0f);
                                 if (v.contains("in_place") && v["in_place"].is_boolean()) take.inPlace = v["in_place"].get<bool>();
+                                if (v.contains("edits")) {   // replaces the take's edits; applied by the next resolve_take
+                                    static const std::set<std::string> kRegion = {"head", "left_arm", "right_arm", "arms", "left_leg", "right_leg", "legs", "body"};
+                                    if (!v["edits"].is_array()) { bad("INVALID_PARAMS", "edits is a list"); return; }
+                                    take.edits.clear();
+                                    for (const auto& e : v["edits"]) {
+                                        const std::string ty = e.is_object() ? e.value("type", std::string()) : std::string();
+                                        const std::string part = ty == "ignore" ? e.value("region", std::string()) : (ty == "plant" || ty == "free") ? e.value("side", std::string()) : std::string();
+                                        const bool okPart = ty == "hold" || ty == "upright" || (ty == "ignore" && kRegion.count(part)) || ((ty == "plant" || ty == "free") && (part == "left" || part == "right"));
+                                        const float a = e.is_object() ? e.value("start", -1.0f) : -1.0f, z = e.is_object() ? e.value("end", -1.0f) : -1.0f;
+                                        if (!okPart || !(a >= 0.0f) || !(z >= a)) { bad("INVALID_PARAMS", "edit: {type: ignore (region head|left_arm|right_arm|arms|left_leg|right_leg|legs|body) | plant|free (side left|right) | hold | upright, start, end (s, end >= start)}"); return; }
+                                        take.edits.push_back({ty, part, a, z});
+                                    }
+                                }
                                 if (!fb::saveVideoTakeCorrection(take, lerr) || !fb::loadVideoTake(b, take, lerr)) { bad("FAILED", lerr); return; }
                                 res["strips_updated"] = ctx.timeline ? fb::rebakeVideoTake(*ctx.timeline, b, take.name) : 0;
+                                res["edits"] = take.edits.size();
                                 b.markPoseDirty();
                             }
                             res["motion"] = fb::videoTakeMotion(take.name);

@@ -130,6 +130,39 @@ def main():
         settings = json.load(open(tj)).get("settings", {})
         check("the re-solve used the new settings", settings.get("smooth") == 0.5 and settings.get("lock") == 0.0, settings)
 
+        # cancel: a running re-solve stops, the take stays as it was
+        before_json = open(tj, encoding="utf-8").read()
+        b.call("cmd.apply", op="body.motion.resolve_take", args={"name": "test_walk_b"})
+        time.sleep(1.0)
+        cc = b.call("cmd.apply", op="body.motion.cancel_job", args={})
+        st = wait_job(b, 30)
+        check("Cancel stops a running solve and keeps the take", cc.get("cancelled") and st.get("stage") == "cancelled" and not st.get("ok")
+              and open(tj, encoding="utf-8").read() == before_json, {"cancel": cc, "status": st})
+
+        # edits: time-range corrections the next solve applies; a malformed one is refused
+        try:
+            b.call("cmd.apply", op="body.motion.correct_take", args={"name": "test_walk_b", "edits": [{"type": "plant", "side": "middle", "start": 0, "end": 1}]})
+            check("a malformed edit is refused", False)
+        except BridgeError as e:
+            check("a malformed edit is refused", "INVALID_PARAMS" in str(e), str(e))
+        edits = [{"type": "plant", "side": "left", "start": 0.2, "end": 0.6}, {"type": "hold", "start": 0.6, "end": 0.9},
+                 {"type": "ignore", "region": "arms", "start": 0.0, "end": 0.5}, {"type": "upright", "start": 0.0, "end": 0.3}]
+        c = b.call("cmd.apply", op="body.motion.correct_take", args={"name": "test_walk_b", "in_place": False, "edits": edits})
+        b.call("cmd.apply", op="body.motion.resolve_take", args={"name": "test_walk_b", "foot_lock": 1.0})
+        st = wait_job(b)
+        tk = json.load(open(tj, encoding="utf-8"))
+        left = tk.get("contacts", {}).get("left", [])
+        check("edits are saved with the take and solved", c.get("edits") == 4 and st.get("ok") and len(tk.get("edits", [])) == 4, {"r": c, "edits": tk.get("edits")})
+        check("an upright range sets the take's up", tk.get("quality", {}).get("gravity_from") == "marked upright", tk.get("quality", {}).get("gravity_from"))
+        check("a planted range becomes a foot contact", any(a <= 0.25 and z >= 0.55 for a, z in left), left)
+        import numpy as np
+        root = np.fromfile(os.path.join(os.path.dirname(tj), tk["root_bin"]), "<f4").reshape(-1, 3)
+        a, z = round(0.6 * tk["fps"]), round(0.9 * tk["fps"])
+        check("a hold range has no travel", float(np.ptp(root[a:z + 1][:, [0, 2]], 0).max()) < 1e-4, root[a:z + 1].tolist())
+        check("the take records its per-frame fit", os.path.isfile(os.path.join(os.path.dirname(tj), tk.get("frame_fit", "-"))), tk.get("frame_fit"))
+        c = b.call("cmd.apply", op="body.motion.correct_take", args={"name": "test_walk_b", "edits": []})
+        check("edits can be removed (undo by solving again)", c.get("edits") == 0 and json.load(open(tj, encoding="utf-8")).get("edits") == [], c)
+
         # Delete Take (the re-solved take is the one shown under CORRECT)
         b.call("studio.wait_for_idle", timeout_ms=30000)
         ctl = None

@@ -1,9 +1,9 @@
 """Real-video comparisons (no ground truth): RGB MoCap's sample screen recordings, cropped to the source video they show.
-Each case is tracked once (landmarks.npz), then solved by the previous retarget ("old") and the current solver ("new");
-plausibility measures go to results.json and a side-by-side video to compare.mp4:
-  source with the new character drawn over it through the solved camera | old (front, side) | new (front, side)
+Each case is tracked once per model (landmarks.npz, landmarks_heavy.npz), then solved as each phase shipped (PHASES);
+plausibility measures go to results_p4.json and a side-by-side video to compare_p4.mp4:
+  source | Phase 4 drawn over it through the solved camera | Phase 3 (front, side) | Phase 4 (front, side)
 
-    python -m mocap.realtest make     track every case (needs the samples at D:/toyxyz_RGBMocap, never committed)
+    python -m mocap.realtest make [--model heavy]   track every case (needs the samples at D:/toyxyz_RGBMocap, never committed)
     python -m mocap.realtest eval [--videos]
 """
 from __future__ import annotations
@@ -32,10 +32,16 @@ CASES = {   # file, crop (x0, y0, x1, y1), first frame, frames (0 = to the end)
     "sprint": ("treadmill-sprint-locomotion.mp4", (0, 0, 790, 1412), 0, 0),
     "dance_turns": ("motion-capture.mp4", (220, 62, 636, 795), 0, 600),
     "dance_pair": ("character-retargeting.mp4", (202, 55, 620, 798), 0, 450),
+    # Phase 4: seven dancers and a moving camera; the tracker follows one body (crowding, others crossing in front)
+    "group_dance": ("prompthmr-fastcam.mp4", (0, 0, 1420, 826), 0, 450),
 }
 
 
-def make(names) -> None:
+# (label, bench solver, landmarks file): each phase as it shipped, Phase 4 with the heavy tracking model it uses
+PHASES = [("Phase 2", "p2", "landmarks.npz"), ("Phase 3", "p3", "landmarks.npz"), ("Phase 4", "new", "landmarks.npz")]
+
+
+def make(names, model: str = "full") -> None:
     for name in names:
         file, crop, start, count = CASES[name]
         d = REAL / name
@@ -49,8 +55,9 @@ def make(names) -> None:
             vo.write(f)
         vo.close()
         t = time.time()
-        tr = track.track_frames(frames, fps)
-        track.save(d / "landmarks.npz", tr)
+        from .bench import MODELS
+        tr = track.track_frames(frames, fps, MODELS[model])
+        track.save(d / ("landmarks.npz" if model == "full" else f"landmarks_{model}.npz"), tr)
         print(name, len(frames), "frames", f"{fps:.0f} fps", f"tracked {tr['present'].mean():.2f}", f"{time.time() - t:.0f}s", flush=True)
 
 
@@ -81,45 +88,41 @@ def evaluate(names, videos: bool) -> None:
     rows = []
     for name in names:
         d = REAL / name
-        tr = track.load(d / "landmarks.npz")
-        fps = float(tr["fps"])
         out = {}
-        for sol in ("old", "new"):
+        for lab, sol, lmf in PHASES:
+            if not (d / lmf).is_file():
+                continue
+            tr = track.load(d / lmf)
+            fps = float(tr["fps"])
             t = time.time()
-            if sol == "new":
-                from .solve import solve_take
-                res = solve_take(tr)
-                R, root = res["R"], res["root"]
-            else:
-                R, root = solve("old", tr)
+            R, root, _, res = solve(sol, tr, full=True) if sol != "old" else (*solve(sol, tr), None)
             m = metrics.plausibility(R, root, fps)
-            m.update(case=name, solver=sol, solve_s=round(time.time() - t, 1), frames=len(R))
-            if sol == "new":
-                m.update(reproj_px_median=round(float(np.median(list(res["reproj_px"].values()))), 1),
-                         camera_tilt_deg=round(res["camera_tilt_deg"], 1), gravity_from=res["gravity_from"],
-                         contact_frames=round(float(res["contacts"].any(1).mean()), 2))
-            out[sol] = (R, root, res if sol == "new" else None)
+            m.update(case=name, solver=lab, solve_s=round(time.time() - t, 1), frames=len(R), tracked=round(float(tr["present"].mean()), 3),
+                     reproj_px_median=round(float(np.median(list(res["reproj_px"].values()))), 1),
+                     camera_tilt_deg=round(res["camera_tilt_deg"], 1), gravity_from=res["gravity_from"],
+                     contact_frames=round(float(res["contacts"].any(1).mean()), 2))
+            out[lab] = (R, root, res)
             rows.append(m)
             print(json.dumps(m), flush=True)
-        if videos:
+        if videos and "Phase 4" in out and "Phase 3" in out:
             cap = cv2.VideoCapture(str(d / "source.mp4"))
-            vo = VideoOut(d / "compare.mp4", fps)
+            vo = VideoOut(d / "compare_p4.mp4", fps)
             W, H = 300, 420
-            Rn, rootn, res = out["new"]
-            Ro, rooto, _ = out["old"]
-            for f in range(len(Rn)):
+            R4, root4, res4 = out["Phase 4"]
+            R3, root3, _ = out["Phase 3"]
+            for f in range(min(len(R4), len(R3))):
                 ok, src = cap.read()
                 if not ok:
                     break
                 s = H / src.shape[0]
-                ov = overlay(src, res, f, body)
-                row = [label(cv2.resize(src, (int(src.shape[1] * s), H)), name), label(cv2.resize(ov, (int(src.shape[1] * s), H)), "new, over the video")]
-                o1, o2 = views(Ro, rooto, f, body, W, H, (175, 175, 175))
-                n1, n2 = views(Rn, rootn, f, body, W, H, (150, 170, 205))
-                row += [label(o1, "previous: front"), label(o2, "previous: side"), label(n1, "new: front"), label(n2, "new: side")]
+                ov = overlay(src, res4, f, body)
+                row = [label(cv2.resize(src, (int(src.shape[1] * s), H)), name), label(cv2.resize(ov, (int(src.shape[1] * s), H)), "Phase 4, over the video")]
+                o1, o2 = views(R3, root3, f, body, W, H, (175, 175, 175))
+                n1, n2 = views(R4, root4, f, body, W, H, (150, 170, 205))
+                row += [label(o1, "Phase 3: front"), label(o2, "Phase 3: side"), label(n1, "Phase 4: front"), label(n2, "Phase 4: side")]
                 vo.write(cv2.hconcat(row))
             vo.close()
-    (REAL / "results.json").write_text(json.dumps(rows, indent=1))
+    (REAL / "results_p4.json").write_text(json.dumps(rows, indent=1))
 
 
 def main() -> int:
@@ -127,10 +130,11 @@ def main() -> int:
     ap.add_argument("cmd", choices=["make", "eval"])
     ap.add_argument("--cases", default=",".join(CASES))
     ap.add_argument("--videos", action="store_true")
+    ap.add_argument("--model", default="full", choices=["full", "heavy"])
     a = ap.parse_args()
     names = [c for c in a.cases.split(",") if c]
     if a.cmd == "make":
-        make(names)
+        make(names, a.model)
     else:
         evaluate(names, a.videos)
     return 0

@@ -7,7 +7,10 @@ against_truth: a reconstruction against known motion, both on the same (mean) SM
   lean_deg     |trunk angle from vertical, recon - truth|
   limb_deg     bone direction error of upper arms, forearms, thighs and shins in the pelvis frame
   path_err_m   root travel error (x, z), after the same yaw and the start position
-  jitter_ratio mean joint acceleration, recon / truth (1 = as smooth as the truth)
+  jitter_ratio mean joint acceleration, recon / truth (1 = as smooth as the truth), with root as the pelvis position
+               (Phase 2/3 definition; the solver's root height is air under the feet, so its vertical part differs)
+  jitter_shown the same with both bodies placed as the editor shows them: lowest foot point on the floor plus the air
+  detail_ratio joint acceleration relative to the pelvis, recon / truth (< 1: the performance is smoothed away)
   skate_cm_s   horizontal speed of feet that are planted in the truth
 plausibility (no truth needed): skate, ground penetration, jitter, joint-limit violations, lean statistics.
 """
@@ -71,10 +74,29 @@ def accel(P: np.ndarray, fps: float) -> float:
     return float(np.linalg.norm(a, axis=-1).mean())
 
 
-def against_truth(R_gt, root_gt, R, root, fps: float) -> dict:
-    b = mean_body()
+def placed(body, R, root, truth: bool) -> np.ndarray:
+    """joint positions as the editor shows a take: pelvis at the travel (x, z), the lowest foot point on the floor plus
+    the air (the solver's root y). truth: root y is the pelvis height, so the air is measured from its own floor"""
+    _, P = body.fk(R)
+    P = P + np.stack([root[:, 0], np.zeros(len(root)), root[:, 2]], 1)[:, None]
+    low = P[:, FEET, 1].min(1)
+    if truth:
+        _, Pt = body.fk(R, root)
+        lt = Pt[:, FEET, 1].min(1)
+        air = lt - lt.min()
+    else:
+        air = root[:, 1]
+    P[..., 1] += (air - low)[:, None]
+    return P
+
+
+def against_truth(R_gt, root_gt, R, root, fps: float, body_gt=None, body=None) -> dict:
+    """body_gt: the performer's body (default mean); body: the body the reconstruction was solved on (default mean).
+    Joint positions are compared, so a solver that gets the performer's proportions right is rewarded."""
+    bg = body_gt or mean_body()
+    b = body or mean_body()
     n = min(len(R_gt), len(R))
-    _, Pg = b.fk(R_gt[:n], root_gt[:n])
+    _, Pg = bg.fk(R_gt[:n], root_gt[:n])
     _, Pr = b.fk(R[:n], root[:n])
     rel_g = Pg - Pg[:, :1]
     rel_r = Pr - Pr[:, :1]
@@ -83,7 +105,7 @@ def against_truth(R_gt, root_gt, R, root, fps: float) -> dict:
     mpjpe = np.linalg.norm(rel_r - rel_g, axis=-1).mean() * 1000
     pa = np.linalg.norm(_procrustes(rel_g, rel_r) - rel_g, axis=-1).mean() * 1000
     # limbs in the pelvis frame of each
-    Gg, _ = b.fk(R_gt[:n])
+    Gg, _ = bg.fk(R_gt[:n])
     Gr, _ = b.fk(R[:n])
     errs = []
     for a, c in LIMBS:
@@ -95,7 +117,10 @@ def against_truth(R_gt, root_gt, R, root, fps: float) -> dict:
     tg = (root_gt[:n] - root_gt[0])[:, [0, 2]]
     tr = ((root[:n] - root[0]) @ Y.T)[:, [0, 2]]
     con = foot_contacts(Pg, fps)
-    return dict(mpjpe_mm=round(float(mpjpe), 1), pa_mpjpe_mm=round(float(pa), 1), lean_deg=round(float(lean), 2),
+    sg, sr = placed(bg, R_gt[:n], root_gt[:n], True), placed(b, R[:n], root[:n], False)
+    extra = dict(jitter_shown=round(accel(sr, fps) / max(accel(sg, fps), 1e-6), 2),
+                 detail_ratio=round(accel(rel_r, fps) / max(accel(rel_g, fps), 1e-6), 2))
+    return extra | dict(mpjpe_mm=round(float(mpjpe), 1), pa_mpjpe_mm=round(float(pa), 1), lean_deg=round(float(lean), 2),
                 limb_deg=round(float(np.mean(errs)), 2), path_err_m=round(float(np.linalg.norm(tr - tg, axis=1).mean()), 3),
                 jitter_ratio=round(accel(Pr, fps) / max(accel(Pg, fps), 1e-6), 2),
                 skate_cm_s=round(skate(Pr, con, fps), 1), truth_skate_cm_s=round(skate(Pg, con, fps), 1))
