@@ -23,7 +23,7 @@ from render_matrix import launch, VIEWS, hide_feature_handles
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_EXE = os.path.join(ROOT, "build", "windows-mingw-release", "bin", "character-creator-baseline-d52e2b1.exe")
 BASE_SHADERS = os.path.join(ROOT, "build", "baseline_d52e2b1", "shaders")
-SPREAD = os.environ.get("CC_SKIN_SPREAD") == "1"   # never switched on here: it froze a PC with an HD 2000 (docs/rendering/skin_sss.md)
+SPREAD = False   # set from the editor: on by default for NVIDIA / AMD, off for Intel (an HD 2000 froze on it, docs/rendering/skin_sss.md)
 results = []
 
 
@@ -62,6 +62,7 @@ def run_baselines(caps, views, T, out):
 
 
 def main():
+    global SPREAD
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "artifacts", "tests", "render_features")
     os.makedirs(out, exist_ok=True)
     views = ["front", "eyes", "profile_left"]
@@ -75,6 +76,12 @@ def main():
         hide_feature_handles(b)
         check("GPU context", "PASS" if "NVIDIA" in str(gpu.get("vendor", "")) + str(gpu.get("renderer", "")) else "FAIL",
               f"{gpu.get('renderer')} / {gpu.get('version')}")
+        try:   # compiled in or not (CC_SKIN_SPREAD=1/0 overrides the GPU default)
+            b.call("cmd.apply", op="render.skin_model", args={"scatter": True})
+            SPREAD = True
+        except BridgeError as e:
+            if "UNAVAILABLE" not in str(e):
+                raise
         b.call("cmd.apply", op="render.quality", args={"name": "Still capture"})
         f = b.call("cmd.apply", op="render.features", args={})
         check("features available", "PASS" if f.get("available") else "FAIL", f.get("error"))
@@ -154,7 +161,7 @@ def main():
               f"changed >2: {100 * (d > 2).mean():.2f} %, mean |d| {d.mean():.3f}")
     # 4. light spreading under the skin: red reaches into the shadows, and the lit face keeps its brightness
     if not SPREAD:
-        check("light spreads redder into the shadow", "SKIPPED", "start with CC_SKIN_SPREAD=1")
+        check("light spreads redder into the shadow", "SKIPPED", "not compiled in on this GPU (CC_SKIN_SPREAD=1 forces it)")
     for v in views if SPREAD else []:
         d = img(caps[("full", v)]) - img(caps[("lut", v)])
         up = d[..., 0] > 6

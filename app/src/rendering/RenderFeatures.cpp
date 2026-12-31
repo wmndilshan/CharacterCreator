@@ -1,4 +1,5 @@
 #include "cc/rendering/RenderFeatures.hpp"
+#include "cc/rendering/GpuInfo.hpp"
 
 #include "body/asset_cache.hpp"
 #include "body/skin_assets.hpp"
@@ -298,8 +299,12 @@ void renderShadowPass(const glm::vec3& toLight, const glm::vec3& center, float r
 }
 
 const char* skinScatterDefines() {
+    // CC_SKIN_SPREAD=1 / =0 forces it. Default: on for NVIDIA / AMD (GTX 950M: no measurable cost, 153.0 vs 152.8 fps),
+    // off for Intel (an HD 2000 froze on it) and software renderers
     const char* e = std::getenv("CC_SKIN_SPREAD");
-    return e && e[0] == '1' ? "#define SKIN_SPREAD\n" : "";
+    const auto& g = current();
+    const bool on = e && e[0] ? e[0] == '1' : !g.softwareRenderer && (g.kind == GpuVendor::Nvidia || g.kind == GpuVendor::Amd);
+    return on ? "#define SKIN_SPREAD\n" : "";
 }
 
 void renderSkinScatter(const glm::vec3& toLight, const glm::mat4& view, const glm::mat4& proj, const glm::ivec4& vp,

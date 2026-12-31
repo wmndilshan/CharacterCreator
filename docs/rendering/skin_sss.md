@@ -40,11 +40,13 @@ Isolation on Girl, front, Studio Key (legacy / shadows only / LUT only / both), 
   the strongest scatter the LUT holds. This is within what thin cartilage does, but a separate ear transmission term
   would be more faithful than clamping.
 
-## Light spreading on screen (`render.skin_model scatter`, off unless the editor starts with `CC_SKIN_SPREAD=1`)
+## Light spreading on screen (`render.skin_model scatter`: on for NVIDIA / AMD, off for Intel; `CC_SKIN_SPREAD=1` / `=0` forces it)
 
 On 2026-12-31 a PC with an Intel HD 2000 froze on the first High frame with this effect. The cause is not known; the blur was then
-rewritten without branches and has run only on the software renderer (`LIBGL_ALWAYS_SOFTWARE=1`). Its speed on a real GPU is not measured.
-Without the variable the skin shaders compile to what they were before.
+rewritten without branches and has run only on the software renderer (`LIBGL_ALWAYS_SOFTWARE=1`). On a GTX 950M (2026-12-31) it costs nothing measurable: 153.0 against 152.8 FPS on the head and 202.1 against 201.5 on the
+body, with p99 frame times within 0.1 ms. On the face it softens the shading around the nose, the eye sockets and the cheek. On a
+whole body seen from a distance it barely changes the picture. It is therefore on by default for NVIDIA and AMD. Intel stays off
+until an Intel GPU has been measured. Where it is off, the skin shaders compile to what they were before.
 
 The LUT knows a sphere in full light. It cannot carry light sideways into a cast shadow, so a hard lamp left the shadow edge
 black. `cc::rendering::renderSkinScatter` adds that for the key light, before the main draw:
