@@ -323,11 +323,12 @@ void limbDetail(vec3 p, vec3 Nr, inout vec3 bump, inout vec3 albedo, inout float
     }
     float purePalm = (!foot) ? smoothstep(0.35, 0.85, -Nr.y) * edgeFade : 0.0;
     if (purePalm > 0.02 && t0 < 0.004 && t0 > -0.088) {
-        // Major palm flexion arch lines + subtle wrist flexion creases (strictly palmar side)
+        // Major palm flexion arch lines + subtle wrist flexion creases (strictly palmar side); the arch lines are 1-1.5 mm
+        // soft folds (0.5 mm read as scratches)
         float uP = t0, vP = dot(p - uDigit[(l * 5 + 2) * 4].xyz, side);
-        float heart = exp(-pow((uP + 0.018 + 0.18 * vP * vP * 8.0) / 0.00085, 2.0));
-        float head  = exp(-pow((uP + 0.036 - 0.10 * vP) / 0.00095, 2.0));
-        float life  = exp(-pow((vP - 0.016 + 0.35 * (uP + 0.03)) / 0.00105, 2.0));
+        float heart = exp(-pow((uP + 0.018 + 0.18 * vP * vP * 8.0) / 0.0014, 2.0));
+        float head  = exp(-pow((uP + 0.036 - 0.10 * vP) / 0.0015, 2.0));
+        float life  = exp(-pow((vP - 0.016 + 0.35 * (uP + 0.03)) / 0.0016, 2.0));
         float wrist1 = exp(-pow((uP + 0.072) / 0.00095, 2.0));
         float wrist2 = exp(-pow((uP + 0.079) / 0.00095, 2.0));
         float pCrease = clamp(((heart + head * 0.88 + life * 0.74) * smoothstep(-0.068, -0.050, t0)
@@ -530,7 +531,10 @@ void main() {
     float dg = uSkinCtrlB.x * stretchGain;
 #else
     float dg = uSkinCtrlB.x * 1.45 * stretchGain;
-    float dgM = uSkinCtrlB.x * 0.38;
+    // the medium layer is the same cells 3.7x larger: at 1-2.5 m it stands in for the unresolved real ones, close up it
+    // reads as 2 mm reptile scales, so it fades out once a pixel covers less than ~0.3 mm
+    float medW = smoothstep(0.15e-3, 0.5e-3, length(fwidth(vRestPos)));
+    float dgM = uSkinCtrlB.x * 0.38 * medW;
     tx.xy = tx.xy * dg + (mx.xy * 2.0 - 1.0) * dgM;
     ty.xy = ty.xy * dg + (my.xy * 2.0 - 1.0) * dgM;
     tz.xy = tz.xy * dg + (mz.xy * 2.0 - 1.0) * dgM;
@@ -549,7 +553,7 @@ void main() {
 #ifdef BODY_FAST
     cavity = (sx.a * w.x + sy.a * w.y + sz.a * w.z) * uSkinCtrlB.x;
 #else
-    cavity = ((sx.a * w.x + sy.a * w.y + sz.a * w.z) * 0.78 + (mx.a * w.x + my.a * w.y + mz.a * w.z) * 0.22) * uSkinCtrlB.x;
+    cavity = ((sx.a * w.x + sy.a * w.y + sz.a * w.z) * (1.0 - 0.22 * medW) + (mx.a * w.x + my.a * w.y + mz.a * w.z) * 0.22 * medW) * uSkinCtrlB.x;
 #endif
 
     // Subtle muscle definition micro-shading along convexity & arm/torso/thigh zones

@@ -111,7 +111,9 @@ vec3 ccSkinDiffuse(float ndlRaw, float curvPerMm) {
 
 // what folds and pores add to the spread light, which was computed without them: red blurs them, blue shows them
 vec3 ccSkinRelief(vec3 detailed, float ndlSmooth, float curvPerMm) {
-    return clamp((detailed + 0.04) / (ccSkinDiffuse(ndlSmooth, curvPerMm) + 0.04), 0.0, 2.0);
+    // at the shadow edge the smooth light is near 0 and a bare ratio swings 0..2 from one skin cell to the next (bright-rimmed
+    // "cracks" along the terminator); a larger floor keeps the relief no stronger there than in full light
+    return clamp((detailed + 0.15) / (ccSkinDiffuse(ndlSmooth, curvPerMm) + 0.15), 0.0, 1.6);
 }
 
 // shadow penumbra on skin: red light's mean free path is several times green's and blue's, so partial shadow keeps more

@@ -56,7 +56,8 @@ black. `cc::rendering::renderSkinScatter` adds that for the key light, before th
    Luebke profile, integrated per tap (`zdskin::scatterKernel`), so red spreads about 1.2 mm (RMS) and blue 0.2 mm. The step is in
    millimetres at any distance; a depth jump stops it.
 3. `face_pbr.frag` and `body_skin.frag` read the result. Pores, folds and wrinkles return as the ratio of the detailed LUT to the
-   smooth one, stronger in blue than in red. The highlight uses the unblurred shadow from the same picture.
+   smooth one, stronger in blue than in red. The ratio has a floor of 0.15 and a ceiling of 1.6. With 0.04 and 2.0, the ratio jumped
+   between 0 and 2 from one skin cell to the next along the shadow edge. Close-ups of the hand showed those cells as bright-rimmed cracks. The highlight uses the unblurred shadow from the same picture.
 
 The soft shadow (32 taps) is then computed at half size instead of at full size. Fill and rim light keep the LUT.
 `scatter_width` scales the distances. The interactive tier's head shader does not use it.
@@ -76,3 +77,11 @@ The soft shadow (32 taps) is then computed at half size instead of at full size.
 - The curvature ceiling (5 mm radius) under-represents nostril rims, ear helices and lid margins.
 - Baked lighting in the albedo (see [../reconstruction/texture_detail.md](../reconstruction/texture_detail.md)) is lit
   again by the LUT. That is the main remaining photorealism limit for Girl.
+
+## Body skin close up (2027-01-02)
+
+In hand close-ups (0.3 m away, 30° field of view), the body skin looked like reptile scales. The medium relief layer reuses the
+0.55 mm skin cells 3.7 times larger so that skin does not look flat at 1-2.5 m. Close up, those cells became 2 mm scales.
+`body_skin.frag` now fades that layer out when a pixel covers less than about 0.3 mm, where the real-size cells
+can be seen (`fwidth` of the rest position). The palm's heart, head and life lines were about 0.5 mm wide and read as scratches.
+They are now 1.4-1.6 mm wide, soft-edged folds. Before and after close-ups: `artifacts/perf/body_skin/{before,after}`.
