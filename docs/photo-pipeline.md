@@ -410,3 +410,26 @@ Both work on the photos the face stages already parsed and located, and leave th
 - **Memory**: the identity prior asks for 1000 MB plus 800 MB headroom. Below that it is skipped, skin stereo with it, and
   the face is about three times less accurate (0.4-0.6 mm became 1.2-1.8 mm on four people). `identity_prior.auto.skipped`
   in `character_meta.json` says so.
+
+## AI design loop (`tools/agent_design_loop.py`)
+
+After a photo build, a language model picks the hair, skin, brow and face-shape edits, and local measurements decide
+which edits stay:
+
+```powershell
+$env:DEEPSEEK_API_KEY = "..."          # environment only; never written to a file or a log
+.venv\Scripts\python.exe tools\agent_design_loop.py artifacts\subjects\<name> --rounds 6
+```
+
+- Each round the model sees the measured errors, the editor's controls with their ranges (`cmd.catalog`) and the
+  rounds so far. It proposes at most 4 field changes. They are validated and clamped, applied, re-rendered and
+  measured again. A change is kept if the total error falls and no single error grows by more than 10 %; otherwise it
+  is undone.
+- Errors: the hair silhouette score (`hair_score.py`), the skin colour difference (CIEDE2000 over four regions,
+  `appearance_eval.py`), and the face proportions (MediaPipe landmark distances over the eye span; mouth opening is left
+  out, because the photo may smile).
+- **Privacy:** no image is sent. The photos and renders are measured on this machine, and only those numbers reach the
+  model.
+- `--proposer scripted` swaps the model for a fixed rule (not an AI), to test the loop without a key.
+- Output goes to `<subject>/agent/`: `report.json` (the model's reason for each round, the edits, the measurements,
+  and whether each was kept), the captures, and `compare.png` (photos, start, final).

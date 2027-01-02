@@ -11,6 +11,7 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent / "tests"
 PYTEST_MODULES = frozenset({
+    "test_agent_design_loop.py",
     "test_appearance.py",
     "test_aux_views.py",
     "test_hair_envelope.py",

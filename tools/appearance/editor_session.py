@@ -42,12 +42,14 @@ class Editor:
     def state(self):
         return self.b.call("studio.get_state")["state"]
 
-    def build(self, sid=None, sdir=None, gender=None, timeout=1500):
+    def build(self, sid=None, sdir=None, gender=None, timeout=1500, back=False):
         sdir = Path(sdir) if sdir else subject_dir(sid)
         gender = gender or (SUBJECTS[sid][1] if sid else "auto")
         t0 = time.time()
+        # back: also pass back.png (it shows a bun / tail the profiles crop); off keeps the benchmarks' inputs
+        back = {"back": str(sdir / "back.png")} if back and (sdir / "back.png").exists() else {}
         self.b.call("photo.build", front=str(sdir / "front.png"), left=str(sdir / "side_a.png"),
-                    right=str(sdir / "side_b.png"), gender=gender, timeout_ms=60000)
+                    right=str(sdir / "side_b.png"), gender=gender, timeout_ms=60000, **back)
         s = {}
         while time.time() - t0 < timeout:
             time.sleep(6)
