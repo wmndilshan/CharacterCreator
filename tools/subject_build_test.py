@@ -19,7 +19,7 @@ import json, os, shutil, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import cc_testenv  # noqa: E402
-from render_matrix import wait_for_socket  # noqa: E402
+from render_matrix import hide_feature_handles, wait_for_socket  # noqa: E402
 
 
 def restore_window(pid):
@@ -128,6 +128,14 @@ def main():
         # 3. views
         t0 = time.time()
         restore_window(p.pid)
+        try:   # the build leaves its dialog open over the viewport: the captures showed the dialog, not the head
+            b.call("studio.click_control", selector={"label": "Close", "panel": "Build Human from Photo (Headshot)"})
+        except Exception as e:
+            rep["errors"].append({"ui": "close photo dialog", "error": str(e)})
+        try:   # the Feature Editor's landmark handles are drawn into the viewport captures
+            hide_feature_handles(b)
+        except Exception as e:
+            rep["errors"].append({"ui": "hide feature handles", "error": str(e)})
         time.sleep(1)
         T = b.call("cmd.camera", view="face")["camera"]["target"]
         tgt = [T[0], T[1] + 0.02, T[2]]
