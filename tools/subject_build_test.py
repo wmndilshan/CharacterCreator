@@ -10,7 +10,8 @@ spec.json:
     {"name": "...", "gender": "female|male|auto",
      "ops":  [{"op": "hair.set", "args": {...}}, ...],     # cmd.apply ops after the head is adopted
      "ui":   [{"label": "...", "panel": "..."}],            # optional UI clicks (e.g. the Bald toggle)
-     "expect": {"hair_hidden": false, "beard": true}}
+     "expect": {"hair_hidden": false, "beard": true},
+     "env": {"CC_SKIN_TONE": "#RRGGBB"}}                     # optional: colours the sheet states, for the photo build
 Writes <subject_dir>/test/: report.json, compare.png (reference row over render row), the four renders, app.log.
 The editor is closed at the end.
 """
@@ -59,7 +60,8 @@ def main():
 
     t0 = time.time()
     p = cc_testenv.popen_editor([cc_testenv.editor_bin(), "--bridge", "--bridge-out", out], cwd=ROOT,
-                                stdout=open(os.path.join(out, "app.log"), "w"), stderr=subprocess.STDOUT)
+                                stdout=open(os.path.join(out, "app.log"), "w"), stderr=subprocess.STDOUT,
+                                env={**os.environ, **spec.get("env", {})})
     b = wait_for_socket(pid=p.pid, timeout=300)
     b.s.settimeout(900)
     b.call("session.open", client="subject-test", lock_input=False)
@@ -132,6 +134,12 @@ def main():
             b.call("studio.click_control", selector={"label": "Close", "panel": "Build Human from Photo (Headshot)"})
         except Exception as e:
             rep["errors"].append({"ui": "close photo dialog", "error": str(e)})
+        try:   # the appearance benchmark's capture conditions (docs/windows/SEVEN_SUBJECT_APPEARANCE_BENCHMARK.md): the
+            # viewport's default light washed skin out, and a photo smile left the captures smiling
+            ap("render.lighting", name=spec.get("lighting", "Studio Key"))
+            ap("face.expression", name="Neutral", intensity=1.0)
+        except Exception as e:
+            rep["errors"].append({"ui": "capture lighting / expression", "error": str(e)})
         try:   # the Feature Editor's landmark handles are drawn into the viewport captures
             hide_feature_handles(b)
         except Exception as e:

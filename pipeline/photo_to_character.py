@@ -2997,6 +2997,11 @@ def bake_scan_detail(out_dir: Path) -> None:
     if not emb.exists():
         meta["scan_detail"] = {"skipped": "no registered scan base (run scan_wrap.py prepare)"}
         meta_p.write_text(json.dumps(meta, indent=2)); return
+    if (meta.get("skin_generated") or {}).get("source", "photo") != "photo":
+        # the generated skin (skin_generate.py) already has pores, lines and a normal map per area; the bake added one
+        # person's scan wrinkles and misaligned lid / brow lines on top and replaced that normal map: aged, cracked faces
+        meta["scan_detail"] = {"skipped": "generated skin has its own detail and normal map (skin_regions.py)"}
+        meta_p.write_text(json.dumps(meta, indent=2)); return
     work = Path(tempfile.mkdtemp(prefix="scan_", dir=str(out_dir)))
     # Both steps run memory-capped (pipeline/safe_run.py: a cgroup scope on Linux, a Job Object on Windows): with the
     # editor open, an uncapped wrap / bake pushed an 8 GB machine into swap thrash and froze the desktop. Over the

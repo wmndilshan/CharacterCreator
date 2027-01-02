@@ -4,7 +4,7 @@
 - the head keeps FLAME topology, so every slider, expression, the rig and hair fitting keep working;
 - skin comes from the photos;
 - real-scan ears are optional;
-- skin micro-detail comes from a scanned base head.
+- skin micro-detail is generated per area (a scanned base head only for the raw photo projection).
 
 The editor runs it from the **Photo workspace** (Build head) or through the bridge (`photo.build`). You can also run it
 directly:
@@ -33,7 +33,7 @@ scripts/run.sh --obj artifacts/photo_builds/my_character/head.obj --body
 | 3. Skin | every usable photo is projected onto the head and blended into one full-face skin map ([below](#full-face-skin)); if that fails, the older central-face bake stands | `photo_skin.py`, `photo_refine.py`, `photo_to_character.py` |
 | 4. Eyes and appearance | iris colour sampled inside the eye aperture; hair and brow hints for the editor | `eye_texture.py`, `photo_to_character.py` |
 | 5. Real ears (`--ears real`) | AE-SSM real-scan auricles replace FLAME's ears; optional external code | `real_ears.py` |
-| 6. Scan detail (`--scan-detail on`) | scanned base head wrapped onto the subject; its fine colour detail, normal, roughness and specular baked into the FLAME UVs | `scan_wrap.py`, `scan_detail_bake.py` |
+| 6. Scan detail (`--scan-detail on`) | scanned base head wrapped onto the subject; its fine colour detail, normal, roughness and specular baked into the FLAME UVs. Only for the raw projection (`CC_SKIN_SOURCE=photo`): on a generated skin it put one person's scan wrinkles and misaligned lid and brow lines on every face and replaced the generated normal map, so it is skipped there (`scan_detail.skipped`) | `scan_wrap.py`, `scan_detail_bake.py` |
 
 Outputs in `--out`: `head.obj`, `head.mtl`, `rig.json`, `skin.png`, `skin_normal.png`, `skin_rough.png`,
 `skin_spec.png`, `eye.png` and `character_meta.json`. The metadata records the fit, the camera, the appearance hints and
