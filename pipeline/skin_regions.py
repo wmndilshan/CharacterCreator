@@ -198,6 +198,7 @@ AT_MM = (1.0, 3.0, 5.5, 9.0, 14.0)                       # distances from the li
 UP = (-1.50, -1.00, -0.60, -0.35, 0.0)                   # what portraits show there against the cheek (log brightness)
 LOW = (-0.95, -0.80, -0.60, -0.25, 0.0)
 OWN = 0.12                                               # and the renderer's own shade of it
+ALBEDO_SHARE = 0.35                                      # of that shade, what is colour of the skin rather than light
 
 
 def lid_distance(size, eye_mm=30.0):
@@ -237,6 +238,9 @@ def sockets(size, lum_log=None, ok=None, cheek=None):
     shade = np.where(upper, np.interp(t, AT_MM, deep["up"]), np.interp(t, AT_MM, deep["low"])).astype(np.float32)
     shade = np.minimum(0.85 * shade + OWN * np.clip(1 - t / 9, 0, 1), 0)
     shade *= smooth(-1.6, 0.2, d) * (1 - 0.25 * smooth(0.75, 1.05, along))
+    # most of a portrait's socket shade is light the renderer casts again on the head's own socket: painted in full, grey
+    # rings round both eyes aged every face. The skin keeps the lashes' edge and a share of the rest (lids are thin and brown)
+    shade *= ALBEDO_SHARE + (1 - ALBEDO_SHARE) * np.exp(-(t / 1.5) ** 2)
     line = np.exp(-(d / 0.95) ** 2) * np.where(upper, 1.0, 0.45) * smooth(-0.06, 0.10, along) * (1 - smooth(0.80, 1.0, along))
     shade = blur(shade.astype(np.float32), 2.5) - 1.15 * blur(line.astype(np.float32), 0.7)
     s = cv2.resize(shade, (size, size), interpolation=cv2.INTER_LINEAR)[..., None]

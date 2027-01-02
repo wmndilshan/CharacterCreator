@@ -5,7 +5,8 @@ layer). The photos are LOCAL files read by the editor; nothing is uploaded. Keep
 
     python tools/subject_build_test.py <subject_dir> <spec.json>
 
-subject_dir holds front.png, side_a.png, side_b.png (profiles, either order), back.png (reference only).
+subject_dir holds front.png, side_a.png, side_b.png (profiles, either order), back.png (optional; passed to the build: it
+shows a bun or tail the cropped profiles cut off).
 spec.json:
     {"name": "...", "gender": "female|male|auto",
      "ops":  [{"op": "hair.set", "args": {...}}, ...],     # cmd.apply ops after the head is adopted
@@ -73,7 +74,8 @@ def main():
         # 1. head + skin from the local photos
         t0 = time.time()
         b.call("photo.build", front=os.path.join(sdir, "front.png"), left=os.path.join(sdir, "side_a.png"),
-               right=os.path.join(sdir, "side_b.png"), gender=spec.get("gender", "auto"), timeout_ms=60000)
+               right=os.path.join(sdir, "side_b.png"), gender=spec.get("gender", "auto"), timeout_ms=60000,
+               **({"back": os.path.join(sdir, "back.png")} if os.path.exists(os.path.join(sdir, "back.png")) else {}))
         s = {}
         while time.time() - t0 < 1500:
             time.sleep(8)
@@ -136,6 +138,9 @@ def main():
             rep["errors"].append({"ui": "close photo dialog", "error": str(e)})
         try:   # the appearance benchmark's capture conditions (docs/windows/SEVEN_SUBJECT_APPEARANCE_BENCHMARK.md): the
             # viewport's default light washed skin out, and a photo smile left the captures smiling
+            # a layout the editor restored (a body in clothes, the rig drawn, a narrower viewport) is not the head under test
+            b.call("studio.click_control", selector={"label": "Character", "panel": "FBWorkspaces"})
+            ap("body.enable", on=False)
             ap("render.lighting", name=spec.get("lighting", "Studio Key"))
             ap("face.expression", name="Neutral", intensity=1.0)
         except Exception as e:
@@ -166,7 +171,11 @@ def main():
 
         def sq(im, frac=0.8, cyf=0.43):
             w, h = im.size
-            s_ = int(min(w, h) * frac)
+            s_ = int(h * frac)          # the vertical field of view sets the head's size: a narrower viewport must not zoom in
+            if s_ > w:                  # the sides the viewport lacks: its own background
+                c = Image.new("RGB", (s_, h), im.getpixel((2, h // 2)))
+                c.paste(im, ((s_ - w) // 2, 0))
+                im, w = c, s_
             cx, cy = w // 2, int(h * cyf)
             return im.crop((cx - s_ // 2, cy - s_ // 2, cx + s_ // 2, cy + s_ // 2)).resize((360, 360))
 

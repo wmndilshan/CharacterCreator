@@ -253,6 +253,9 @@ def test_a_low_bun_is_no_tail(model):
         return {"name": name, "around": True, "project": project}, {"hair": hair, "m_px": 1000.0}
     pick = lambda low, cut=False: ph.find_low_bun(head, *zip(*[seen(low, n, cut) for n in ("left", "right", "back")]))
     assert pick(0.11)["kind"] == "bun" and pick(0.17) is None and pick(0.11, cut=True) is None
+    # the gathered hair above a tail is no bun either (sheet photos: a ponytail's tie read as a bun)
+    bun = lambda low, cut=False: ph.find_bun(head, *zip(*[seen(low, n, cut) for n in ("left", "right", "back")]), {})
+    assert bun(0.17) is None and bun(0.11, cut=True) is None
 
 
 def test_a_parting_is_where_the_combing_turns():

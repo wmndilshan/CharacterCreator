@@ -820,6 +820,8 @@ def _stands_up(head, obs):
 
 def find_bun(head, views, obs, rep):
     """gathered hair standing well off the head: its outline blobs in the photos, joined to one place in space"""
+    if any(cut or a > 0.135 for a, cut in hair_low(head, views, obs)):     # hair hangs below it (a back photo shows it): a tail
+        return None
     rays = []
     for v, o in zip(views, obs):
         H, W = o["L"].shape
